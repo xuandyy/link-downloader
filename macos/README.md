@@ -1,11 +1,11 @@
 # 个人 Mac 版开发手册
 
-## 当前交接 · Phase 0
+## 当前交接 · Phase 0.5 规划已批准，尚未实施
 
 - 已有独立 Python 环境的初始化与回归入口。尚无 Swift 工程、Mac 应用或 Python 常驻进程。上游基线为 `fa17df1`。用 `git status -sb` 核对当前工作区。
 - 快速验证用 `./macos/check`。完整验证用 `./macos/check full`，已有失败见下方。原桌面端在 Mac 缺少安全凭据后端，请勿导入真实 Cookie。
-- **下一步**从 Phase 1 的一条链路开始。Swift 命令行启动 Python，先用结构化消息确认启动与正常退出，再用本机 HTTP 服务器提供自制 MP4，走解析、选择、下载。验收时比较文件字节、可播放性、同名文件是否保留以及进程是否退出。暂不做窗口、登录或网盘。
-- 开始前确认 Python 进程的第一条请求与预期回复。先让一个行为失败，再只实现它。不要提前冻结完整协议。
+- **下一步**按 [Phase 0.5 工程基础加固规格](specs/00-engineering-foundation.md) 和 [工程任务](https://github.com/xuandyy/link-downloader/milestone/1) 恢复可信的联合回归。下方基线是初次运行记录，后续对照已定位代理及媒体工具差异，尚待工程加固后重测。
+- 验收通过后按 [Phase 1 媒体引擎集成规格](specs/01-media-engine-integration.md) 和 [媒体任务](https://github.com/xuandyy/link-downloader/milestone/2) 推进。规格定义目标与验收，GitHub Issues 记录执行状态和依赖。
 
 ## 为什么选方案 B
 
