@@ -1,5 +1,7 @@
 # 怎样持续跟上原作者
 
+> **历史归档** · 记录最初的分支、环境和签名建议。不要在此更新同步命令或直接照做。仅勘误原建议，现行流程见 [上游维护手册](../../macos/UPSTREAM.md)。
+
 ## 现状与分支
 
 按本地 Git 记录，`origin` 指向 xuandyy/link-downloader，`upstream` 指向 MoyerZhang-Claude/link-downloader。当前 `main` 跟踪的是 `origin/main`。它和两个远端跟踪分支都在 `fa17df1`。这是本地保存的快照，没有联网刷新。两个 remote 已经够用。原作者在 [开发说明](../../使用文档/开发说明.md#平台支持说明) 中明确不接收 Mac 适配 PR。即使双方源码一模一样，Git 也不会自动把未来的更新带到你的 Mac 分支。

@@ -1,64 +1,66 @@
 # 个人 Mac 版开发手册
 
-## 当前交接 · Phase 0.5 规划已批准，尚未实施
+> **长期维护** · 这里写当前可用能力、运行方法和交接。不复制任务清单或会话日志。阶段变化或留下未完工作时替换交接。命令变化时同步改示例。
 
-- 已有独立 Python 环境的初始化与回归入口。尚无 Swift 工程、Mac 应用或 Python 常驻进程。上游基线为 `fa17df1`。用 `git status -sb` 核对当前工作区。
-- 快速验证用 `./macos/check`。完整验证用 `./macos/check full`，已有失败见下方。原桌面端在 Mac 缺少安全凭据后端，请勿导入真实 Cookie。
-- **下一步**按 [Phase 0.5 工程基础加固规格](specs/00-engineering-foundation.md) 和 [工程任务](https://github.com/xuandyy/link-downloader/milestone/1) 恢复可信的联合回归。下方基线是初次运行记录，后续对照已定位代理及媒体工具差异，尚待工程加固后重测。
-- 验收通过后按 [Phase 1 媒体引擎集成规格](specs/01-media-engine-integration.md) 和 [媒体任务](https://github.com/xuandyy/link-downloader/milestone/2) 推进。规格定义目标与验收，GitHub Issues 记录执行状态和依赖。
+## 当前交接 · Phase 0.5 已规划，尚未实施
 
-## 为什么选方案 B
+- **已有** Python 初始化与回归入口，上游基线 `fa17df1`。尚无 Swift 工程、常驻媒体进程或 Mac 应用。不要用真实 Cookie 启动原桌面端。
+- **先看** [协作规则](../AGENTS.md)、[工程加固规格](specs/00-engineering-foundation.md) 和 [阶段任务](https://github.com/xuandyy/link-downloader/milestone/1)。优先核对 [F01 代理隔离](https://github.com/xuandyy/link-downloader/issues/3) 的领取状态。
+- **下一次验收** 在不改系统代理的情况下跑通四个断网用例，并取消单例拆跑。完整联合回归由 [F07](https://github.com/xuandyy/link-downloader/issues/9) 验收后再进入 Phase 1。
+- **并行安排** 从 `codex/macos` 开始，默认分支 `main` 仅跟随上游。领取子任务前核对负责人和原生阻塞关系。F01、F04、F05、F06 共用检查入口，F02、F03、F04 共用初始化入口。先约定归属和集成顺序，避免同时改写同一段逻辑。
 
-SwiftUI 和 AppKit 管窗口与系统交互。Python 常驻进程保留解析结果、下载队列、任务存盘和历史，Swift 只取展示字段与短期选择编号。未来 Go 网盘进程直接沿用 [已有样例](../pan/protocol.json)。Swift 不需要知道 yt-dlp 的内部字典或两套引擎的线程模型。代价是必须处理断线、退出、消息顺序和工具打包。只有测出进程通信的实际瓶颈后再考虑嵌入解释器。
+## 在仓库根目录运行
 
-读代码从 [Parser.submit](../app/core/parser.py)、[DownloadManager](../app/core/manager.py)、[桌面状态变化](../app/task_events.py) 开始。一次解析可能有多个结果，下载完成也不会自动完成宿主负责的保存。参考 Android 的 [解析对象管理](../android/app/src/main/python/parse_results.py)。同步步骤和共享补丁只记在 [UPSTREAM.md](UPSTREAM.md)。
-
-## 首次准备
-
-在仓库根目录运行。需要带标签的 Git 仓库、Python 3.13（含 venv 与 pip）、可从 PATH 找到的 python3、ffmpeg、ffprobe。初次安装需要访问 PyPI 或已有包源。完整检查另需与 [go.mod](../pan/go.mod) 匹配的 Go 及预先缓存的模块。需要时运行 `(cd pan && go mod download)`。当前阶段不用 Apple 发布证书。
-
-```sh
-./macos/bootstrap
-./macos/check
-./macos/check full
-```
-
-- bootstrap 会新建或复用根目录的 .venv-macos、安装依赖、补齐忽略目录 ffmpeg/ 中缺失的四个兼容链接并执行快速检查。已有文件和链接保留。失效链接需先检查目标。若 python3.13 不在 PATH，可用 `PYTHON313=.venv/bin/python ./macos/bootstrap`。保留旧 .venv 仅作上游对照，无需激活。
-- 根 requirements.txt 提供直接依赖，[Mac 约束](constraints.txt) 固定本次解析出的版本，包括间接依赖。它是版本清单，不能验证二进制来源。上游版本变化时，在干净的 3.13 临时环境中按新 requirements.txt 安装、pip check、pip freeze，核对差异后更新约束并重跑。不要把 Windows 的 constraints.txt 叠进来。
-- FFmpeg 是外部程序，venv 不管理它。用 `./ffmpeg/ffmpeg.exe -version` 和 `./ffmpeg/ffmpeg.exe -hide_banner -filters` 核对版本和 ass、subtitles 能力。临时兼容名只解决上游查找路径，无法补齐滤镜。更换工具要核对四个入口，首次创建时可把项目专用工具目录放在 PATH 最前。
-- check 调用虚拟环境内的 Python，临时设置 HOME、APPDATA、TMPDIR 和 Qt 离屏模式。上游测试另有 testkit.sandbox()。这只隔离测试数据，不能阻止程序访问真实文件或网络。没有监听本机回环端口的权限时，完整检查会报 bind 错误。Go 保留原 HOME 查找模块缓存，指定临时 TMPDIR 和 GOCACHE，设 GOPROXY=off。两边都清除 VD_* 等测试开关，避免意外启用真实传输。
-
-## 如何判断测试结果
-
-快速检查包括 pip check、两端一致性和内核接口。完整检查再运行四个工具入口、上游核心离线测试和 Go 的 internal 与 cmd/pan-engine。上游模拟断网的一项单独运行，60 秒为开发反馈预算，超过即记为未完成，仍继续 Go 检查。失败或超时返回非零，跳过另计。完整检查不含真实站点、图形界面、打包和 Android 编译。
-
-定位单项时用上游入口，例如：
-
-```sh
-QT_QPA_PLATFORM=offscreen .venv-macos/bin/python -B tools/test_core_offline.py -v FragFixTest.test_lost_network_is_not_missing
-```
-
-保留上游回归。新增 Mac 行为时再加原生测试。第一条跨进程链路出现时加集成测试，验证实际输出和进程退出。不要用模拟成功事件代替文件验证。若需要交接日志，先删除私人路径、请求头和链接参数，仅留下用例名、环境版本、预期和实际差异。
-
-## Phase 0 基线 · 2026-12-18
-
-上游 fa17df1，Apple Silicon，Python 3.13.18，Go 1.27.5，Homebrew FFmpeg/ffprobe 8.1。新环境先复现缺 yt-dlp 时的一致性检查失败，再安装 24 个包。另在路径含空格的临时克隆验证 bootstrap 能从零创建环境和四个兼容链接、通过快速检查，且 git status 无新增文件。
-
-| 检查 | 结果 |
+| 命令 | 当前行为 |
 |---|---|
-| 快速 | pip check 正常，一致性 48、内核 7 项全部通过 |
-| Go | 15 个含测试的包全部通过，另 2 个无测试。完整跑测启动后才给 Go 补了环境开关过滤与临时 TMPDIR 设置，本机当时未设置这些开关 |
-| 核心离线 | 370 项中 356 通过、7 项 Windows 专用跳过、6 项失败、1 项超时。unittest 显示 7 个失败记录，其中同一方法的两个子测试分别计数 |
+| `./macos/bootstrap` | 创建或复用虚拟环境、安装依赖、补齐媒体工具链接并执行快速检查 |
+| `./macos/check` | 检查 Python 依赖、跨端一致性和内核接口 |
+| `./macos/check full` | 追加媒体工具、核心离线和 Go 回归。完整检查尚未通过，见下方基线 |
 
-**断网恢复。** FragFixTest 的 test_header_segment_is_not_repeated 返回失败而非暂停，test_lost_network_is_not_missing 未触发等待。PhoneOfflineTest 的 test_network_never_comes_back_then_retry 错误分类不符，test_header_segment_is_not_repeated 在独立运行 60 秒后超时。后者的等待配置可达 180 秒，不能据此断言死循环。另有 socket ResourceWarning。优先比较模拟服务器、底层异常与状态变化。不要将 Android 桥接现象直接归因于 Mac。
+需要 Git 仓库、Python 3.13（含 venv 和 pip）及 PATH 中的 python3、ffmpeg 和 ffprobe。Git 版本标签可选，有上一正式版标签时会额外核对 [Android 版本基线](../tools/android_baseline.json)。首次安装需要 PyPI 或可用包源。完整检查还需本机回环端口权限、符合 [go.mod](../pan/go.mod) 的 Go 和模块缓存，按需运行 `(cd pan && go mod download)`。
 
-**弹幕烧录。** SameNameTest 中以下三项在本机默认工具下失败。在临时克隆中保留相同 Python 依赖和 ffprobe 8.1，将 ffmpeg 和 ffmpeg.exe 指向独立临时环境 imageio-ffmpeg 0.8.2 提供的 FFmpeg 9.0，以下三项均通过。8.1 本机构建缺 ass、subtitles，9.0 对照构建具备两者。[烧录实现](../app/danmaku.py) 直接使用 ass。两份构建还有其他差异，不能归因于版本号。对照包未加入项目依赖，也未改现有链接。
+- **Python** 若找不到 python3.13，且原环境使用 3.13，可运行 `PYTHON313=.venv/bin/python ./macos/bootstrap`。无需激活环境。[上游依赖](../requirements.txt) 和 [Mac 版本约束](constraints.txt) 用于完整测试，不等于应用打包清单。
+- **Node.js** 完整回归需要 PATH 中可用的 `node`。可用 `node --version` 检查。缺少它时，[上游测试辅助代码](../tools/testkit.py) 可能跳过 [test_v8_head](../tools/offline/login.py)，不能把这项算作 Windows 专属跳过。这是测试依赖，尚未要求 Mac 应用随包携带 Node.js。
+- **媒体工具** 现有脚本保留 `ffmpeg/` 中已有文件和链接。检查 ffmpeg、ffprobe 及各自的 .exe 兼容名。用 `./ffmpeg/ffmpeg.exe -hide_banner -filters` 核实 ass 和 subtitles，链接本身不能补齐滤镜。
+- **隔离范围** 检查为 Python 临时设置 HOME、APPDATA、TMPDIR 和 Qt 离屏模式。Go 保留原 HOME 查找模块缓存，使用临时 TMPDIR 和 GOCACHE，设 GOPROXY=off。临时目录不能阻止外网访问或读取旧数据。
+
+## 当前验证基线
+
+联合验收或重要依赖升级后，用复测结果替换本节，注明日期、提交和环境，移除已解决的异常。
+
+Phase 0 首测（2026-12-18，上游 `fa17df1`）环境为 Apple Silicon、Python 3.13.18、Go 1.27.5 和 Homebrew FFmpeg/ffprobe 8.1。下表区分统一入口结果与后续单独对照，不能相加当作联合通过。
+
+| 范围 | 证据与待办 |
+|---|---|
+| 初始化与快速检查 | 含空格路径的独立克隆初始化成功，pip check 正常，一致性 48 项、内核 7 项通过 |
+| 核心离线 | 首测 370 项中 356 通过、7 项 Windows 专用跳过、6 项失败、1 项超时。当前脚本仍将一个手机断网用例单独限时 60 秒 |
+| 断网恢复 | 绕过系统代理后，3 项失败和 1 项超时均通过。当前入口尚未自动隔离代理 |
+| 弹幕烧录 | 本机构建缺 ass 和 subtitles。临时换用带滤镜的 FFmpeg 9.0 后 3 项通过，未验证画面中弹幕是否可见。见 [F03](https://github.com/xuandyy/link-downloader/issues/5) |
+| 待纳入统一入口 | 单独验证了审计 102 项、软件更新 46 项及正式标签下 Go vet 和 15 个测试包。当前 Go 测试仍用默认标签。见 [F04](https://github.com/xuandyy/link-downloader/issues/6) |
+
+单独复查四个断网用例时，仅为该命令设置代理例外。F01 最终还要通过统一入口复验，不能只靠手动绕过代理。
 
 ```sh
-QT_QPA_PLATFORM=offscreen .venv-macos/bin/python -B tools/test_core_offline.py -v \
-  SameNameTest.test_burn_resumes_without_redownload \
-  SameNameTest.test_burned_group_after_restart \
-  SameNameTest.test_embedded_after_burn_restart
+NO_PROXY='*' no_proxy='*' QT_QPA_PLATFORM=offscreen .venv-macos/bin/python -B \
+  tools/test_core_offline.py -v \
+  FragFixTest.test_lost_network_is_not_missing \
+  FragFixTest.test_header_segment_is_not_repeated \
+  PhoneOfflineTest.test_network_never_comes_back_then_retry \
+  PhoneOfflineTest.test_header_segment_is_not_repeated
 ```
 
-这三项侧重恢复和文件交付。未来做弹幕能力时，在短视频有效时间内放一条弹幕，比较实际画面，还要检查音轨。当前完整检查预期返回非零。交接时对比具体失败名、跳过原因和环境，任何新失败都需要调查。
+## 架构与后续方向
+
+SwiftUI 和 AppKit 负责交互。Python 常驻进程保留解析对象、下载队列、任务存盘和历史，Swift 只取展示字段和短期选择编号。网盘将由 Swift 直连 Go，沿用 [协议样例](../pan/protocol.json)。复用上游规则的代价是要处理进程退出、消息顺序和工具打包。
+
+读源码从 [Parser](../app/core/parser.py)、[DownloadManager](../app/core/manager.py) 和 [宿主状态处理](../app/task_events.py) 开始。一次解析可能有多个结果，下载完成还需宿主触发存盘。可参考 [Android 解析对象管理](../android/app/src/main/python/parse_results.py)。同步流程见 [UPSTREAM.md](UPSTREAM.md)。
+
+[Phase 1 规格](specs/01-media-engine-integration.md) 和 [阶段任务](https://github.com/xuandyy/link-downloader/milestone/2) 覆盖 Swift CLI、匿名 Python 进程、真实下载与合并。后续方向可按使用需求调整：
+
+| 阶段 | 重点 |
+|---|---|
+| 2 | 首个原生窗口完成后立即验证独立打包和 Finder 冷启动 |
+| 3 | 任务恢复、历史、日用可靠性，最迟完成一次上游同步演练 |
+| 4 | 验证签名身份、钥匙串与登录 |
+| 5 | 接入 Go 网盘引擎 |
+| 6 | 按实际使用反馈扩展功能 |
