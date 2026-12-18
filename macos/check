@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Run upstream checks in an isolated Mac test directory."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PYTHON = ROOT / ".venv-macos/bin/python"
+SLOW = "PhoneOfflineTest.test_header_segment_is_not_repeated"
+
+
+def core_cases():
+    # Use the upstream registry so new cases automatically join the baseline.
+    sys.path.insert(0, str(ROOT / "tools"))
+    import test_core_offline
+    suite = unittest.defaultTestLoader.loadTestsFromModule(test_core_offline)
+    names = [".".join(case.id().split(".")[-2:]) for group in suite for case in group]
+    if not names or len(names) != len(set(names)):
+        raise SystemExit("无法唯一列出上游测试")
+    for name in names:
+        print(name)
+
+
+def main():
+    os.chdir(ROOT)
+    if sys.argv[1:] == ["--cases"]:
+        core_cases()
+        return 0
+    if sys.argv[1:] not in ([], ["full"]):
+        raise SystemExit("usage: ./macos/check [full]")
+    if not PYTHON.is_file():
+        raise SystemExit("请先运行 ./macos/bootstrap")
+    failed = []
+    with tempfile.TemporaryDirectory(prefix="link-mac-") as tmp:
+        # Some Go tests enable real transfers via VD_* and crash fixtures via PANDL_TEST_*.
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith(("VD_", "PYTHON", "PAN_ENGINE_", "PANDL_TEST_"))}
+        env = base.copy()
+        env.update(HOME=tmp, APPDATA=tmp, TMPDIR=tmp, QT_QPA_PLATFORM="offscreen",
+                   PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
+                   PATH=str(PYTHON.parent) + os.pathsep + os.environ["PATH"])
+
+        def run(label, args, timeout=120, **options):
+            print(f"\n== {label} ==", flush=True)
+            try:
+                subprocess.run(args, check=True, timeout=timeout, **options)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"{label}: {type(error).__name__} (limit {timeout}s)", flush=True)
+                failed.append(label)
+
+        python = [str(PYTHON), "-B"]
+        run("pip", python + ["-m", "pip", "check"], env=env)
+        for tool in ("test_consistency", "test_kernel"):
+            run(tool, python + [f"tools/{tool}.py"], env=env)
+        if sys.argv[1:]:
+            for tool in ("ffmpeg", "ffprobe", "ffmpeg.exe", "ffprobe.exe"):
+                run(tool, [f"ffmpeg/{tool}", "-version"], env=env, stdout=subprocess.DEVNULL)
+            cases = subprocess.check_output(python + [__file__, "--cases"], env=env, text=True).splitlines()
+            cmd = python + ["tools/test_core_offline.py", "-v"]
+            others = [case for case in cases if case != SLOW]
+            run(f"core ({len(others)})", cmd + others, timeout=480, env=env)
+            if SLOW in cases:
+                run(SLOW, cmd + [SLOW], timeout=60, env=env)
+            run("Go", ["go", "test", "-count=1", "-mod=readonly", "./internal/...", "./cmd/pan-engine"],
+                timeout=420, cwd="pan", env=dict(base, GOPROXY="off", TMPDIR=tmp, GOCACHE=tmp + "/go-cache"))
+    print("FAILED " + ", ".join(failed) if failed else "OK", flush=True)
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

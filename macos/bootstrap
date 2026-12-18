@@ -1,0 +1,28 @@
+#!/bin/sh
+# Preserve existing tools, including user-managed symlinks.
+set -eu
+cd "$(dirname "$0")/.."
+venv=.venv-macos
+if [ ! -x "$venv/bin/python" ]; then
+    python=${PYTHON313:-python3.13}
+    "$python" -I -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 13) else "请指定 Python 3.13")'
+    "$python" -I -m venv "$venv"
+fi
+"$venv/bin/python" -I -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 13) and sys.prefix != sys.base_prefix else "需要 Python 3.13 虚拟环境")'
+"$venv/bin/python" -I -m pip install -r requirements.txt -c macos/constraints.txt
+mkdir -p ffmpeg
+for tool in ffmpeg ffprobe; do
+    for name in "$tool" "$tool.exe"; do
+        target="ffmpeg/$name"
+        if [ -L "$target" ] || [ -e "$target" ]; then
+            [ -x "$target" ] || { echo "请检查失效路径 $target" >&2; exit 1; }
+            continue
+        fi
+        src=$(command -v "$tool") || { echo "请先把 $tool 加入 PATH" >&2; exit 1; }
+        case "$src" in
+            /*) ln -s "$src" "$target" ;;
+            *) echo "请在 PATH 中使用绝对目录找到 $tool" >&2; exit 1 ;;
+        esac
+    done
+done
+exec ./macos/check
