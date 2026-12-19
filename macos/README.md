@@ -4,11 +4,17 @@
 
 **Phase 1 媒体引擎已由维护者验收，并合入 `codex/macos`。** Swift CLI 可以驱动真实 Python 引擎，完成匿名解析、选轨、下载、合并、取消与成品核验。Phase 2A 窗口仍使用模拟数据，Phase 2B 尚未启动。
 
-**维护者目前无需操作。** [集成与独立复验](#phase-1-引擎重验)覆盖全部 95 条原要求，11 项阻塞均已解决。详见[已完成的引擎规格](specs/01-file-safety-draft.md)、[原始要求](specs/01-media-engine-integration.md)、[阶段任务](https://github.com/xuandyy/link-downloader/milestone/2)和[治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20)。
+**M1 规格与任务拆分已批准并发布到 [父任务 #27](https://github.com/xuandyy/link-downloader/issues/27)。** [统一规格](specs/02-m1.md)覆盖 [2B 真实窗口](https://github.com/xuandyy/link-downloader/milestone/4)和 [2C 独立应用](https://github.com/xuandyy/link-downloader/milestone/5)，两阶段分别验收。开发交给后续新对话，每个阶段都可分批换领队。任务、负责人和直接依赖以 GitHub 为准。
+
+**已有依据**　[引擎重验](#phase-1-引擎重验)覆盖全部 95 条原要求，11 项阻塞均已解决。详见[冻结决定](specs/01-file-safety-draft.md)、[原始要求](specs/01-media-engine-integration.md)、[阶段任务](https://github.com/xuandyy/link-downloader/milestone/2)和[治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20)。
 
 ## 维护者下一步
 
-本批到此停止。维护者决定启动 Phase 2B 后，由领队按[路线图](ROADMAP.md#走到-m1)组织窗口接入，先在临时环境核对本机样本的选择、成品、取消与异常退出。未确认的结果不得重放。Phase 2C 再验证从 Finder 独立启动。任务恢复、登录、字幕和网盘属于后续日用目标。
+**本批已停在交接，维护者现在无需操作。** 准备开发时，在新对话明确授权 2B 的首批范围。新领队先按[开发入口](../AGENTS.md)核对工作树和授权，按[上游维护手册](UPSTREAM.md#何时同步)评估稳定版差异。实际同步另行决定。读父任务和目标子任务，核实负责人和未完成的前置后再开工。
+
+**首批建议**　[B01 真实窗口解析与选格式 #28](https://github.com/xuandyy/link-downloader/issues/28) 与 [B02 匿名解析遵循系统代理 #29](https://github.com/xuandyy/link-downloader/issues/29) 可以并行。前者经窗口操作，后者复用 CLI，均先用受控本机样本。每批交付时核对[验证与交接要求](TESTING.md#交付与复核)，说明待集成内容、未验项和下一步，随后停下。
+
+**验收到哪里停**　按[路线图](ROADMAP.md#走到-m1)和[验收条件](specs/02-m1.md#testing-decisions)，[B14 本机联验 #41](https://github.com/xuandyy/link-downloader/issues/41)通过后再按授权开展 [B15 网页体验与窗口验收 #42](https://github.com/xuandyy/link-downloader/issues/42)。若仅受外部条件阻塞，保留未验项，由维护者决定是否先进入 2C。[C01 #43](https://github.com/xuandyy/link-downloader/issues/43) 没有技术前置，仍须等转段授权。[C05 最终验收 #47](https://github.com/xuandyy/link-downloader/issues/47)须由维护者从 Finder 冷启动独立应用，匿名下载至少一个获准的真实网页视频并打开核对。验收与中文复盘后停在 M1。恢复、登录、字幕和网盘留到后续日用阶段。
 
 如需重看 Phase 1，在已初始化的工作树运行以下命令。六项用例会生成本机样本，核对实际成品、音轨、缺片提示、取消和并发隔离。
 
