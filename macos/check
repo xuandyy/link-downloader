@@ -37,6 +37,13 @@ MAC_REQUIRED = {
     "test_media_tools": ("MediaToolsTest.test_check_does_not_install",),
     "test_runner": ("RunnerTests.test_timeout_kills_stubborn_descendant_but_spares_sibling",),
 }
+SWIFT_REQUIRED = {
+    f"MediaClientTests.MediaClientTests {name}" for name in (
+        "testRealHandshake", "testFragmentAndMultipleLines", "testKilledEngineAndExplicitRestart",
+        "testInvalidShutdownIsRejectedAndSessionContinues", "testFrameLimitAlsoAppliesToTerminatedLines",
+        "testMissingToolDetails", "testIncompleteDelivery",
+    )
+}
 WINDOWS = {"只有 Windows 电脑版有内置浏览器", "Windows 文件权限",
            "旧的 Windows 令牌是 DPAPI 密文", "只有 Windows 电脑版用"}
 
@@ -149,18 +156,38 @@ class Report:
                                         "--disable-swift-testing"], env, timeout=240)
         if result is None:
             return
-        # macOS XCTest prints one terminal line per case, even with localized SwiftPM.
-        cases = re.findall(r"^Test Case '-\[\S+ (\w+)\]' (passed|failed|skipped) ", result.stdout, re.M)
+        # SwiftPM may run each XCTest target in its own "All tests" suite.
+        output = result.stdout
+        case = r"^Test Case '-\[([\w.]+ \w+)\]' "
+        cases = re.findall(case + r"(passed|failed|skipped) ", output, re.M)
         names = {name for name, status in cases if status == 'passed'}
         failures = sum(status == 'failed' for _, status in cases)
         print(f"Swift 共 {len(cases)} 项，失败 {failures}")
-        if failures:
-            self.issue(1, "Swift 测试失败")
-        elif result.returncode or not {'testRealHandshake', 'testFragmentAndMultipleLines',
-                                        'testKilledEngineAndExplicitRestart'} <= names:
-            self.issue(2, "Swift 构建失败或缺少握手成功证据")
+        print(f"Swift 关键用例成功 {len(names & SWIFT_REQUIRED)}/{len(SWIFT_REQUIRED)}")
         if any(status == 'skipped' for _, status in cases):
             self.issue(2, "Swift 非预期跳过")
+        if failures:
+            self.issue(1, "Swift 测试失败")
+        elif result.returncode or not SWIFT_REQUIRED <= names:
+            self.issue(2, "Swift 构建失败或缺少关键用例成功证据")
+        elif len({name for name, _ in cases}) != len(cases):
+            self.issue(2, "Swift 重复执行")
+        else:
+            suites = re.split(r"^Test Suite 'All tests' started at .*?$", output, flags=re.M)
+            complete = re.compile(
+                r"^Test Suite 'All tests' passed at .*\n[ \t]+Executed (\d+) tests?, with "
+                r"0 failures \(0 unexpected\) in [\d.]+ \([\d.]+\) seconds$", re.M)
+            total = 0
+            for suite in suites[1:]:
+                summary = complete.findall(suite)
+                started = re.findall(case + r"started\.", suite, re.M)
+                passed = re.findall(case + r"passed ", suite, re.M)
+                if summary != [str(len(passed))] or started != passed:
+                    self.issue(2, "Swift 用例与 XCTest 结束汇总不符")
+                    return
+                total += len(passed)
+            if total != len(cases):
+                self.issue(2, "Swift 缺少完整 XCTest 汇总")
 
     def go(self, env):
         cache = ROOT / "build/macos/go-mod"
