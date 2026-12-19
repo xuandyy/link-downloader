@@ -1,6 +1,6 @@
 # Phase 0.5 · 工程基础加固
 
-> **阶段规格 · 已批准** · 定义 [工程加固](https://github.com/xuandyy/link-downloader/issues/1) 的目标和验收。不写运行日志或单项进度。目标或验收变更须先确认，再修订并同步关联 Issue，阶段验收后冻结。
+> **阶段规格 · 已完成（冻结）** · 定义 [工程加固](https://github.com/xuandyy/link-downloader/issues/1) 的目标和验收。不写运行日志或单项进度。2026-12-19 本地联合验收和独立复验通过，见 [交接手册](../README.md)。仅供追溯。
 
 ## Problem Statement
 
