@@ -134,6 +134,13 @@ class CheckTest(unittest.TestCase):
     def test_swift_missing_evidence(self):
         self.assertEqual(self.check('swift-empty', 'mac').returncode, 2)
 
+    def test_swift_requires_complete_summary_and_critical_class(self):
+        for mode in ('swift-other-class', 'swift-truncated', 'swift-count', 'swift-omit'):
+            with self.subTest(mode=mode):
+                result = self.check(mode, 'mac')
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn('Swift', result.stdout)
+
     def test_missing_delivery_evidence(self):
         path = self.root / 'macos/test_media_cli.py'
         path.write_text(path.read_text().replace('test_single_file', 'test_other'))
@@ -295,8 +302,20 @@ if '--package-path' in sys.argv:
         print("Test Case '-[MediaClientTests.MediaClientTests testRealHandshake]' failed (0.082 seconds).")
         print("secret")
         sys.exit(1)
-    for name in ('testRealHandshake', 'testFragmentAndMultipleLines', 'testKilledEngineAndExplicitRestart'):
-        print(f"Test Case '-[MediaClientTests.MediaClientTests {name}]' passed (0.082 seconds).")
+    names = ['testRealHandshake', 'testFragmentAndMultipleLines', 'testKilledEngineAndExplicitRestart',
+             'testInvalidShutdownIsRejectedAndSessionContinues', 'testFrameLimitAlsoAppliesToTerminatedLines',
+             'testMissingToolDetails', 'testIncompleteDelivery']
+    if mode == 'swift-omit':
+        names.pop()
+    print("Test Suite 'All tests' started at 2026-01-01 01:02:03.000.")
+    for name in names:
+        cls = 'Other' if mode == 'swift-other-class' else 'MediaClientTests'
+        print(f"Test Case '-[MediaClientTests.{cls} {name}]' started.")
+        print(f"Test Case '-[MediaClientTests.{cls} {name}]' passed (0.082 seconds).")
+    if mode != 'swift-truncated':
+        count = len(names) + (mode == 'swift-count')
+        print("Test Suite 'All tests' passed at 2026-01-01 01:02:04.000.")
+        print(f"    Executed {count} tests, with 0 failures (0 unexpected) in 1.000 (1.000) seconds")
     sys.exit()
 if sys.argv[1] in ('vet', 'test'):
     if mode == 'go-mixed' and sys.argv[1] == 'test':
