@@ -30,6 +30,7 @@ public struct DownloadTask: Identifiable {
     public internal(set) var path, stage: String?
     public var canCancel: Bool { [.accepted, .downloading, .processing].contains(status) }
     public var active: Bool { canCancel || status == .submitting || status == .cancelling }
+    var receipt: FileIdentity?
     public internal(set) var canRetry = false
 }
 
@@ -48,11 +49,16 @@ public final class WindowSession: ObservableObject {
     @Published public internal(set) var focusCard: UUID?
     public var activeCount: Int { tasks.filter(\.active).count }
 
+    var requestIDToTask: [Int: UUID] = [:]
+    var engineTasks: [String: UUID] = [:]
+    var defaultFolder: URL?
     let root: URL
     public init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil) {
         self.root = root
-        self.directory = directory ?? (downloadsFolder ?? URL.downloadsDirectory)
+        let url = directory ?? (downloadsFolder ?? URL.downloadsDirectory)
             .appendingPathComponent("链接解析下载器", isDirectory: true)
+        defaultFolder = directory == nil ? url : nil
+        self.directory = url
     }
 
     private var connection: EngineConnection?
@@ -133,7 +139,9 @@ public final class WindowSession: ObservableObject {
     private func receive(_ data: Data) {
         guard let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let id = frame["id"] as? Int
-        if id == 17, frame["event"] == nil, closing.isEmpty {
+        if frame["event"] as? String == "task" || id.flatMap({ requestIDToTask[$0] }) != nil {
+            receiveDownload(data)
+        } else if id == 17, frame["event"] == nil, closing.isEmpty {
             ready = true
             notice = ""
         } else if let id, id == parseID, let event = try? JSONDecoder().decode(ParseEvent.self, from: data) {

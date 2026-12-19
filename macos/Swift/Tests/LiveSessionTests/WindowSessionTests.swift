@@ -81,3 +81,31 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertEqual(s.cards.map(\.formatID), ["a", "v"])
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testSubmitAndOpenReceipt() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        path = pathlib.Path(p['directory']) / ('copy ' + p['formatId'] + '.mp4')
+        path.write_bytes(b'test')
+        send(event='task', taskId=tid, status='delivered', path=str(path))
+        """)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.directory.path))
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.select(try XCTUnwrap(s.cards.first), formatID: "a")
+        s.download(s.cards[0])
+        XCTAssertEqual(s.activeCount, 1)
+        try await waitFor { s.activeCount == 0 }
+        let task = try XCTUnwrap(s.tasks.first)
+        XCTAssertEqual(task.status, .delivered)
+        XCTAssertEqual(task.path, s.directory.appendingPathComponent("copy a.mp4").path)
+        let path = try XCTUnwrap(task.path)
+        try FileManager.default.removeItem(atPath: path)
+        let before = s.notice
+        s.open(task)
+        XCTAssertNotEqual(s.notice, before)
+    }
+}
