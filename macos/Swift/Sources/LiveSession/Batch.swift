@@ -35,7 +35,7 @@ extension WindowSession {
     public func downloadAll() {
         guard ready else { return }
         var result = DownloadBatch()
-        var usable: Bool?
+        lazy var identity = prepare(directory)
         for card in cards {
             if card.expired {
                 result.skipped += 1
@@ -50,8 +50,7 @@ extension WindowSession {
                     result.reasons.insert("失败、取消或结果未知的任务请单独核对。")
                 }
             } else {
-                if usable == nil { usable = prepare(directory) }
-                if usable == true, let id = submit(card, to: directory) {
+                if let identity, let id = submit(card, to: directory, identity: identity) {
                     result.pending.insert(id)
                 } else {
                     result.rejected += 1

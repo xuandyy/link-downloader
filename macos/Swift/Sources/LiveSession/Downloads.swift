@@ -26,7 +26,7 @@ private struct Metrics: Decodable {
 }
 
 extension WindowSession {
-    func prepare(_ url: URL) -> Bool {
+    func prepare(_ url: URL) -> DirectoryIdentity? {
         if defaultFolder == url {
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         }
@@ -34,20 +34,20 @@ extension WindowSession {
         guard url.isFileURL, lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
               access(url.path, W_OK | X_OK) == 0 else {
             notice = "保存目录不可用，请检查权限或另选可写目录。"
-            return false
+            return nil
         }
         defaultFolder = nil
-        return true
+        return DirectoryIdentity(device: info.st_dev, inode: info.st_ino)
     }
 
     public func changeDirectory(_ url: URL) {
-        guard prepare(url) else { return }
+        guard prepare(url) != nil else { return }
         directory = url
         notice = "已切换保存目录，已提交任务的位置保持不变。"
     }
 
     public func openDirectory() {
-        if prepare(directory), !NSWorkspace.shared.open(directory) {
+        if prepare(directory) != nil, !NSWorkspace.shared.open(directory) {
             notice = "无法打开保存目录，请检查路径和访问权限。"
         }
     }
@@ -96,8 +96,8 @@ extension WindowSession {
             $0.cardID == card.id && $0.formatID == card.formatID && $0.path != nil
         }) {
             duplicate = done
-        } else if prepare(directory) {
-            submit(card, to: directory)
+        } else if let identity = prepare(directory) {
+            submit(card, to: directory, identity: identity)
         }
     }
 
@@ -105,8 +105,8 @@ extension WindowSession {
         defer { duplicate = nil }
         guard let done = duplicate, var card = cards.first(where: { $0.id == done.cardID }) else { return }
         card.formatID = done.formatID
-        guard canDownload(card), prepare(directory) else { return }
-        submit(card, to: directory)
+        guard canDownload(card), let identity = prepare(directory) else { return }
+        submit(card, to: directory, identity: identity)
     }
 
     public func retry(_ task: DownloadTask, directory: URL? = nil) {
@@ -117,12 +117,16 @@ extension WindowSession {
         }
         card.formatID = task.formatID
         let folder = directory ?? task.directory
-        guard latest(card)?.id == task.id, prepare(folder) else { return }
-        if submit(card, to: folder) != nil { tasks[i + 1].canRetry = false }
+        guard latest(card)?.id == task.id, let identity = prepare(folder) else { return }
+        guard directory != nil || identity == task.directoryIdentity else {
+            notice = "原保存目录已被替换，请使用「换目录重试」重新选择。"
+            return
+        }
+        if submit(card, to: folder, identity: identity) != nil { tasks[i + 1].canRetry = false }
     }
 
     @discardableResult
-    func submit(_ card: ResultCard, to folder: URL) -> Int? {
+    func submit(_ card: ResultCard, to folder: URL, identity: DirectoryIdentity) -> Int? {
         let id = nextID()
         guard let format = card.item.formats.first(where: { $0.formatId == card.formatID }),
               let selection = card.item.select(formatId: card.formatID),
@@ -131,7 +135,7 @@ extension WindowSession {
             return nil
         }
         let task = DownloadTask(cardID: card.id, title: card.item.title, formatID: card.formatID,
-                                label: format.label, directory: folder)
+                                label: format.label, directory: folder, directoryIdentity: identity)
         tasks.insert(task, at: 0)
         requestIDToTask[id] = task.id
         return id
@@ -242,4 +246,9 @@ extension WindowSession {
         default: return "操作失败，请检查链接和保存目录。"
         }
     }
+}
+
+struct DirectoryIdentity: Equatable {
+    let device: dev_t
+    let inode: ino_t
 }
