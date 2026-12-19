@@ -214,3 +214,90 @@ extension WindowIntegrationTests {
         }
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testRetryUsesNewProxyButOriginalSelectionAndFolder() async throws {
+        let s = try await launch()
+        let original = s.directory
+        func use(_ route: String) throws {
+            let port = try String(contentsOf: work.appendingPathComponent(route + ".port"), encoding: .utf8)
+            let settings = #"{"HTTPEnable":1,"HTTPProxy":"127.0.0.1","HTTPPort":\#(port)}"#
+            try settings.write(to: work.appendingPathComponent("settings"), atomically: true, encoding: .utf8)
+        }
+        try use("allowed")
+        s.input = "http://window.invalid/source.mp4"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let card = try XCTUnwrap(s.cards.first, s.notice)
+        try FileManager.default.removeItem(at: work.appendingPathComponent("allowed"))
+        try use("denied")
+        s.download(card)
+        try await waitFor { s.activeCount == 0 }
+        let failed = try XCTUnwrap(s.tasks.first)
+        XCTAssertEqual(failed.status, .failed)
+        XCTAssertTrue(failed.canRetry)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: work.appendingPathComponent("denied").path))
+        s.changeDirectory(work)
+        try use("allowed")
+        s.retry(failed)
+        s.retry(failed)
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: work.appendingPathComponent("allowed").path))
+        XCTAssertEqual(s.tasks.count, 2)
+        let copy = try XCTUnwrap(s.tasks.first)
+        XCTAssertEqual(copy.status, .delivered, copy.message)
+        XCTAssertEqual(copy.formatID, card.formatID)
+        let actual = URL(fileURLWithPath: try XCTUnwrap(copy.path))
+        XCTAssertEqual(actual.deletingLastPathComponent().path, original.path)
+        XCTAssertEqual(try Data(contentsOf: actual), try Data(contentsOf: samples.appendingPathComponent("clip.mp4")))
+        XCTAssertEqual(try tracks(copy), ["audio", "video"])
+    }
+
+    @MainActor
+    func testBatchKeepsDistinctFilesAfterClear() async throws {
+        let s = try await launch()
+        _ = try await parse("multi.html", in: s)
+        try await waitFor { s.cards.contains { $0.cover != nil } }
+        s.downloadAll()
+        s.downloadAll()
+        XCTAssertEqual(s.tasks.count, 2)
+        s.clear()
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertTrue(s.cards.isEmpty)
+        let delivered = try s.tasks.map { try Data(contentsOf: URL(fileURLWithPath: XCTUnwrap($0.path))) }
+        XCTAssertEqual(Set(delivered).count, 2)
+        for name in ["clip.mp4", "other.mp4"] {
+            XCTAssertTrue(try delivered.contains(Data(contentsOf: samples.appendingPathComponent(name))))
+        }
+    }
+
+    @MainActor
+    func testConcurrentSameNamePreservesOriginal() async throws {
+        let s = try await launch()
+        let fm = FileManager.default
+        let clip = try await parse("clip.mp4", in: s)
+        s.download(clip)
+        try await waitFor { s.activeCount == 0 }
+        let path = URL(fileURLWithPath: try XCTUnwrap(s.tasks.first?.path))
+        let original = Data("用户已有同名文件".utf8)
+        try original.write(to: path, options: .atomic)
+        s.clear()
+        try fm.createDirectory(at: samples.appendingPathComponent("mirror"), withIntermediateDirectories: false)
+        try fm.copyItem(at: samples.appendingPathComponent("other.mp4"),
+                        to: samples.appendingPathComponent("mirror/clip.mp4"))
+        _ = try await parse("clip.mp4", in: s)
+        _ = try await parse("mirror/clip.mp4", in: s)
+        s.downloadAll()
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(try Data(contentsOf: path), original)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: s.directory.path).count, 3)
+        XCTAssertEqual(Set(s.tasks.compactMap(\.path)).count, 3)
+        for card in s.cards {
+            let result = try XCTUnwrap(s.tasks.first { $0.cardID == card.id })
+            let url = URL(fileURLWithPath: try XCTUnwrap(result.path))
+            let origin = card.id == s.cards.first?.id ? "other.mp4" : "clip.mp4"
+            XCTAssertEqual(try Data(contentsOf: url), try Data(contentsOf: samples.appendingPathComponent(origin)))
+        }
+    }
+}

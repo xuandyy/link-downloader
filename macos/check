@@ -24,6 +24,16 @@ CORE = [*REQUIRED["core_offline"],
         "SeparateHlsAudioTest.test_merge", "YouTubeLoginTest.test_v8_head"]
 # Independent of discovery: missing modules or renamed safety cases must fail.
 MAC_REQUIRED = {
+    "test_window_protocol": (
+        "WindowProtocolTest.test_resolve_share", "WindowProtocolTest.test_display_choices",
+        "WindowProtocolTest.test_cover_is_separate",
+        "WindowProtocolTest.test_timeout_frees_parser_and_discards_late_result",
+        "WindowProtocolTest.test_slow_transfer_reports_rate_and_verification",
+    ),
+    "test_media_network": (
+        "NetworkTest.test_redirect", "NetworkTest.test_reject", "NetworkTest.test_tunnel",
+        "NetworkTest.test_download_snapshot", "NetworkTest.test_fragments", "NetworkTest.test_expired",
+    ),
     "test_media_cli": (
         "CLITest.test_bad_directory_preserves_active_download",
         "CLITest.test_kill_client",
@@ -155,6 +165,14 @@ SWIFT_REQUIRED = {
         "testInvalidShutdownIsRejectedAndSessionContinues", "testFrameLimitAlsoAppliesToTerminatedLines",
         "testMissingToolDetails", "testIncompleteDelivery",
     )
+} | {
+    "LiveSessionTests.WindowIntegrationTests testRealSelectionAndPublication",
+    "LiveSessionTests.WindowIntegrationTests testBothFormatsStayBound",
+    "LiveSessionTests.WindowIntegrationTests testCancelWhilePeerDelivers",
+    "LiveSessionTests.WindowIntegrationTests testDisconnectPreservesOnlyConfirmedOutcomes",
+    "LiveSessionTests.WindowIntegrationTests testGapIsVisibleOnlyOnAffectedFile",
+    "LiveSessionTests.WindowIntegrationTests testChangeDirectoryAndCopyWithoutReplacing",
+    "LiveWindowTests.WindowTests testQuitAllowsGoingBackAndWaitsForShutdown",
 }
 WINDOWS = {"只有 Windows 电脑版有内置浏览器", "Windows 文件权限",
            "旧的 Windows 令牌是 DPAPI 密文", "只有 Windows 电脑版用"}

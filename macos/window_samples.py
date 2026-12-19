@@ -34,12 +34,51 @@ def prepare(samples):
         '<video src="/other.mp4"></video>')
 
 
+def proxy_fixture(work, samples):
+    """Two distinct loopback routes. A real 407 must never retry directly."""
+    from contextlib import ExitStack
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if not self.path.startswith('http://window.invalid/'):
+                self.send_error(404)
+                return
+            (work / self.server.route).touch()
+            if self.server.route == 'denied':
+                self.send_error(407)
+                return
+            content = (samples.root / 'clip.mp4').read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.send_header('Content-Length', str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+    with ExitStack() as stack:
+        for route in ('denied', 'allowed'):
+            server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Endpoint))
+            server.route = route
+            thread = Thread(target=server.serve_forever, args=(.05,), daemon=True)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+            (work / (route + '.port')).write_text(str(server.server_port))
+        return stack.pop_all()
+
+
 def main():
-    with MediaSamples() as samples:
+    from contextlib import ExitStack
+    with MediaSamples() as samples, ExitStack() as services:
         prepare(samples)
         if len(sys.argv) == 2:
             from macos.test_media_network import controlled_root
             work = Path(sys.argv[1])
+            services.enter_context(proxy_fixture(work, samples))
             (work / 'settings').write_text('{}')
             controlled_root(work / 'engine', work / 'settings')
             (work / 'samples').symlink_to(samples.root)

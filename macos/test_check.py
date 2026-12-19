@@ -91,6 +91,11 @@ class CheckTest(unittest.TestCase):
              ' test_cancel_requires_writer_exit'
              ' test_engine_death_stops_inherited_writer'
              ' test_cancel_does_not_stop_parallel_mux'),
+            ('window_protocol', 'WindowProtocolTest.test_resolve_share test_display_choices '
+             'test_cover_is_separate test_timeout_frees_parser_and_discards_late_result '
+             'test_slow_transfer_reports_rate_and_verification'),
+            ('media_network', 'NetworkTest.test_redirect test_reject test_tunnel '
+             'test_download_snapshot test_fragments test_expired'),
             ('extra', 'Example.test_new'),
         ):
             cls, method = case.split('.')
@@ -126,7 +131,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 105', result.stdout)
+        self.assertIn('Mac 通过 116', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -201,6 +206,17 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn('Swift', result.stdout)
 
+    def test_missing_live_window_regressions(self):
+        result = self.check('swift-without-window', 'mac')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        for name in ('window_protocol', 'media_network'):
+            module = self.root / ('macos/test_' + name + '.py')
+            module.rename(module.with_suffix('.disabled'))
+            result = self.check('', 'mac')
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn('test_' + name, result.stdout)
+            module.with_suffix('.disabled').rename(module)
+
     def test_missing_publication_regression(self):
         path = self.root / 'macos/test_media_storage.py'
         if path.exists():
@@ -232,10 +248,10 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 105', result.stdout)
+        self.assertIn('Mac 通过 116', result.stdout)
         for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli',
                      'media_storage', 'media_transfer', 'media_selection', 'media_fragments', 'media_concurrency',
-                     'media_validation', 'media_lifecycle', 'extra'):
+                     'media_validation', 'media_lifecycle', 'media_network', 'window_protocol', 'extra'):
             self.assertEqual(result.stdout.count('== Mac test_' + name + ' =='), 1)
         self.assertTrue(any('app_update' in line for line in self.calls()))
         tags = runpy.run_path(str(self.root / 'tools/release_check.py'))['TAGS']
@@ -382,8 +398,20 @@ if '--package-path' in sys.argv:
         cls = 'Other' if mode == 'swift-other-class' else 'MediaClientTests'
         print(f"Test Case '-[MediaClientTests.{cls} {name}]' started.")
         print(f"Test Case '-[MediaClientTests.{cls} {name}]' passed (0.082 seconds).")
+    window = [] if mode == 'swift-without-window' else [
+        'LiveSessionTests.WindowIntegrationTests testRealSelectionAndPublication',
+        'LiveSessionTests.WindowIntegrationTests testBothFormatsStayBound',
+        'LiveSessionTests.WindowIntegrationTests testCancelWhilePeerDelivers',
+        'LiveSessionTests.WindowIntegrationTests testDisconnectPreservesOnlyConfirmedOutcomes',
+        'LiveSessionTests.WindowIntegrationTests testGapIsVisibleOnlyOnAffectedFile',
+        'LiveSessionTests.WindowIntegrationTests testChangeDirectoryAndCopyWithoutReplacing',
+        'LiveWindowTests.WindowTests testQuitAllowsGoingBackAndWaitsForShutdown',
+    ]
+    for name in window:
+        print(f"Test Case '-[{name}]' started.")
+        print(f"Test Case '-[{name}]' passed (0.082 seconds).")
     if mode != 'swift-truncated':
-        count = len(names) + (mode == 'swift-count')
+        count = len(names) + len(window) + (mode == 'swift-count')
         print("Test Suite 'All tests' passed at 2026-01-01 01:02:04.000.")
         print(f"    Executed {count} tests, with 0 failures (0 unexpected) in 1.000 (1.000) seconds")
     sys.exit()
