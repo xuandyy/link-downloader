@@ -120,14 +120,16 @@ class MediaCore:
 
     def parse(self, url):
         from app import core
+        from macos.media_requests import Network
         # The GUI parser has no completion callback. Use the same synchronous
         # extractor and quality builder so a playlist has exactly one end.
+        network = Network()
         try:
             options = core.base_options(self.settings, core._Logger())
-            options.update(playlistend=64, cachedir=False)
+            options.update(playlistend=64, cachedir=False, mac_network=network)
             info = core.extract(options, url)
         except Exception as exc:
-            raise MediaError('parse_failed') from exc
+            raise MediaError(network.failure or 'parse_failed') from exc
         entries = info.get('entries') if info.get('_type') == 'playlist' else [info]
         for item in (entries or [])[:64]:
             if not item or item.get('is_live') or item.get('_type', 'video') != 'video':
