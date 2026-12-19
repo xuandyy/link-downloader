@@ -11,6 +11,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "MediaClient"),
+        .target(name: "LiveSession", dependencies: ["MediaClient"]),
+        .testTarget(name: "LiveSessionTests", dependencies: ["LiveSession"]),
         .executableTarget(name: "MediaCLI", dependencies: ["MediaClient"]),
         .testTarget(name: "MediaClientTests", dependencies: ["MediaClient"]),
         .executableTarget(name: "DemoWindow"),

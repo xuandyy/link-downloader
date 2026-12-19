@@ -1,0 +1,83 @@
+import XCTest
+import LiveSession
+
+final class WindowSessionTests: XCTestCase {
+    // Exercise the same MediaClient, pipes and observable state as the window.
+    // Only the remote end is scripted to reproduce event order and faults.
+    @MainActor
+    func session(_ commands: String = "") async throws -> WindowSession {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        try fm.createDirectory(at: folder.appendingPathComponent("macos"), withIntermediateDirectories: true)
+        addTeardownBlock { try fm.removeItem(at: folder) }
+        try fm.createSymbolicLink(at: folder.appendingPathComponent(".venv-macos"),
+                                  withDestinationURL: root.appendingPathComponent(".venv-macos"))
+        let script = """
+        import sys, json, pathlib, os
+        def send(**data):
+            print(json.dumps(data), flush=True)
+        number = 0
+        for line in sys.stdin:
+            req = json.loads(line)
+            id, method, p = req['id'], req['method'], req['params']
+            if method == 'hello':
+                send(id=id, result=dict(major=1, capabilities=[]))
+            elif method == 'shutdown':
+                send(id=id, result=True)
+                break
+            elif method == 'resolve':
+                send(id=id, result=dict(url=p['text'].strip()))
+            elif method == 'release':
+                send(id=id, result=True)
+            elif method == 'parse':
+                send(id=id, result=dict(accepted=True))
+                for k in range(2):
+                    send(id=id, event='item', title=p['url'].split('/')[-1] + str(k),
+                         resultId=f'r{id}-{k}', formats=[dict(formatId=f, label=f) for f in ('v', 'a')])
+                send(id=id, event='parse_end', count=2)
+            else:
+                number += 1
+                tid = str(number)
+                \(commands.replacingOccurrences(of: "\n", with: "\n        "))
+        """
+        try script.write(to: folder.appendingPathComponent("macos/media_engine.py"), atomically: true, encoding: .utf8)
+        let session = WindowSession(root: folder, downloadsFolder: folder)
+        addTeardownBlock {
+            await withCheckedContinuation { continuation in
+                Task { @MainActor in session.shutdown { continuation.resume() } }
+            }
+        }
+        session.start()
+        try await waitFor { session.ready }
+        return session
+    }
+
+    @MainActor
+    func waitFor(file: StaticString = #filePath, line: UInt = #line, _ done: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(3)
+        while !done() {
+            if ContinuousClock.now >= end {
+                XCTFail("Window did not reach expected state", file: file, line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @MainActor
+    func testParseAndSelect() async throws {
+        let s = try await session()
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        XCTAssertTrue(s.parsing)
+        s.input = "http://127.0.0.1/B"
+        s.parse()
+        try await waitFor { !s.parsing }
+        XCTAssertEqual(s.cards.map(\.item.title), ["A0", "A1"])
+        XCTAssertEqual(s.cards.map(\.formatID), ["v", "v"])
+        XCTAssertTrue(s.input.hasSuffix("B"))
+        s.select(try XCTUnwrap(s.cards.first), formatID: "a")
+        XCTAssertEqual(s.cards.map(\.formatID), ["a", "v"])
+    }
+}
