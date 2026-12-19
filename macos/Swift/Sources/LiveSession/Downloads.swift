@@ -2,11 +2,11 @@ import AppKit
 import MediaClient
 import UniformTypeIdentifiers
 
-struct FileIdentity: Equatable {
+struct FileIdentity: Equatable, Decodable {
     let device: dev_t
     let inode: ino_t
     let size: off_t
-    let modified: Date
+    let modified, changed: Int64
 
     init?(_ url: URL) {
         var info = stat()
@@ -14,8 +14,8 @@ struct FileIdentity: Equatable {
         device = info.st_dev
         inode = info.st_ino
         size = info.st_size
-        modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)
-                        + Double(info.st_mtimespec.tv_nsec) / 1e9)
+        modified = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
+        changed = Int64(info.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(info.st_ctimespec.tv_nsec)
     }
 }
 
@@ -23,6 +23,7 @@ private struct Metrics: Decodable {
     var downloaded, total: Int64?
     var speed, eta: Double?
     var stage, code: String?
+    var identity: FileIdentity?
 }
 
 extension WindowSession {
@@ -177,7 +178,8 @@ extension WindowSession {
             task.status = .delivered
             task.path = path
             if file.deletingLastPathComponent().path == task.directory.path {
-                task.receipt = FileIdentity(file)
+                // Never adopt a same-name replacement while this frame waits for the main thread.
+                task.receipt = details?.identity
             }
             if case let .deliveredWithGaps(_, _, count, seconds) = event {
                 task.status = .incomplete

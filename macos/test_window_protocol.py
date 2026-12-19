@@ -138,3 +138,8 @@ MediaCore.__init__ = wrapped
             self.assertEqual(c.receive(), dict(id=rid, error=dict(code='unsupported_url')))
         rid = c.send('resolve', text='https://example.invalid/音乐.mp4')
         self.assertEqual(c.receive(), dict(id=rid, result=dict(url='https://example.invalid/%E9%9F%B3%E4%B9%90.mp4')))
+
+    def test_unspaced_links_in_share_are_not_forwarded(self):
+        c = self.client
+        rid = c.send('resolve', text='分享https://first.invalid/x以及https://second.invalid/y两个视频')
+        self.assertEqual(c.receive(), dict(id=rid, error=dict(code='multiple_links')))

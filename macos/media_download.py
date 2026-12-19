@@ -380,7 +380,13 @@ class Downloads:
                     if task.files.failure == 'ownership_changed':
                         event.update(code='ownership_changed')
                 elif task.status == core.DONE and task.outputs:
-                    event.update(status='delivered', path=task.filepath, **media_fragments.summary(task))
+                    # The saved stat belongs to the descriptor checked at publication,
+                    # not a pathname reopened while the UI was processing other tasks.
+                    _, _, stamp = task.files.storage.published
+                    identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
+                                    modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
+                    event.update(status='delivered', path=task.filepath, identity=identity,
+                                 **media_fragments.summary(task))
                     if task.files.failure:
                         event.update(code=task.files.failure)
                 else:
