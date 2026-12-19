@@ -1,7 +1,7 @@
 {
   "hello": {
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},
-    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "release", "download"], "credentials": false}}
+    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "release", "download", "cancel"], "credentials": false}}
   },
   "shutdown": {
     "request": {"id": 23, "method": "shutdown", "params": {}},
@@ -16,5 +16,10 @@
     "request": {"id": 102, "method": "download", "params": {"resultId": "r1", "formatId": "f1", "directory": "/tmp/media"}},
     "reply": {"id": 102, "result": {"taskId": "t1"}},
     "events": [{"event": "task", "taskId": "t1", "status": "progress", "progress": 0.5, "post": null, "post_eta": null}, {"event": "task", "taskId": "t1", "status": "delivered", "path": "/tmp/media/clip.mp4"}]
+  },
+  "cancel": {
+    "request": {"id": 103, "method": "cancel", "params": {"taskId": "t1"}},
+    "reply": {"id": 103, "result": {"accepted": true}},
+    "events": [{"event": "task", "taskId": "t1", "status": "cancelled"}]
   }
 }

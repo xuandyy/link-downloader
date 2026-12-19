@@ -21,7 +21,7 @@ def _disabled(*args, **kwargs):
 
 class MediaCore:
     """One instance per dedicated interpreter. Never import app before isolation."""
-    capabilities = ["anonymous", "parse", "release", "download"]
+    capabilities = ["anonymous", "parse", "release", "download", "cancel"]
 
     def __init__(self):
         self.results = {}
@@ -70,6 +70,9 @@ class MediaCore:
             if not tool.is_file() or not os.access(tool, os.X_OK) or not alias.is_file() or not alias.samefile(tool):
                 raise MediaError('missing_tool', tool=name)
         self.downloads.start(video, option, directory, task_id, update)
+
+    def cancel(self, task_id):
+        self.downloads.cancel(task_id)
 
     def close(self):
         self.downloads.close()

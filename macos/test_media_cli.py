@@ -288,3 +288,73 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         self.assertEqual(personal.read_bytes(), b'untouched')
         self.assertGreaterEqual(sum(p.is_file() and p.stat().st_size > 1000
                                     for p in folder.rglob('*')), 2)
+
+    def cancel(self, task):
+        rid = self.send('cancel', taskId=task)
+        accepted = False
+        while True:
+            msg = self.receive()
+            if msg.get('id') == rid:
+                self.assertEqual(msg, dict(id=rid, result=dict(accepted=True)))
+                accepted = True
+                continue
+            self.assertEqual(msg['taskId'], task)
+            if msg['status'] != 'progress':
+                self.assertTrue(accepted)
+                self.assertEqual(msg['status'], 'cancelled', msg)
+                return msg
+
+    def test_cancel_merge(self):
+        task, pid, _ = self.paused_merge()
+        self.cancel(task)
+        self.assert_gone(pid)
+        self.assertFalse(list((self.home / "outputs").iterdir()))
+
+    def slow_download(self):
+        samples = self.samples()
+        item, = self.parse(samples.url('slow.mp4'))
+        folder = self.home / 'slow'
+        folder.mkdir()
+        task = self.download(item, folder)
+        self.assertTrue(samples.started.wait(5))
+        while True:
+            msg = self.receive()
+            self.assertEqual(msg['status'], 'progress')
+            if msg['progress'] > 0:
+                break
+        return samples, item, folder, task
+
+    def test_cancel_replaced_part(self):
+        samples, _, folder, task = self.slow_download()
+        part, = folder.rglob('*.part')
+        replacement = self.home / 'external'
+        replacement.write_bytes(b'personal')
+        replacement.replace(part)
+        event = self.cancel(task)
+        samples.release.set()
+        self.assertEqual(part.read_bytes(), b'personal')
+        self.assertEqual(event.get('code'), 'ownership_changed')
+
+    def test_cancel_and_retry(self):
+        samples, item, folder, task = self.slow_download()
+        neighbour = folder / 'slow.mp4.part'
+        neighbour.write_bytes(b'personal')
+        self.cancel(task)
+        self.assertEqual(list(folder.iterdir()), [neighbour])
+        samples.release.set()
+        retry = self.download(item, folder)
+        self.assertNotEqual(retry, task)
+        target = self.completed(retry)
+        self.assertEqual(target.read_bytes(), (samples.root / 'slow.mp4').read_bytes())
+        self.assertEqual(neighbour.read_bytes(), b'personal')
+        self.assertCountEqual(folder.iterdir(), [target, neighbour])
+
+    def test_cancel_preserves_unowned_sidecar(self):
+        samples, _, folder, task = self.slow_download()
+        part, = folder.rglob('*.part')
+        foreign = part.with_suffix('.ytdl')
+        foreign.write_bytes(b'personal')
+        event = self.cancel(task)
+        samples.release.set()
+        self.assertEqual(foreign.read_bytes(), b'personal')
+        self.assertEqual(event.get('code'), 'ownership_changed')

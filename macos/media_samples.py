@@ -12,6 +12,22 @@ FFMPEG = Path(__file__).resolve().parents[1] / 'ffmpeg/ffmpeg'
 
 
 class _Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, samples, **kwargs):
+        self.samples = samples
+        super().__init__(*args, **kwargs)
+
+    def copyfile(self, source, outputfile):
+        if self.path == '/slow.mp4':
+            if self.samples.probed.is_set():
+                outputfile.write(source.read(512 * 1024))
+                outputfile.flush()
+                self.samples.started.set()
+                if not self.samples.release.wait(45):
+                    return
+            else:
+                self.samples.probed.set()
+        super().copyfile(source, outputfile)
+
     def log_message(self, *args):
         pass
 
@@ -36,17 +52,27 @@ class MediaSamples:
             (self.root / 'multi.html').write_text(
                 '<title>Clips</title><video src="/clip.mp4"></video>'
                 '<video src="/other.mp4"></video>', encoding='utf-8')
-            handler = partial(_Handler, directory=str(self.root))
+            self.probed = threading.Event()
+            self.started = threading.Event()
+            self.release = threading.Event()
+            handler = partial(_Handler, samples=self, directory=str(self.root))
             server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), handler))
             self.port = server.server_port
             thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             stack.callback(thread.join)
             stack.callback(server.shutdown)
+            stack.callback(self.release.set)
             self.resources = stack.pop_all()
         return self
 
     def url(self, name):
+        if name == 'slow.mp4' and not (self.root / name).exists():
+            # A valid MP4 free box leaves enough data for several progress callbacks.
+            size = 1024 * 1024
+            with (self.root / name).open('wb') as out:
+                out.write((self.root / 'clip.mp4').read_bytes())
+                out.write(size.to_bytes(4, 'big') + b'free' + bytes(size - 8))
         return f'http://127.0.0.1:{self.port}/{name}'
 
     def dash(self):

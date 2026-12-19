@@ -130,6 +130,15 @@ def serve(core, commands, replies, events):
             reply['result'] = True
         elif not ready:
             error = 'handshake_required'
+        elif method == 'cancel':
+            if not isinstance(params.get('taskId'), str):
+                error = 'invalid_request'
+            else:
+                try:
+                    core.cancel(params['taskId'])
+                    reply['result'] = {'accepted': True}
+                except MediaError as exc:
+                    error = exc.code
         elif method == 'download':
             fields = [params.get(key) for key in ('resultId', 'formatId', 'directory')]
             if not all(isinstance(value, str) and value for value in fields):
