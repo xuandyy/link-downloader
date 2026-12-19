@@ -176,7 +176,10 @@ class Report:
                 assertion = re.search(r"^--- FAIL:", result.stdout, re.M)
                 diagnostic = verb == "vet" and re.search(r"^.*\.go:\d+:\d+:", result.stdout, re.M)
                 if assertion or diagnostic:
-                    self.issue(1, f"Go {verb} 检查失败")
+                    # Subtest names may contain input URLs. Report only Go identifiers.
+                    names = sorted(set(re.findall(
+                        r"^--- FAIL: (Test[A-Za-z0-9_]+)(?=/| )", result.stdout, re.M)))
+                    self.issue(1, f"Go {verb} " + (" ".join(names) or "检查失败"))
                 if (not (assertion or diagnostic) or result.returncode < 0 or
                         re.search(r"\[(build|setup) failed\]|module lookup disabled", result.stdout)):
                     self.issue(2, f"Go {verb} 失败，请检查工具链和模块缓存，运行 ./macos/bootstrap")

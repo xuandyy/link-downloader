@@ -187,6 +187,9 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stdout)
             self.assertIn('行为失败', result.stdout)
             self.assertIn('环境', result.stdout)
+            if mode == 'go-mixed':
+                self.assertIn('Go test TestA', result.stdout)
+                self.assertNotIn('private-case', result.stdout)
             if mode == 'suite-mixed':
                 self.assertIn('通过 0，失败 2', result.stdout)
 
@@ -289,7 +292,7 @@ if '--package-path' in sys.argv:
     sys.exit()
 if sys.argv[1] in ('vet', 'test'):
     if mode == 'go-mixed' and sys.argv[1] == 'test':
-        print('--- FAIL: TestA (0s)\nFAIL pandl/b [build failed]')
+        print('--- FAIL: TestA/private-case (0s)\nFAIL pandl/b [build failed]')
         sys.exit(1)
     assert os.environ['GOPROXY'] == 'off'
     print('ok\tpandl/internal/example\t0.1s')
