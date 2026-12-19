@@ -40,6 +40,12 @@ extension WindowSession {
         return true
     }
 
+    public func changeDirectory(_ url: URL) {
+        guard prepare(url) else { return }
+        directory = url
+        notice = "已切换保存目录，已提交任务的位置保持不变。"
+    }
+
     public func openDirectory() {
         if prepare(directory), !NSWorkspace.shared.open(directory) {
             notice = "无法打开保存目录，请检查路径和访问权限。"
@@ -85,6 +91,20 @@ extension WindowSession {
     }
 
     public func download(_ card: ResultCard) {
+        guard canDownload(card) else { return }
+        if let done = tasks.first(where: {
+            $0.cardID == card.id && $0.formatID == card.formatID && $0.path != nil
+        }) {
+            duplicate = done
+        } else if prepare(directory) {
+            submit(card, to: directory)
+        }
+    }
+
+    public func anotherCopy() {
+        defer { duplicate = nil }
+        guard let done = duplicate, var card = cards.first(where: { $0.id == done.cardID }) else { return }
+        card.formatID = done.formatID
         guard canDownload(card), prepare(directory) else { return }
         submit(card, to: directory)
     }
@@ -155,7 +175,8 @@ extension WindowSession {
         case let .failed(taskID, code), let .cancelled(taskID, code):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
-            if case .cancelled = event { tasks[i].status = .cancelled }
+            if code == "unknown_outcome" || code == "ownership_changed" { tasks[i].status = .unknown }
+            else if case .cancelled = event { tasks[i].status = .cancelled }
             else { tasks[i].status = .failed }
             if let code { tasks[i].message = advice(code) }
         }
@@ -169,12 +190,15 @@ extension WindowSession {
     private func rejected(_ id: Int, _ code: String) {
         guard let key = requestIDToTask.removeValue(forKey: id),
               let i = tasks.firstIndex(where: { $0.id == key }) else { return }
-        tasks[i].status = .failed
+        tasks[i].status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
         tasks[i].message = "未受理。" + advice(code)
     }
 
     func advice(_ code: String) -> String {
         switch code {
+        case "unknown_outcome": return "结果未知，请先核对保存目录和保留材料，勿重复下载。"
+        case "ownership_changed": return "文件归属有变化，请核对实际位置和保留材料。"
+        case "interrupted": return "任务已中断，无法自动恢复，请核对保存目录。"
         case "merge_failed": return "合并失败，请检查媒体工具和可用空间。"
         case "missing_tool": return "缺少媒体工具，请检查 FFmpeg 和 ffprobe。"
         case "unsafe_destination": return "保存目录不可用，请另选可写目录。"
