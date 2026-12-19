@@ -64,6 +64,9 @@ public final class WindowSession: ObservableObject {
     private var connection: EngineConnection?
     private var closing: [() -> Void] = []
     private var sequence = 100
+    private var resolveID: Int?
+    private var discarded = false
+    private var retained: [UUID] = []
     private var parseID: Int?
     private var source = ""
     private var inserted = 0
@@ -93,6 +96,7 @@ public final class WindowSession: ObservableObject {
         ready = false
         parsing = false
         parseID = nil
+        resolveID = nil
         disconnected = closing.isEmpty
         if disconnected { notice = "媒体引擎已断开，请检查环境后重启引擎。" }
         let callbacks = closing
@@ -119,15 +123,56 @@ public final class WindowSession: ObservableObject {
 
     public func parse() {
         guard ready, !parsing else { return }
-        source = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = request("parse", ["url": source]) else {
+        guard let id = request("resolve", ["text": input]) else {
             notice = "输入过长，请只粘贴一个链接。"
             return
         }
-        inserted = 0
-        parseID = id
+        resolveID = id
+        discarded = false
         parsing = true
         notice = "正在解析…"
+    }
+
+    public func reparse(_ card: ResultCard) {
+        guard ready, !parsing, cards.contains(where: { $0.id == card.id && $0.expired }) else { return }
+        discarded = false
+        begin(card.source)
+    }
+
+    private func begin(_ url: String) {
+        source = url
+        inserted = 0
+        parsing = true
+        notice = "正在解析…"
+        parseID = request("parse", ["url": url])
+        if parseID == nil { finishParsing(code: "invalid_request") }
+    }
+
+    public func clear() {
+        for card in cards where !card.expired { _ = request("release", ["resultId": card.item.resultId]) }
+        discarded = parsing
+        retained.removeAll()
+        cards.removeAll()
+        duplicate = nil
+        focusCard = nil
+        notice = "已清空解析结果，下载任务保留。"
+    }
+
+    private func resolved(_ frame: [String: Any]) {
+        resolveID = nil
+        parsing = false
+        guard !discarded else { return }
+        guard let url = (frame["result"] as? [String: String])?["url"] else {
+            let code = (frame["error"] as? [String: Any])?["code"] as? String
+            finishParsing(code: code ?? "invalid_request")
+            return
+        }
+        if let card = cards.first(where: { !$0.expired && $0.source == url }) {
+            notice = "已有解析结果，已定位到原卡片。"
+            focusCard = card.id
+            return
+        }
+        begin(url)
     }
 
     public func select(_ card: ResultCard, formatID: String) {
@@ -141,6 +186,8 @@ public final class WindowSession: ObservableObject {
         let id = frame["id"] as? Int
         if frame["event"] as? String == "task" || id.flatMap({ requestIDToTask[$0] }) != nil {
             receiveDownload(data)
+        } else if let id, id == resolveID {
+            resolved(frame)
         } else if id == 17, frame["event"] == nil, closing.isEmpty {
             ready = true
             notice = ""
@@ -148,8 +195,17 @@ public final class WindowSession: ObservableObject {
             switch event {
             case .accepted: break
             case let .item(_, item):
-                guard let first = item.formats.first else { return }
+                guard !discarded, let first = item.formats.first else {
+                    _ = request("release", ["resultId": item.resultId])
+                    return
+                }
                 let card = ResultCard(item: item, formatID: first.formatId, source: source)
+                // The engine evicts the oldest result when its 64 slots are full.
+                if retained.count == 64 {
+                    let old = retained.removeFirst()
+                    if let i = cards.firstIndex(where: { $0.id == old }) { cards[i].expired = true }
+                }
+                retained.append(card.id)
                 cards.insert(card, at: inserted)
                 if inserted == 0 { focusCard = card.id }
                 inserted += 1
@@ -164,9 +220,13 @@ public final class WindowSession: ObservableObject {
     private func finishParsing(code: String?) {
         parsing = false
         parseID = nil
+        guard !discarded else { return }
         switch code {
         case nil: notice = "解析完成，共 \(inserted) 项。"
-        case "empty": notice = "没有可下载的格式，请换一个链接。"
+        case "no_link": notice = "未找到链接，请粘贴一个网址或单独的 BV 号。"
+        case "unsupported_url": notice = "不支持此类型，请使用 HTTP 或 HTTPS 网址。"
+        case "multiple_links": notice = "发现多个链接，请一次只提交一个。"
+        case "empty", "empty_result": notice = "没有可下载的格式，请换一个链接。"
         case "timeout": notice = "解析超时，请检查网络后重试。"
         case "busy": notice = "引擎忙，请稍后重试。"
         default: notice = "解析失败，请检查链接是否支持匿名访问。"

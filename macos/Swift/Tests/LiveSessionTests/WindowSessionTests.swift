@@ -109,3 +109,30 @@ extension WindowSessionTests {
         XCTAssertNotEqual(s.notice, before)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testDuplicateFocusAndClear() async throws {
+        let s = try await session()
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let first = try XCTUnwrap(s.cards.first)
+        s.select(first, formatID: "a")
+        s.input = "http://127.0.0.1/B"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.input = " http://127.0.0.1/A "
+        s.parse()
+        try await waitFor { !s.parsing }
+        XCTAssertEqual(s.focusCard, first.id)
+        XCTAssertEqual(s.cards.map(\.item.title), ["B0", "B1", "A0", "A1"])
+        XCTAssertEqual(s.cards.first(where: { $0.id == first.id })?.formatID, "a")
+        s.input = "http://127.0.0.1/C"
+        s.parse()
+        s.clear()
+        try await waitFor { !s.parsing }
+        XCTAssertTrue(s.cards.isEmpty)
+        XCTAssertFalse(s.canDownload(first))
+    }
+}
