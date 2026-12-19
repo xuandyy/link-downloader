@@ -108,7 +108,7 @@ git status -sb
 - 对照[分片策略](../app/fragfix.py)与[相关用例](../tools/offline/fragments.py)，复核有限缺片的判定、终态提示和补齐后的提示清除。检查 Python 与 Swift 两端能否按[交付决定](specs/01-file-safety-draft.md#已确认的媒体交付决定)区分完整交付和带缺片提示的交付。
 - 以安全恢复上游直链多连接为目标。Mac 通过 [HttpFD 适配](media_transfer.py)校验强实体标识与区间，保留上游多连接资格判断。继续避免 `FastHttpFD` 按文件名删除的回退。用回环请求证明多连接确实生效，核对资源一致性、分段区间覆盖和整物摘要。在 Range 探测时换入临时文件，验证回退、断流重试和取消都保留换入物，再复核多任务并发。
 
-- 内核升级时复查 [RequestsRH](media_requests.py) 逐跳检查及匿名临时会话、[FragmentFD](media_fragments.py) 的 HLS 初始化段和 DASH 编号、[文件适配](media_download.py) 的 `fd:` 输入输出与 [Darwin 排他发布](media_storage.py)。工具版本变化还要验证 [ffprobe 与严格解码](media_validation.py) 的每轨时间和格式。
+- 内核升级时复查 [RequestsRH](media_requests.py) 逐跳检查及匿名临时会话、[FragmentFD](media_fragments.py) 的 HLS 初始化段和 DASH 编号、[文件适配](media_download.py) 的 `fd:` 输入输出与 [Darwin 排他发布](media_storage.py)。工具版本变化还要验证 [ffprobe 与严格解码](media_validation.py) 的每轨时间和格式，以及 [工具进程组](media_process.py) 在引擎退出、进程继承写入者和并发取消时的寿命。
 
 通过[真实 CLI 套件](test_media_cli.py)和完整检查后再集成。若上游提供等价保护，先验证移除对应适配后同一组用例仍通过。回退时保留用户目录及未交付材料，不用旧版本接管来源不明的临时文件。
 

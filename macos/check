@@ -25,6 +25,7 @@ CORE = [*REQUIRED["core_offline"],
 # Independent of discovery: missing modules or renamed safety cases must fail.
 MAC_REQUIRED = {
     "test_media_cli": (
+        "CLITest.test_bad_directory_preserves_active_download",
         "CLITest.test_kill_client",
         "CLITest.test_kill_engine",
         "CLITest.test_resident_session",
@@ -65,6 +66,8 @@ MAC_REQUIRED = {
         "ConcurrencyTest.test_failed_task_does_not_stop_peer",
     ),
     "test_media_storage": (
+        "StorageTest.test_same_inode_edit_before_confirmation",
+        "StorageTest.test_validation_only_inherits_read_access",
         "StorageTest.test_cleanup_last_replacement",
         "StorageTest.test_replacement_before_cleanup",
         "StorageTest.test_first_publication",
@@ -88,6 +91,8 @@ MAC_REQUIRED = {
         "SelectionTest.test_redirect_does_not_forward_cookies_between_origins",
     ),
     "test_media_fragments": (
+        "FragmentTest.test_byte_ranges_share_one_entity",
+        "FragmentTest.test_dash_gaps_are_charged_only_to_the_affected_track",
         "FragmentTest.test_remux",
         "FragmentTest.test_missing_middle",
         "FragmentTest.test_missing_last",
@@ -111,6 +116,11 @@ MAC_REQUIRED = {
         "MediaValidationTest.test_readable_header_with_truncated_tail",
     ),
     "test_media_lifecycle": (
+        "InheritedWriterTest.test_delivered_requires_writer_exit",
+        "InheritedWriterTest.test_cancel_requires_writer_exit",
+        "InheritedWriterTest.test_engine_death_stops_inherited_writer",
+        "InheritedWriterTest.test_cancel_does_not_stop_parallel_mux",
+        "ToolShutdownTest.test_unverifiable_group_has_a_deadline",
         "MediaLifecycleTest.test_shutdown_during_cold_probe",
         "MediaLifecycleTest.test_eof_during_cold_probe",
         "MediaLifecycleTest.test_client_death_during_cold_probe",
@@ -132,7 +142,11 @@ MAC_REQUIRED = {
     "test_bootstrap": ("BootstrapTest.test_failed_rebuild_restores_previous_environment",),
     "test_check": ("CheckTest.test_failure_and_mixed",),
     "test_media_tools": ("MediaToolsTest.test_check_does_not_install",),
-    "test_runner": ("RunnerTests.test_timeout_kills_stubborn_descendant_but_spares_sibling",),
+    "test_runner": (
+        "RunnerTests.test_timeout_survives_group_probe_permission_race",
+        "RunnerTests.test_persistent_group_permission_error_is_reported",
+        "RunnerTests.test_timeout_kills_stubborn_descendant_but_spares_sibling",
+    ),
 }
 SWIFT_REQUIRED = {
     f"MediaClientTests.MediaClientTests {name}" for name in (

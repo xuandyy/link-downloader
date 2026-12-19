@@ -25,7 +25,8 @@ class CheckTest(unittest.TestCase):
         for module, case in (
             ('bootstrap', 'BootstrapTest.test_failed_rebuild_restores_previous_environment'),
             ('check', 'CheckTest.test_failure_and_mixed'),
-            ('runner', 'RunnerTests.test_timeout_kills_stubborn_descendant_but_spares_sibling'),
+            ('runner', 'RunnerTests.test_timeout_survives_group_probe_permission_race test_persistent_group_permission_error_is_reported '
+             'test_timeout_kills_stubborn_descendant_but_spares_sibling'),
             ('media_tools', 'MediaToolsTest.test_check_does_not_install'),
             ('media_engine',
              'MediaEngineTest.test_eof test_eof_after_hello test_shutdown_without_eof '
@@ -36,7 +37,8 @@ class CheckTest(unittest.TestCase):
              'test_stalled_reader_disconnects'),
             ('anonymous', 'AnonymousTest.test_no_legacy_access'),
             ('media_cli',
-             'CLITest.test_kill_client test_kill_engine test_resident_session '
+             'CLITest.test_bad_directory_preserves_active_download '
+             'test_kill_client test_kill_engine test_resident_session '
              'test_cli_reader_stops test_multi_and_release test_single_file '
              'test_no_overwrite test_unsafe_destination test_merge '
              'test_invalid_frames_cannot_confirm_shutdown test_ambiguous_optional_shutdown_fields '
@@ -54,7 +56,8 @@ class CheckTest(unittest.TestCase):
             ('media_concurrency', 'ConcurrencyTest.test_cancel_after_real_mux_write '
                                   'test_failed_task_does_not_stop_peer'),
             ('media_storage',
-             'StorageTest.test_cleanup_last_replacement test_replacement_before_cleanup '
+             'StorageTest.test_same_inode_edit_before_confirmation test_validation_only_inherits_read_access '
+             'test_cleanup_last_replacement test_replacement_before_cleanup '
              'test_first_publication test_directory_changed_after_commit '
              'test_cross_device_failure test_change_after_cleanup_is_unknown '
              'test_transfer_rejects_occupied_target test_unrelated_root '
@@ -66,7 +69,8 @@ class CheckTest(unittest.TestCase):
              'SelectionTest.test_dash_audio_then_video test_nested_credentials_and_redirect '
              'test_redirect_does_not_forward_cookies_between_origins test_oldest_selection_expires'),
             ('media_fragments',
-             'FragmentTest.test_remux test_missing_middle test_missing_last '
+             'FragmentTest.test_byte_ranges_share_one_entity test_dash_gaps_are_charged_only_to_the_affected_track '
+             'test_remux test_missing_middle test_missing_last '
              'test_retry_fills_gap test_limited test_too_many_missing '
              'test_missing_initialization test_first_after_initialization '
              'test_success_preserves_external_segments '
@@ -81,12 +85,18 @@ class CheckTest(unittest.TestCase):
             ('media_lifecycle',
              'MediaLifecycleTest.test_shutdown_during_cold_probe test_eof_during_cold_probe '
              'test_client_death_during_cold_probe test_engine_death_during_cold_probe'),
+            ('media_lifecycle', 'ToolShutdownTest.test_unverifiable_group_has_a_deadline'),
+            ('media_lifecycle', 'InheritedWriterTest.test_delivered_requires_writer_exit'
+             ' test_cancel_requires_writer_exit'
+             ' test_engine_death_stops_inherited_writer'
+             ' test_cancel_does_not_stop_parallel_mux'),
             ('extra', 'Example.test_new'),
         ):
             cls, method = case.split('.')
-            (self.root / f'macos/test_{module}.py').write_text(
-                f'import unittest\nclass {cls}(unittest.TestCase):\n' +
-                ''.join(f'    def {name}(self): pass\n' for name in method.split()))
+            with (self.root / f'macos/test_{module}.py').open('a') as fixture:
+                fixture.write(
+                    f'import unittest\nclass {cls}(unittest.TestCase):\n' +
+                    ''.join(f'    def {name}(self): pass\n' for name in method.split()))
         (self.root / 'pan').mkdir()
         (self.root / 'tools').mkdir()
         (self.root / 'tools/test_kernel.py').write_text(KERNEL)
@@ -115,7 +125,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 92', result.stdout)
+        self.assertIn('Mac 通过 104', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -221,7 +231,7 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 92', result.stdout)
+        self.assertIn('Mac 通过 104', result.stdout)
         for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli',
                      'media_storage', 'media_transfer', 'media_selection', 'media_fragments', 'media_concurrency',
                      'media_validation', 'media_lifecycle', 'extra'):
