@@ -93,9 +93,11 @@ class CheckTest(unittest.TestCase):
              ' test_cancel_does_not_stop_parallel_mux'),
             ('window_protocol', 'WindowProtocolTest.test_resolve_share test_display_choices '
              'test_cover_is_separate test_timeout_frees_parser_and_discards_late_result '
-             'test_slow_transfer_reports_rate_and_verification'),
+             'test_slow_transfer_reports_rate_and_verification test_resolve_does_not_truncate_authority '
+             'test_unspaced_links_in_share_are_not_forwarded test_directory_replaced_before_acceptance'),
             ('media_network', 'NetworkTest.test_redirect test_reject test_tunnel '
-             'test_download_snapshot test_fragments test_expired'),
+             'test_download_snapshot test_fragments test_expired test_changed_selection test_numeric_loopback '
+             'test_latest_failure test_proxy_disconnect'),
             ('extra', 'Example.test_new'),
         ):
             cls, method = case.split('.')
@@ -131,7 +133,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 116', result.stdout)
+        self.assertIn('Mac 通过 123', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -248,7 +250,7 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 116', result.stdout)
+        self.assertIn('Mac 通过 123', result.stdout)
         for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli',
                      'media_storage', 'media_transfer', 'media_selection', 'media_fragments', 'media_concurrency',
                      'media_validation', 'media_lifecycle', 'media_network', 'window_protocol', 'extra'):
@@ -405,6 +407,10 @@ if '--package-path' in sys.argv:
         'LiveSessionTests.WindowIntegrationTests testDisconnectPreservesOnlyConfirmedOutcomes',
         'LiveSessionTests.WindowIntegrationTests testGapIsVisibleOnlyOnAffectedFile',
         'LiveSessionTests.WindowIntegrationTests testChangeDirectoryAndCopyWithoutReplacing',
+        'LiveSessionTests.WindowSessionTests testRetryRequiresExplicitChoiceForReplacedDirectory',
+        'LiveSessionTests.WindowSessionTests testReplacedBeforeReceiptIsNotAdopted',
+        'LiveSessionTests.WindowSessionTests testReparseOldCardsReusesCompleteReplacement',
+        'LiveSessionTests.WindowSessionTests testSecondBatchTapPreservesFirstPendingResults',
         'LiveWindowTests.WindowTests testQuitAllowsGoingBackAndWaitsForShutdown',
     ]
     for name in window:

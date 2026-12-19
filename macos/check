@@ -29,9 +29,14 @@ MAC_REQUIRED = {
         "WindowProtocolTest.test_cover_is_separate",
         "WindowProtocolTest.test_timeout_frees_parser_and_discards_late_result",
         "WindowProtocolTest.test_slow_transfer_reports_rate_and_verification",
+        "WindowProtocolTest.test_resolve_does_not_truncate_authority",
+        "WindowProtocolTest.test_unspaced_links_in_share_are_not_forwarded",
+        "WindowProtocolTest.test_directory_replaced_before_acceptance",
     ),
     "test_media_network": (
         "NetworkTest.test_redirect", "NetworkTest.test_reject", "NetworkTest.test_tunnel",
+        "NetworkTest.test_changed_selection", "NetworkTest.test_numeric_loopback",
+        "NetworkTest.test_latest_failure", "NetworkTest.test_proxy_disconnect",
         "NetworkTest.test_download_snapshot", "NetworkTest.test_fragments", "NetworkTest.test_expired",
     ),
     "test_media_cli": (
@@ -172,6 +177,10 @@ SWIFT_REQUIRED = {
     "LiveSessionTests.WindowIntegrationTests testDisconnectPreservesOnlyConfirmedOutcomes",
     "LiveSessionTests.WindowIntegrationTests testGapIsVisibleOnlyOnAffectedFile",
     "LiveSessionTests.WindowIntegrationTests testChangeDirectoryAndCopyWithoutReplacing",
+    "LiveSessionTests.WindowSessionTests testRetryRequiresExplicitChoiceForReplacedDirectory",
+    "LiveSessionTests.WindowSessionTests testReplacedBeforeReceiptIsNotAdopted",
+    "LiveSessionTests.WindowSessionTests testReparseOldCardsReusesCompleteReplacement",
+    "LiveSessionTests.WindowSessionTests testSecondBatchTapPreservesFirstPendingResults",
     "LiveWindowTests.WindowTests testQuitAllowsGoingBackAndWaitsForShutdown",
 }
 WINDOWS = {"只有 Windows 电脑版有内置浏览器", "Windows 文件权限",
