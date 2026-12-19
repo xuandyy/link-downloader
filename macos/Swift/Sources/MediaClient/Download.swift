@@ -16,6 +16,7 @@ extension MediaSelection {
 public enum DownloadEvent: Decodable {
     case accepted(id: Int, taskId: String)
     case rejected(id: Int, code: String)
+    case missingTool(id: Int, tool: String)
     case progress(taskId: String, progress: Double, post: Double?, postETA: Double?)
     case delivered(taskId: String, path: String)
     case failed(taskId: String, code: String?)
@@ -23,7 +24,7 @@ public enum DownloadEvent: Decodable {
 
     public init(from decoder: Decoder) throws {
         enum Key: String, CodingKey {
-            case id, result, error, code, taskId, event, status, progress, post, path
+            case id, result, error, code, tool, taskId, event, status, progress, post, path
             case postETA = "post_eta"
         }
         let fields = try decoder.container(keyedBy: Key.self)
@@ -31,7 +32,12 @@ public enum DownloadEvent: Decodable {
             let id = try fields.decode(Int.self, forKey: .id)
             if fields.contains(.error) {
                 let error = try fields.nestedContainer(keyedBy: Key.self, forKey: .error)
-                self = .rejected(id: id, code: try error.decode(String.self, forKey: .code))
+                let code = try error.decode(String.self, forKey: .code)
+                if code == "missing_tool", let tool = try error.decodeIfPresent(String.self, forKey: .tool) {
+                    self = .missingTool(id: id, tool: tool)
+                } else {
+                    self = .rejected(id: id, code: code)
+                }
             } else {
                 let result = try fields.nestedContainer(keyedBy: Key.self, forKey: .result)
                 self = .accepted(id: id, taskId: try result.decode(String.self, forKey: .taskId))

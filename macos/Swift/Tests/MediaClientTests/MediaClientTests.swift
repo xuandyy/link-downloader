@@ -254,3 +254,14 @@ extension MediaClientTests {
         else { return XCTFail("Unexpected download sequence") }
     }
 }
+
+extension MediaClientTests {
+    func testMissingToolDetails() throws {
+        for tool in ["ffmpeg", "ffprobe"] {
+            let line = #"{"id":8,"error":{"code":"missing_tool","tool":"\#(tool)"}}"#
+            let reply = try JSONDecoder().decode(DownloadEvent.self, from: Data(line.utf8))
+            guard case .missingTool(8, let name) = reply else { return XCTFail("Discarded the tool name") }
+            XCTAssertEqual(name, tool)
+        }
+    }
+}
