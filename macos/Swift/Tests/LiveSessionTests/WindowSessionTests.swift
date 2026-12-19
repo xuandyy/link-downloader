@@ -18,12 +18,15 @@ final class WindowSessionTests: XCTestCase {
         def send(**data):
             print(json.dumps(data), flush=True)
         number = 0
+        active = set()
         for line in sys.stdin:
             req = json.loads(line)
             id, method, p = req['id'], req['method'], req['params']
             if method == 'hello':
                 send(id=id, result=dict(major=1, capabilities=[]))
             elif method == 'shutdown':
+                for task in active:
+                    send(event='task', taskId=task, status='failed', code='interrupted')
                 send(id=id, result=True)
                 break
             elif method == 'resolve':
@@ -36,6 +39,12 @@ final class WindowSessionTests: XCTestCase {
                      data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
             elif method == 'parse':
                 send(id=id, result=dict(accepted=True))
+                if p['url'].endswith('/slow') and not pathlib.Path('partial').exists():
+                    pathlib.Path('partial').touch()
+                    send(id=id, event='item', title='partial', resultId='partial',
+                         formats=[dict(formatId='v', label='v')])
+                    send(id=id, event='parse_end', count=1, code='timeout')
+                    continue
                 for k in range(2):
                     send(id=id, event='item', title=p['url'].split('/')[-1] + str(k),
                          resultId=f'r{id}-{k}', hasCover=k == 1, formats=[dict(formatId=f, label=f) for f in ('v', 'a')])
@@ -333,5 +342,63 @@ extension WindowSessionTests {
         try await waitFor { s.activeCount == 0 }
         XCTAssertEqual(s.tasks.count, 4)
         XCTAssertEqual(s.batch?.rejected, 2)
+    }
+}
+
+extension WindowSessionTests {
+    @MainActor
+    func testPartialTimeoutAllowsNewParseOfSameURL() async throws {
+        let s = try await session()
+        s.input = "http://127.0.0.1/slow"
+        s.parse()
+        try await waitFor { !s.parsing }
+        XCTAssertEqual(s.cards.first?.item.title, "partial")
+        s.parse()
+        try await waitFor { !s.parsing }
+        XCTAssertEqual(s.cards.prefix(2).map(\.item.title), ["slow0", "slow1"])
+    }
+}
+
+extension WindowSessionTests {
+    @MainActor
+    func testShutdownWaitsForInterruptionAndProcessExit() async throws {
+        let s = try await session("""
+        pathlib.Path(p['directory'], 'pid').write_text(str(os.getpid()))
+        active.add(tid)
+        send(id=id, result=dict(taskId=tid))
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.download(try XCTUnwrap(s.cards.first))
+        try await waitFor { s.tasks.first?.canCancel == true }
+        let marker = s.directory.appendingPathComponent("pid")
+        let pid = try XCTUnwrap(Int32(String(contentsOf: marker, encoding: .utf8)))
+        XCTAssertEqual(kill(pid, 0), 0)
+        var stopped = false
+        s.shutdown { stopped = true }
+        try await waitFor { stopped }
+        XCTAssertEqual(kill(pid, 0), -1)
+        XCTAssertEqual(errno, ESRCH)
+        XCTAssertEqual(s.activeCount, 0)
+        XCTAssertEqual(s.tasks.first?.status, .failed)
+        XCTAssertFalse(s.disconnected)
+        XCTAssertNil(s.tasks.first?.path)
+    }
+
+    @MainActor
+    func testOccupiedDefaultFolderPreservesFile() async throws {
+        let s = try await session()
+        let original = Data("occupied".utf8)
+        let path = URL(fileURLWithPath: s.directory.path, isDirectory: false)
+        try original.write(to: path)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let notice = s.notice
+        s.download(try XCTUnwrap(s.cards.first))
+        XCTAssertTrue(s.tasks.isEmpty)
+        XCTAssertNotEqual(s.notice, notice)
+        XCTAssertEqual(try Data(contentsOf: path), original)
     }
 }

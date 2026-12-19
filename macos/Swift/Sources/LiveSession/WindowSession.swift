@@ -9,6 +9,7 @@ public struct ResultCard: Identifiable {
     public internal(set) var expired = false
     public internal(set) var cover: Data?
     let source: String
+    var parseCompleted = false
 }
 
 public enum DownloadStatus: String {
@@ -186,7 +187,7 @@ public final class WindowSession: ObservableObject {
             finishParsing(code: code ?? "invalid_request")
             return
         }
-        if let card = cards.first(where: { !$0.expired && $0.source == url }) {
+        if let card = cards.first(where: { $0.parseCompleted && !$0.expired && $0.source == url }) {
             notice = "已有解析结果，已定位到原卡片。"
             focusCard = card.id
             return
@@ -261,7 +262,9 @@ public final class WindowSession: ObservableObject {
         parseID = nil
         guard !discarded else { return }
         switch code {
-        case nil: notice = "解析完成，共 \(inserted) 项。"
+        case nil:
+            for i in 0..<inserted { cards[i].parseCompleted = true }
+            notice = "解析完成，共 \(inserted) 项。"
         case "no_link": notice = "未找到链接，请粘贴一个网址或单独的 BV 号。"
         case "unsupported_url": notice = "不支持此类型，请使用 HTTP 或 HTTPS 网址。"
         case "multiple_links": notice = "发现多个链接，请一次只提交一个。"
