@@ -17,6 +17,10 @@ class CLITest(unittest.TestCase):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.start()
 
+    @property
+    def staging(self):
+        return self.home / '.vd-media'
+
     def start(self, root=ROOT):
         self.cli = self.enterContext(subprocess.Popen(
             [CLI], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -178,6 +182,7 @@ class CLITest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(target.read_bytes()).digest(),
                          hashlib.sha256((samples.root / 'clip.mp4').read_bytes()).digest())
         self.assertEqual(list(folder.iterdir()), [target])
+        self.assertEqual(list(self.staging.iterdir()), [])
         subprocess.run([ROOT / 'ffmpeg/ffmpeg', '-v', 'error', '-xerror', '-nostdin',
                         '-i', target, '-f', 'null', '-'], check=True, timeout=10)
 
@@ -216,6 +221,7 @@ class CLITest(unittest.TestCase):
                         '-i', target, '-map', '0:v', '-map', '0:a', '-f', 'null', '-'],
                        check=True, timeout=10)
         self.assertEqual(list(folder.iterdir()), [target])
+        self.assertEqual(list(self.staging.iterdir()), [])
 
     def isolated_tools(self):
         import shutil
@@ -375,7 +381,8 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         self.assert_gone(pid)
         self.assertEqual(personal.read_bytes(), b'untouched')
         self.assertGreaterEqual(sum(p.is_file() and p.stat().st_size > 1000
-                                    for p in folder.rglob('*')), 2)
+                                    for p in self.staging.rglob('*') if p.suffix != '.part'), 2)
+        self.assertEqual(list(folder.iterdir()), [personal])
 
     def cancel(self, task):
         rid = self.send('cancel', taskId=task)
@@ -394,9 +401,10 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
 
     def test_cancel_merge(self):
         task, pid, _ = self.paused_merge()
-        self.cancel(task)
+        self.assertNotIn("code", self.cancel(task))
         self.assert_gone(pid)
         self.assertFalse(list((self.home / "outputs").iterdir()))
+        self.assertEqual(list(self.staging.iterdir()), [])
 
     def slow_download(self):
         samples = self.samples()
@@ -414,7 +422,7 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
 
     def test_cancel_replaced_part(self):
         samples, _, folder, task = self.slow_download()
-        part, = folder.rglob('*.part')
+        part, = self.staging.rglob('*.part')
         replacement = self.home / 'external'
         replacement.write_bytes(b'personal')
         replacement.replace(part)
@@ -429,6 +437,7 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         neighbour.write_bytes(b'personal')
         self.cancel(task)
         self.assertEqual(list(folder.iterdir()), [neighbour])
+        self.assertEqual(list(self.staging.iterdir()), [])
         samples.release.set()
         retry = self.download(item, folder)
         self.assertNotEqual(retry, task)
@@ -439,7 +448,7 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
 
     def test_cancel_preserves_unowned_sidecar(self):
         samples, _, folder, task = self.slow_download()
-        part, = folder.rglob('*.part')
+        part, = self.staging.rglob('*.part')
         foreign = part.with_suffix('.ytdl')
         foreign.write_bytes(b'personal')
         event = self.cancel(task)
@@ -467,6 +476,7 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
                 paths.add(Path(msg['path']))
         self.assertEqual(len(paths), 2)
         self.assertCountEqual(folder.iterdir(), paths)
+        self.assertEqual(list(self.staging.iterdir()), [])
         for path in paths:
             self.assertEqual(path.read_bytes(), (samples.root / 'clip.mp4').read_bytes())
 
@@ -609,7 +619,7 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
 
     def test_replaced_before_delivery(self):
         samples, _, folder, task = self.slow_download()
-        part, = folder.rglob('*.part')
+        part, = self.staging.rglob('*.part')
         foreign = self.home / 'private'
         foreign.write_bytes(b'personal')
         foreign.replace(part)
@@ -619,7 +629,7 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
 
     def test_occupied_before_delivery(self):
         samples, _, folder, task = self.slow_download()
-        part, = folder.rglob('*.part')
+        part, = self.staging.rglob('*.part')
         target = part.with_suffix('')
         target.write_bytes(b'personal')
         samples.release.set()
@@ -629,7 +639,8 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
     def test_replaced_merge_input(self):
         task, _, resume = self.paused_merge()
         folder = self.home / 'outputs'
-        stream = next(p for p in folder.rglob('*') if p.is_file() and p.stat().st_size > 1000)
+        stream = next(p for p in self.staging.rglob('*')
+                      if p.is_file() and p.suffix != '.part' and p.stat().st_size > 1000)
         foreign = self.home / 'private'
         foreign.write_bytes(stream.read_bytes())
         foreign.replace(stream)
@@ -640,7 +651,7 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
 
     def test_replaced_before_network_retry(self):
         samples, _, folder, task = self.slow_download()
-        part, = folder.rglob('*.part')
+        part, = self.staging.rglob('*.part')
         foreign = self.home / 'private'
         foreign.write_bytes(b'personal')
         foreign.replace(part)
@@ -658,7 +669,7 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         folder.mkdir()
         task = self.download(item, folder)
         if samples.blocked.wait(1):
-            part, = folder.rglob('*.part')
+            part, = self.staging.rglob('*.part')
             other = self.home / 'private'
             other.write_bytes(b'personal')
             other.replace(part)
@@ -668,3 +679,27 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         else:
             path = self.completed(task)
             self.assertEqual(path.read_bytes(), (samples.root / 'range.mp4').read_bytes())
+
+    def test_directory_replaced_during_transfer(self):
+        samples, _, folder, task = self.slow_download()
+        moved = self.home / 'moved'
+        folder.rename(moved)
+        samples.release.set()
+        while (result := self.receive())['status'] == 'progress':
+            self.assertEqual(result['taskId'], task)
+        self.assertEqual(result['status'], 'failed')
+        self.assertFalse(folder.exists())
+        self.assertFalse(list(moved.iterdir()))
+        self.assertTrue(any(p.is_file() for p in self.staging.rglob('*')))
+
+    def test_changed_prefix_during_transfer(self):
+        samples, _, folder, task = self.slow_download()
+        part, = self.staging.rglob('*.part')
+        with part.open('r+b') as handle:
+            handle.write(b'changed!')
+        samples.release.set()
+        while (result := self.receive())['status'] == 'progress':
+            self.assertEqual(result['taskId'], task)
+        self.assertEqual(result['status'], 'failed')
+        self.assertFalse(list(folder.iterdir()))
+        self.assertTrue(part.read_bytes().startswith(b'changed!'))
