@@ -8,6 +8,7 @@ import time
 import threading
 from uuid import uuid4
 from collections import deque
+from contextlib import closing
 from urllib.parse import urlsplit
 
 
@@ -22,6 +23,28 @@ def write_frame(fd, message):
             data = data[os.write(fd, data):]
         except BlockingIOError:
             continue
+
+
+def decode_request(line):
+    # JSON decoders can disagree about which duplicate key wins. Never let
+    # an ambiguous method or identifier dispatch a side effect.
+    def unique(fields):
+        value = dict(fields)
+        if len(value) != len(fields):
+            raise ValueError('Duplicate field')
+        return value
+
+    def reject_number(_):
+        raise ValueError('Non-finite number')
+
+    text = line.decode('utf-8')
+    try:
+        request = json.loads(text, object_pairs_hook=unique, parse_constant=reject_number)
+    except json.JSONDecodeError:
+        raise  # Damaged protocol, not a request-level field error.
+    except ValueError:
+        return {}  # Includes integers above the Python conversion limit.
+    return request if isinstance(request, dict) else {}
 
 
 def supported(url):
@@ -138,17 +161,14 @@ def parse_items(core, url, rid, events):
     events.update(end)
 
 
-def serve(core, commands, replies, events):
+def serve(core, commands, replies, events, tools):
     os.set_blocking(replies.fileno(), False)
     from macos.media_core import MediaError
-    parser = None
     ready = False
     for line in frames(commands, replies, events):
         if len(line) > 1_048_576 or not line.endswith(b'\n'):
             raise ValueError('invalid frame')
-        request = json.loads(line.decode('utf-8'))
-        if not isinstance(request, dict):
-            request = {}
+        request = decode_request(line)
         rid = request.get('id')
         if type(rid) is not int or not 0 <= rid < 2**53:
             rid = None
@@ -169,9 +189,9 @@ def serve(core, commands, replies, events):
                                    'credentials': core.credentials_available}
         elif method == 'shutdown':
             core.stop_downloads()
-            if parser:
-                parser.join(timeout=.2)
-            for message in events.finish():
+            pending = events.finish()
+            tools.close()
+            for message in pending:
                 write_frame(replies.fileno(), message)
             reply['result'] = True
         elif not ready:
@@ -225,8 +245,6 @@ def serve(core, commands, replies, events):
 
 
 def main():
-    if not os.isatty(0) and os.getpgrp() != os.getpid():
-        os.setpgid(0, 0)
     # Only these non-inheritable descriptors may carry the protocol. Library
     # prints and inherited FFmpeg standard streams cannot consume commands.
     with (os.fdopen(os.dup(0), 'rb') as commands, os.fdopen(os.dup(1), 'wb') as replies,
@@ -235,16 +253,10 @@ def main():
             os.dup2(null.fileno(), fd)
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from macos.media_process import ToolGroup
             from macos.media_core import MediaCore
-            core = MediaCore()
-            events = TaskEvents()
-            try:
-                serve(core, commands, replies, events)
-            finally:
-                try:
-                    core.close()
-                finally:
-                    events.close()
+            with closing(ToolGroup()) as tools, closing(TaskEvents()) as events, closing(MediaCore()) as core:
+                serve(core, commands, replies, events, tools)
         except Exception:
             diagnostics.write(b'Media session failed\n')
             raise SystemExit(1) from None
