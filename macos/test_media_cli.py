@@ -17,10 +17,10 @@ class CLITest(unittest.TestCase):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.start()
 
-    def start(self):
+    def start(self, root=ROOT):
         self.cli = self.enterContext(subprocess.Popen(
             [CLI], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd=ROOT, env=dict(HOME=str(self.home), APPDATA=str(self.home), TMPDIR=str(self.home),
+            cwd=root, env=dict(HOME=str(self.home), APPDATA=str(self.home), TMPDIR=str(self.home),
                                NO_PROXY='*'), bufsize=0))
         self.addCleanup(self.cli.kill)
         self.buffer = bytearray()
@@ -182,3 +182,109 @@ class CLITest(unittest.TestCase):
                         directory=str(folder))
         self.assertEqual(self.receive(), dict(id=rid, error=dict(code='unsafe_destination')))
         self.assertFalse(list(folder.iterdir()))
+
+    def test_merge(self):
+        item, = self.parse(self.samples().dash())
+        folder = self.home / 'merged'
+        folder.mkdir()
+        target = self.completed(self.download(item, folder))
+        info = json.loads(subprocess.check_output([
+            ROOT / 'ffmpeg/ffprobe', '-v', 'error', '-of', 'json', '-show_streams',
+            '-show_format', target], timeout=5))
+        self.assertCountEqual([s['codec_type'] for s in info['streams']], ['video', 'audio'])
+        self.assertAlmostEqual(float(info['format']['duration']), 2, delta=.2)
+        subprocess.run([ROOT / 'ffmpeg/ffmpeg', '-v', 'error', '-xerror', '-nostdin',
+                        '-i', target, '-map', '0:v', '-map', '0:a', '-f', 'null', '-'],
+                       check=True, timeout=10)
+        self.assertEqual(list(folder.iterdir()), [target])
+
+    def isolated_tools(self):
+        import shutil
+        self.cli.communicate(timeout=5)
+        root = self.home / 'repo'
+        (root / 'macos').mkdir(parents=True)
+        for source in (ROOT / 'macos').glob('media_*.py'):
+            shutil.copyfile(source, root / 'macos' / source.name)
+        for name in ('app', '.venv-macos'):
+            (root / name).symlink_to(ROOT / name)
+        tools = root / 'ffmpeg'
+        tools.mkdir()
+        return root
+
+    def test_missing_tool(self):
+        self.start(self.isolated_tools())
+        item, = self.parse(self.samples().dash())
+        rid = self.send('download', resultId=item['resultId'], formatId=item['formats'][0]['formatId'],
+                        directory=str(self.home))
+        self.assertEqual(self.receive(), dict(id=rid, error=dict(code='missing_tool', tool='ffmpeg')))
+
+    def paused_merge(self, fail=False):
+        import shlex
+        root = self.isolated_tools()
+        tools = root / 'ffmpeg'
+        (tools / 'ffprobe').symlink_to(ROOT / 'ffmpeg/ffprobe')
+        for name in ('ffmpeg', 'ffprobe'):
+            (tools / (name + '.exe')).symlink_to(name)
+        wrapper = tools / 'ffmpeg'
+        marker = root / 'processing'
+        resume = root / 'resume'
+        wrapper.write_text(f"""#!/bin/sh
+case " $* " in
+  *" -i "*" -i "*)
+    echo $$ > {shlex.quote(str(marker))}
+    for n in {{1..150}}; do
+      [ -e {shlex.quote(str(resume))} ] && break
+      /bin/sleep 0.05
+    done
+    {'exit 1' if fail else ':'}
+    ;;
+esac
+exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
+""")
+        wrapper.chmod(0o700)
+        self.start(root)
+        item, = self.parse(self.samples().dash())
+        folder = self.home / 'outputs'
+        folder.mkdir()
+        task = self.download(item, folder)
+        deadline = time.monotonic() + 10
+        while not marker.exists() or not marker.read_text():
+            self.assertLess(time.monotonic(), deadline, 'managed merge did not start')
+            time.sleep(.02)
+        return task, int(marker.read_text()), resume
+
+    def test_control_during_merge(self):
+        task, pid, resume = self.paused_merge()
+        rid = self.send('hello', major=1)
+        while True:
+            msg = self.receive(4)
+            if msg.get('id') == rid:
+                self.assertEqual(msg['result']['major'], 1)
+                break
+            self.assertEqual(msg['status'], 'progress')
+        os.kill(pid, 0)
+        resume.touch()
+        while True:
+            msg = self.receive()
+            self.assertEqual(msg['taskId'], task)
+            if msg['status'] != 'progress':
+                self.assertEqual(msg['status'], 'delivered')
+                break
+        self.assert_gone(pid)
+
+    def test_failed_merge_keeps_streams(self):
+        task, pid, resume = self.paused_merge(fail=True)
+        folder = self.home / 'outputs'
+        personal = folder / 'clip.mp4'
+        personal.write_bytes(b'untouched')
+        resume.touch()
+        while True:
+            msg = self.receive()
+            self.assertEqual(msg['taskId'], task)
+            if msg['status'] != 'progress':
+                self.assertEqual(msg['status'], 'failed')
+                break
+        self.assert_gone(pid)
+        self.assertEqual(personal.read_bytes(), b'untouched')
+        self.assertGreaterEqual(sum(p.is_file() and p.stat().st_size > 1000
+                                    for p in folder.rglob('*')), 2)

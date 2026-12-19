@@ -9,9 +9,10 @@ TOOLS = Path(__file__).resolve().parents[1] / 'ffmpeg'
 
 
 class MediaError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, **details):
         super().__init__(code)
         self.code = code
+        self.details = details
 
 
 def _disabled(*args, **kwargs):
@@ -63,6 +64,11 @@ class MediaCore:
             option = formats[format_id]
         except KeyError:
             raise MediaError("invalid_selection") from None
+        for name in ('ffmpeg', 'ffprobe'):
+            tool = TOOLS / name
+            alias = TOOLS / (name + '.exe')
+            if not tool.is_file() or not os.access(tool, os.X_OK) or not alias.is_file() or not alias.samefile(tool):
+                raise MediaError('missing_tool', tool=name)
         self.downloads.start(video, option, directory, task_id, update)
 
     def close(self):

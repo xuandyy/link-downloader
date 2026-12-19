@@ -49,5 +49,15 @@ class MediaSamples:
     def url(self, name):
         return f'http://127.0.0.1:{self.port}/{name}'
 
+    def dash(self):
+        if not (self.root / 'manifest.mpd').exists():
+            subprocess.run([
+                str(FFMPEG), '-nostdin', '-v', 'error', '-i', 'clip.mp4',
+                '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy',
+                '-f', 'dash', '-adaptation_sets', 'id=0,streams=v id=1,streams=a',
+                'manifest.mpd',
+            ], cwd=self.root, check=True, timeout=15)
+        return self.url('manifest.mpd')
+
     def __exit__(self, *args):
         self.resources.close()

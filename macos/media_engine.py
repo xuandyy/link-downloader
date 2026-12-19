@@ -140,7 +140,7 @@ def serve(core, commands, replies, events):
                     core.download(*fields, task, events.update)
                     reply['result'] = {'taskId': task}
                 except MediaError as exc:
-                    error = exc.code
+                    reply['error'] = dict(code=exc.code, **exc.details)
         elif method == 'release':
             if not isinstance(params.get('resultId'), str):
                 error = 'invalid_request'
