@@ -24,6 +24,7 @@ CORE = [*REQUIRED["core_offline"],
         "SeparateHlsAudioTest.test_merge", "YouTubeLoginTest.test_v8_head"]
 # Independent of discovery: missing modules or renamed safety cases must fail.
 MAC_REQUIRED = {
+    "test_anonymous": ("AnonymousTest.test_no_legacy_access",),
     "test_media_engine": ("MediaEngineTest.test_shutdown_without_eof",),
     "test_bootstrap": ("BootstrapTest.test_failed_rebuild_restores_previous_environment",),
     "test_check": ("CheckTest.test_failure_and_mixed",),

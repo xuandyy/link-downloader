@@ -1,7 +1,7 @@
 {
   "hello": {
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},
-    "reply": {"id": 17, "result": {"major": 1, "capabilities": []}}
+    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous"], "credentials": false}}
   },
   "shutdown": {
     "request": {"id": 23, "method": "shutdown", "params": {}},

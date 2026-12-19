@@ -1,4 +1,4 @@
-"""Exercise the public media protocol over real pipes without site packages."""
+"""Exercise the public media protocol over real pipes in an isolated environment."""
 import json
 import os
 from pathlib import Path
@@ -16,7 +16,7 @@ class MediaEngineTest(unittest.TestCase):
     def setUp(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
         self.process = self.enterContext(subprocess.Popen(
-            [sys.executable, '-I', '-S', '-B', str(HERE / 'media_engine.py')],
+            [sys.executable, '-I', '-B', str(HERE / 'media_engine.py')],
             cwd=home, env=dict(HOME=home, APPDATA=home, TMPDIR=home, NO_PROXY='*'),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
         self.addCleanup(self.process.kill)
