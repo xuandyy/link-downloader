@@ -131,7 +131,8 @@ extension WindowSession {
         let id = nextID()
         guard let format = card.item.formats.first(where: { $0.formatId == card.formatID }),
               let selection = card.item.select(formatId: card.formatID),
-              send(try? selection.downloadRequest(id: id, directory: folder)) else {
+              send(try? selection.downloadRequest(id: id, directory: folder,
+                                                   expectedDirectory: (identity.device, identity.inode))) else {
             notice = "未能提交，请重新解析后再试。"
             return nil
         }

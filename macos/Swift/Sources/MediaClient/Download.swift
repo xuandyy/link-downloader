@@ -1,14 +1,19 @@
 import Foundation
 
 extension MediaSelection {
-    public func downloadRequest(id: Int, directory: URL) throws -> Data {
+    public func downloadRequest(id: Int, directory: URL,
+                                expectedDirectory: (device: Int32, inode: UInt64)? = nil) throws -> Data {
         guard directory.isFileURL else { throw ClientError.invalidMessage }
         struct Request: Encodable {
             let id: Int
             let method = "download"
             let params: [String: String]
         }
-        let params = ["resultId": resultId, "formatId": formatId, "directory": directory.path]
+        var params = ["resultId": resultId, "formatId": formatId, "directory": directory.path]
+        if let expectedDirectory {
+            params["directoryDevice"] = String(expectedDirectory.device)
+            params["directoryInode"] = String(expectedDirectory.inode)
+        }
         return try JSONEncoder().encode(Request(id: id, params: params))
     }
 }

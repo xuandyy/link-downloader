@@ -330,7 +330,7 @@ class Downloads:
 
         self.manager = _Manager(current_settings, self._updated, lambda *args: None)
 
-    def start(self, video, option, directory, task_id, update):
+    def start(self, video, option, directory, task_id, update, expected=None):
         folder = Path(directory)
         try:
             usable = folder.is_absolute() and folder.is_dir() and os.access(folder, os.W_OK | os.X_OK)
@@ -348,6 +348,14 @@ class Downloads:
             if len(self.active) >= 32:
                 raise MediaError('busy')
             task.files = _OwnedFiles(str(folder))
+            # The folder may have changed since the window captured the selection.
+            if expected is not None:
+                store = task.files.storage
+                actual = os.fstat(store.dest)
+                if (str(actual.st_dev), str(actual.st_ino)) != expected:
+                    store.cleanup()
+                    store.close()
+                    raise MediaError('unsafe_destination')
             task.out_dir = str(task.files.storage.folder)
             self.active[task] = task_id, update
         if not self.installed:

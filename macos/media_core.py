@@ -96,7 +96,7 @@ class MediaCore:
         from macos.media_download import Downloads
         self.downloads = Downloads(self.settings)
 
-    def download(self, result_id, format_id, directory, task_id, update):
+    def download(self, result_id, format_id, directory, task_id, update, expected=None):
         try:
             with self.lock:
                 video, formats = self.results[result_id]
@@ -108,7 +108,7 @@ class MediaCore:
             alias = TOOLS / (name + '.exe')
             if not tool.is_file() or not os.access(tool, os.X_OK) or not alias.is_file() or not alias.samefile(tool):
                 raise MediaError('missing_tool', tool=name)
-        self.downloads.start(video, option, directory, task_id, update)
+        self.downloads.start(video, option, directory, task_id, update, expected)
 
     def cancel(self, task_id):
         self.downloads.cancel(task_id)

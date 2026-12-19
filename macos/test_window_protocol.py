@@ -143,3 +143,21 @@ MediaCore.__init__ = wrapped
         c = self.client
         rid = c.send('resolve', text='分享https://first.invalid/x以及https://second.invalid/y两个视频')
         self.assertEqual(c.receive(), dict(id=rid, error=dict(code='multiple_links')))
+
+    def test_directory_replaced_before_acceptance(self):
+        c = self.client
+        item, = c.parse(c.samples().url('clip.mp4'))
+        folder = c.home / 'chosen'
+        folder.mkdir()
+        selected = folder.stat()
+        folder.rename(c.home / 'moved')
+        folder.mkdir()
+        for expected in (selected, folder.stat()):
+            rid = c.send('download', formatId=item['formats'][0]['formatId'], resultId=item['resultId'],
+                         directory=str(folder), directoryDevice=str(expected.st_dev), directoryInode=str(expected.st_ino))
+            if expected == selected:
+                self.assertEqual(c.receive(), dict(id=rid, error=dict(code='unsafe_destination')))
+                self.assertFalse(list(folder.iterdir()))
+            else:
+                self.assertEqual(c.completed(c.receive()['result']['taskId']).parent, folder)
+        self.assertFalse(list((c.home / 'moved').iterdir()))

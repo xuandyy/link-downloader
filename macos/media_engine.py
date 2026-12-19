@@ -337,7 +337,10 @@ def serve(core, commands, replies, events, tools):
             else:
                 task = uuid4().hex
                 try:
-                    core.download(*fields, task, events.update)
+                    expected = None
+                    if 'directoryDevice' in params or 'directoryInode' in params:
+                        expected = (params.get('directoryDevice'), params.get('directoryInode'))
+                    core.download(*fields, task, events.update, expected)
                     reply['result'] = {'taskId': task}
                 except MediaError as exc:
                     reply['error'] = dict(code=exc.code, **exc.details)
