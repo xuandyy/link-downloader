@@ -1,8 +1,11 @@
 """Lifetime of external tools in one dedicated macOS engine interpreter."""
+from contextlib import closing
 import ctypes
 import os
+import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -18,7 +21,7 @@ def _alone(group):
 
 
 class ToolGroup:
-    """Keep all helpers in the engine's group, also reachable by Swift on SIGKILL."""
+    """Keep cold probes in the engine group and close the gate to new launches."""
 
     def __init__(self):
         self.group = os.getpid()
@@ -48,19 +51,91 @@ class ToolGroup:
         # and continue writing even when the original Popen has already exited.
         with self.lock:
             self.closed = True
-        if os.getpgrp() != self.group:
-            raise OSError('Lost media process group')
-        if _alone(self.group):
-            return
-        # A caught signal reverts to its default disposition on exec. The
-        # engine stays up to verify exit *before* acknowledging shutdown.
-        signal.signal(signal.SIGTERM, lambda *_: None)
-        os.killpg(self.group, signal.SIGTERM)
-        deadline = time.monotonic() + 1
-        while not _alone(self.group):
-            if time.monotonic() > deadline:
-                # Fail closed even if the CLI is already dead. No positive
-                # acknowledgement when shutdown could not be verified.
-                os.killpg(self.group, signal.SIGKILL)
-                raise TimeoutError('Media helpers did not exit')
-            time.sleep(.01)
+        _stop_group(self.group)
+
+
+def _stop_group(group, direct=None):
+    # Only the current leader may signal its own group. Its PID cannot be
+    # reused until this cleanup completes, even if an intermediate tool died.
+    if group != os.getpid() or os.getpgrp() != group:
+        raise OSError('Lost media process group')
+    if _alone(group):
+        return
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    os.killpg(group, signal.SIGTERM)
+    deadline = time.monotonic() + 1
+    while not _alone(group):
+        if direct is not None:
+            direct.poll()  # Reap our own child during cancellation.
+        if time.monotonic() > deadline:
+            # No positive acknowledgement when orderly shutdown fails.
+            os.killpg(group, signal.SIGKILL)
+            raise TimeoutError('Media helpers did not exit')
+        time.sleep(.01)
+
+
+class ManagedTool(subprocess.Popen):
+    """One invocation with an independent cancellation and completion boundary."""
+
+    def __init__(self, args, *, pass_fds=(), **kwargs):
+        # Only the engine owns the write end. Its death and explicit cancellation
+        # both wake the invocation leader, even if the engine cannot run finally.
+        control, sender = os.pipe()
+        self._stop = os.fdopen(sender, 'wb', buffering=0)
+        try:
+            launcher = [sys.executable, '-I', '-B', __file__, str(control),
+                        ','.join(map(str, pass_fds)), *args]
+            super().__init__(launcher, pass_fds=(control, *pass_fds), **kwargs)
+        except BaseException:
+            self._stop.close()
+            raise
+        finally:
+            os.close(control)
+
+    def kill(self):
+        self._stop.close()
+
+    def __exit__(self, *args):
+        self._stop.close()
+        super().__exit__(*args)
+        # Escalation may kill the group leader along with the command.
+        # Once reaped, its PID is no longer ours. Only probe the group.
+        if self.returncode:
+            deadline = time.monotonic() + 1
+            while True:
+                try:
+                    os.killpg(self.pid, 0)
+                except ProcessLookupError:
+                    break
+                except PermissionError:
+                    pass  # Darwin can report EPERM briefly while exiting.
+                if time.monotonic() >= deadline:
+                    from macos.media_core import MediaError
+                    raise MediaError('unknown_outcome')
+                time.sleep(.01)
+
+
+def _invoke(control, handles, command):
+    # A child can close a marker pipe and retain a writable file or mapping.
+    # Keep the group leader alive until even reparented descendants have gone.
+    os.setpgid(0, 0)
+    with closing(select.kqueue()) as events:
+        events.control([
+            select.kevent(control, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD),
+            select.kevent(signal.SIGCHLD, filter=select.KQ_FILTER_SIGNAL, flags=select.KQ_EV_ADD),
+        ], 0, 0)
+        if events.control(None, 1, 0):
+            return 1
+        proc = subprocess.Popen(command, pass_fds=handles)
+        try:
+            while proc.poll() is None:
+                if any(e.filter == select.KQ_FILTER_READ for e in events.control(None, 2)):
+                    return 1
+            return 0 if proc.returncode == 0 else 1
+        finally:
+            _stop_group(os.getpid(), proc)
+
+
+if __name__ == '__main__':
+    descriptors = [int(fd) for fd in sys.argv[2].split(',') if fd]
+    raise SystemExit(_invoke(int(sys.argv[1]), descriptors, sys.argv[3:]))
