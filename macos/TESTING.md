@@ -13,13 +13,27 @@
 
 多个工程模块一起验证可用 `./macos/check mac`。它运行环境检查、Swift 构建与 XCTest、Mac 自研 Python 套件，不跑上游回归或 Go。快速检查只选入轻量媒体工具模块，完整检查包含快速范围、全部 Mac 模块、Swift XCTest 和上游完整回归，每个模块只执行一次。运行完整检查后无须为同一版本再跑一次 Mac 专项。单项和模块命令便于定位失败，不能替代交付验收。
 
-单独运行 Swift 套件用 `swift test --package-path macos/Swift --disable-swift-testing`。此开关只停用另一套 Swift Testing 运行器，项目使用 XCTest。检查器按 XCTest 完整类名、方法名和每套起止记录核对汇总，并检查七项关键行为，包括握手、分帧、重启、非法关机、帧长限制、缺少工具和缺片提示。增加另一种框架前，先接入它的发现、失败和跳过检查。
+单独运行 Swift 套件用 `swift test --package-path macos/Swift --disable-swift-testing`。此开关只停用另一套 Swift Testing 运行器，项目使用 XCTest。检查器按 XCTest 完整类名、方法名和每套起止记录核对汇总，并检查媒体客户端、真实窗口会话、文件身份、批量受理和退出等关键行为。增加另一种框架前，先接入它的发现、失败和跳过检查。
 
 运行 `.venv-macos/bin/python -B -m unittest macos.test_media_cli` 前先用 `swift build --package-path macos/Swift --product media-cli` 更新可执行文件。真实进程测试需要访问本机回环和查询自己启动的进程。套件会构造视频、慢速响应与分离流，用真实成品验证交付，并在独立工具目录暂停或故意中断合并。不要并行运行两轮完整检查。
 
 临时诊断可用环境变量 `MAC_CHECK_TIMEOUT` 限制每条命令的秒数，仅接受 1 至 999999 的整数，只能缩短内置时限。正常回归保持未设置。超时测试用该上限驱动真实阻塞命令，不替换执行器。
 
 耗时是本机反馈目标，不作为通过条件。检查器用单调时钟记录每条命令（含启动与回收）和总耗时。比较同机、同版本依赖和同缓存条件的多次结果。先找重复工作、固定等待和昂贵的环境初始化，再评估缓存和并行。禁止因超预算跳过验证、缩短必要等待或放宽断言。
+
+### 真实窗口联验
+
+在初始化后的候选工作树根目录执行。界面测试和窗口都调用 [WindowSession](Swift/Sources/LiveSession/WindowSession.swift)。下面的联验使用临时目录、受控系统代理替身、本机网页、真实媒体工具和磁盘成品。另用[手册中的步骤](README.md#维护者下一步)核对实际按钮、菜单和 Dock。
+
+```sh
+swift test --package-path macos/Swift --disable-swift-testing --filter WindowIntegrationTests
+swift build --package-path macos/Swift --product media-cli
+.venv-macos/bin/python -B -m unittest -v macos.test_window_protocol macos.test_media_network
+```
+
+- [窗口联验](Swift/Tests/LiveSessionTests/WindowIntegrationTests.swift)核对一链多项、并发同名、双格式轨道、换目录、取消、断连、缺片、清空与切换代理后的手动重试。窗口状态、实际成品和受管进程分别核对。
+- [协议](test_window_protocol.py)和[网络](test_media_network.py)覆盖输入边界、超时、显示字段及逐跳选路。旧回环测试通过 `VD_MEDIA_LOOPBACK_ONLY=1` 限制媒体请求，受控代理测试只替换系统配置和解析测试主机的入口。不得把真实系统代理、个人资料或公网样本带入日常回归。
+- 正式阶段在同一候选运行 `./macos/check full`。按 [B14](https://github.com/xuandyy/link-downloader/issues/41) 留存独审与首败证据，修复后复验再按 [B15](https://github.com/xuandyy/link-downloader/issues/42) 授权试真实网页。只有维护者可以确认亲验通过。
 
 ## 测试要求的依据
 

@@ -102,6 +102,8 @@ git status -sb
 
 [匿名环境](media_core.py)和[下载适配器](media_download.py)只在专用 Python 进程内改变行为。同步上游或升级 yt-dlp 时，即使共享文件没有 Git 冲突，也应复核以下运行时接口。
 
+- [系统代理快照](media_proxy.py)经下载任务的设置副本传入 `base_options` 和 `extract`，包括后台刷新与分段重试。用[受控代理测试](test_media_network.py)核对每跳目的地、匿名请求头和代理变化。复核上游 `_reparse` 恢复旧标题和编号前的作品与选轨核对，防止失效后把其他作品交给原任务。
+- 分享文案先检查原始网址的账号部分，再复用 [extract_urls](../app/core/links.py)。同步时检查[输入和回执](test_window_protocol.py)及[真实窗口联验](Swift/Tests/LiveSessionTests/WindowIntegrationTests.swift)，确认重复链接、格式编号、原目录与打开成品的身份仍一致。
 - 配置导入前的旧资料探测、凭据后端、浏览器读取和运行时更新入口。用虚构资料验证没有扫描或明文降级。
 - `DownloadManager` 的工作线程、`_settled`、`vd_cancel_http` 与文件清单。上游允许本地合并让出下载位，交付和停止都必须等文件操作结束。
 - yt-dlp 的 `FileDownloader.sanitize_open`、`try_rename`、`FFmpegMergerPP.run` 及工具进程启动。检查分片和重试是否绕过文件身份核验，检查合并期间替换输入、停读和进程强退。

@@ -2,19 +2,28 @@
 
 ## 当前交接
 
-**Phase 1 媒体引擎已由维护者验收，并合入 `codex/macos`。** Swift CLI 可以驱动真实 Python 引擎，完成匿名解析、选轨、下载、合并、取消与成品核验。Phase 2A 窗口仍使用模拟数据，Phase 2B 尚未启动。
+**Phase 2B 已有真实窗口候选，待维护者亲验和集成。** 在本机 `codex/phase2b-candidate` 工作树操作。个人长期分支 `codex/macos`、`main` 和远端没有本批改动。[范围与验收](specs/02-m1.md) · [父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) · [阶段任务](https://github.com/xuandyy/link-downloader/milestone/4) · [本批核验](#phase-2b-候选核验)
 
-**M1 规格与任务拆分已批准并发布到 [父任务 #27](https://github.com/xuandyy/link-downloader/issues/27)。** [统一规格](specs/02-m1.md)覆盖 [2B 真实窗口](https://github.com/xuandyy/link-downloader/milestone/4)和 [2C 独立应用](https://github.com/xuandyy/link-downloader/milestone/5)，两阶段分别验收。开发交给后续新对话，每个阶段都可分批换领队。任务、负责人和直接依赖以 GitHub 为准。
-
-**已有依据**　[引擎重验](#phase-1-引擎重验)覆盖全部 95 条原要求，11 项阻塞均已解决。详见[冻结决定](specs/01-file-safety-draft.md)、[原始要求](specs/01-media-engine-integration.md)、[阶段任务](https://github.com/xuandyy/link-downloader/milestone/2)和[治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20)。
+从开发目录运行 [live-window](Swift/Sources/LiveWindow/Launcher.swift)，可以匿名解析、选择格式、下载、取消、换目录、处理明确失败和打开成品。关窗后任务继续，退出后不恢复。保留 [2A 模拟窗口](#重看-phase-2a-模拟窗口)和通过[引擎重验](#phase-1-引擎重验)的命令行入口。独立应用、通知和脱离开发目录启动属于 2C。
 
 ## 维护者下一步
 
-**本批已停在交接，维护者现在无需操作。** 准备开发时，在新对话明确授权 2B 的首批范围。新领队先按[开发入口](../AGENTS.md)核对工作树和授权，按[上游维护手册](UPSTREAM.md#何时同步)评估稳定版差异。实际同步另行决定。读父任务和目标子任务，核实负责人和未完成的前置后再开工。
+在已初始化的候选工作树根目录打开两个终端，分别执行下面两条命令。第一条提供本机网页，第二条启动窗口，临时保存位置只用于本次体验。两者都不需要账号。
 
-**首批建议**　[B01 真实窗口解析与选格式 #28](https://github.com/xuandyy/link-downloader/issues/28) 与 [B02 匿名解析遵循系统代理 #29](https://github.com/xuandyy/link-downloader/issues/29) 可以并行。前者经窗口操作，后者复用 CLI，均先用受控本机样本。每批交付时核对[验证与交接要求](TESTING.md#交付与复核)，说明待集成内容、未验项和下一步，随后停下。
+```sh
+.venv-macos/bin/python -I -B macos/window_samples.py
+```
 
-**验收到哪里停**　按[路线图](ROADMAP.md#走到-m1)和[验收条件](specs/02-m1.md#testing-decisions)，[B14 本机联验 #41](https://github.com/xuandyy/link-downloader/issues/41)通过后再按授权开展 [B15 网页体验与窗口验收 #42](https://github.com/xuandyy/link-downloader/issues/42)。若仅受外部条件阻塞，保留未验项，由维护者决定是否先进入 2C。[C01 #43](https://github.com/xuandyy/link-downloader/issues/43) 没有技术前置，仍须等转段授权。[C05 最终验收 #47](https://github.com/xuandyy/link-downloader/issues/47)须由维护者从 Finder 冷启动独立应用，匿名下载至少一个获准的真实网页视频并打开核对。验收与中文复盘后停在 M1。恢复、登录、字幕和网盘留到后续日用阶段。
+```sh
+swift run --package-path macos/Swift live-window --downloads-folder "$(mktemp -d)"
+```
+
+1. 粘贴第一条命令输出的 `multi.html` 网址，回车后选「全部下载」。两项完成后，分别打开，核对两秒测试图和三秒青绿色画面。清空卡片后按 ⌘J，下载记录和成品仍在。
+2. 用 ⌘L 粘贴 `manifest.mpd`，分别下载推荐画质和仅音频。再点一次相同格式，选「再下载一份」，在 Finder 确认同名文件没有覆盖。用 `sample.m3u8` 检查缺一片、约一秒的提示。
+3. 用 `slow.mp4` 开始下载，按 ⌘Q 选「返回」。点红色关闭按钮，在样本终端输入 `release` 并回车，点 Dock 图标回到同一任务。请及时放行，若已超时可手动重试。要重走慢下载，重开样本服务并用新网址。取消后等到「已取消」。结束样本服务输入 `quit`。
+4. 任选获准的公开视频网页测试实际下载，核对所选画质、声音、落点和退出。只打开可信来源。省略第二条命令的 `--downloads-folder` 及其参数可改用系统下载目录。
+
+**到此停下。** 请维护者反馈体验是否通过。后续领队在确认后记录结论、冻结 2B 范围并更新基线。合入长期分支、推送、远端工单变更与转入 [2C](https://github.com/xuandyy/link-downloader/milestone/5) 均另行决定。[M1 最终验收 #47](https://github.com/xuandyy/link-downloader/issues/47) 仍需从 Finder 冷启动独立应用并亲验真实网页。恢复、登录、字幕和网盘见[个人日用路线](ROADMAP.md#走到-m2)。
 
 如需重看 Phase 1，在已初始化的工作树运行以下命令。六项用例会生成本机样本，核对实际成品、音轨、缺片提示、取消和并发隔离。
 
@@ -46,13 +55,19 @@ macos/Swift/.build/debug/media-cli </dev/null
 3. `cancel` 的接受回复只表示已请求停止，等待 `cancelled` 或其他终态。出现 `ownership_changed` 时检查保留的文件，不要按名字批量清理。收到 `unknown_outcome` 或断连后未确认的结果按未知处理，先核对磁盘，显式重启并重新解析，禁止自动重放。
 4. 结束前等待所需任务完成。发送 `shutdown` 或关闭 CLI 输入会停止在途工作。标准输出独占 UTF-8 NDJSON，诊断走标准错误。输入单帧限制 1 MiB，进度可合并，积压超过 256 条或单帧写出超过 3 秒会断连。
 
-[Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) 每次 `run` 拥有独立进程和管道。获准进入 2B 后，窗口才在后台调用并及时消费事件。Python [运行环境](media_core.py) 在导入配置前建立全新资料目录，[协议入口](media_engine.py) 在导入前隔离工具标准流。[下载适配器](media_download.py)复用上游调度和选轨。[直链传输](media_transfer.py)对声明支持区间、有强 ETag 且至少 1 MiB 的资源并发请求，逐段核对响应和写入字节。无可靠依据时单流读取，断流无法确认时保留材料并失败。[点播分片](media_fragments.py)按有界窗口读取，在内存中交给唯一写入者，避免按文件名接管分片或进度文件。
+[Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) 每次 `run` 拥有独立进程和管道。真实窗口在后台调用客户端，保持与模拟窗口的隔离。Python [运行环境](media_core.py) 在导入配置前建立全新资料目录，[协议入口](media_engine.py) 在导入前隔离工具标准流。[下载适配器](media_download.py)复用上游调度和选轨。[直链传输](media_transfer.py)对声明支持区间、有强 ETag 且至少 1 MiB 的资源并发请求，逐段核对响应和写入字节。无可靠依据时单流读取，断流无法确认时保留材料并失败。[点播分片](media_fragments.py)按有界窗口读取，在内存中交给唯一写入者，避免按文件名接管分片或进度文件。
 
 [文件交付](media_storage.py)在引擎启动时的临时目录下使用应用专用的 `.vd-media`。每任务单独暂存。只在自建目录操作期间短时禁止换入，用户保存目录权限不变。工具使用已打开的描述符。先复制出独立候选，校验摘要和[全部音视频轨](media_validation.py)，再向用户原选目录排他发布。重名时自动编号。保留空暂存根，失败时保留任务材料供检查，临时区可能由系统清理，尚不提供跨重启恢复。遇到无法保证原子发布的跨卷目的地会拒绝，不回退为直接覆盖。独立副本和严格解码会增加暂存空间与处理时间。当前单流交付时可能同时保留分段文件、已完成流和核验副本，长片应为临时卷预留空间。
 
 媒体合并、探测和解码通过[短时工具进程组](media_process.py)执行。每次调用由同一虚拟环境的 Python 启动器监测引擎存活并等待写入者退出，避免主命令先退出、子进程继续写入。无常驻服务。发布后若文件身份或内容变化，`failed` 会携带 `unknown_outcome`，先核对实际落点，不能自动重发。封装检查与发布后确认增加开销，待长视频和并发实测后按 D6 复评。
 
-单个请求的错误不应导致其他任务中断。两端都不能明确解析的可选值（如非有限数值）按无效请求拒绝。依赖登录、非 HTTP 传输或特定浏览器模拟的站点可能无法使用。当前实测范围限本机回环。
+单个请求的错误不应导致其他任务中断。两端都不能明确解析的可选值（如非有限数值）按无效请求拒绝。依赖登录、非 HTTP 传输或特定浏览器模拟的站点可能无法使用。2B 实测范围见下方候选核验。
+
+[真实窗口会话](Swift/Sources/LiveSession/WindowSession.swift)通过 `resolve` 将分享文案或 BV 号归一化，由会话定位重复结果。正式解析后以短期 `resultId` 和 `formatId` 提交任务，封面经 `cover` 异步请求，最多接收 512 KiB，过大或不可解码时保留占位。一次解析最多等 90 秒，超时后丢弃迟到结果。
+
+下载命令可带 `directoryDevice` 和 `directoryInode` 两个十进制字符串。窗口用它们核对提交前与引擎受理时的目录，默认重试也先确认原目录身份。进度可附 `stage`、`downloaded`、`total`、`speed`、`eta`，计量单位为字节、字节每秒与秒。打开和定位前用 `delivered.identity` 中的设备、inode、大小、修改与状态变更时间核对实际路径，避免接管同名替换物。
+
+[网络适配](media_requests.py)按新操作取得系统普通 HTTP 和 HTTPS 代理及例外，在途任务的分段、重解析和内部重试沿用受理时的配置。重定向按每跳目标判断。暂不支持认证代理、自动代理或 SOCKS。优先保留用户原有选择，来源重新签发地址后若无法确认作品和各条流一致，要求重新解析和选格式。
 
 ## 在仓库根目录运行
 
@@ -74,6 +89,16 @@ Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需�
 - **结果** 返回 0 表示通过，1 表示行为失败，2 表示环境或运行器异常（含混合故障），130 表示用户中断。每条命令单独管理进程组，超时或中断时先请求退出再强制清理。检查输出脱敏汇总、测试标识及耗时。上游关键用例依赖 VD-OK，平台跳过仅接受已知 Windows 原因。Mac 专项核对关键方法的实际成功记录，跳过即报错。
 
 ## 当前验证基线
+
+### Phase 2B 候选核验
+
+2026-12-20，Apple Silicon，技术候选 `5af43ca`。上游稳定版仍为 v2.9.2（`3347acc`），本批没有同步或修改共享代码。窗口、媒体协议和测试都在 `macos/`。本节记录领队实测，**维护者尚未验收**。
+
+- **回归。** 首轮 `038e08c` 完整通过，随后修正分享文案的链接边界并补充双任务交换取消。最终 `./macos/check full` 用时 481.75 秒，Swift 59 项通过（关键 20/20），Mac Python 168 项通过，无 Mac 跳过。上游 Python 674 项通过，7 项仅限 Windows 的浏览器、文件权限、DPAPI 和优先级用例跳过，Go vet 和 15 个包通过，无超时。
+- **本机体验。** 实操解析、双卡全部下载、仅音频选择、编号副本、清卡、Finder 定位、取消、重试、收起恢复和退出。用 FFmpeg 核对成品、音轨和解码。实测 ⌘W 和 ⌘1，另用 AppKit 回调验证后台完成后仍是同一会话。自动化工具未获准操作系统 Dock，请维护者亲自点击确认。窗口使用开发工作树，走查时临时加了便于系统识别的应用外壳。
+- **独审。** 已复现并修复失效地址刷新后错发其他作品、回环地址走代理、含账号的输入被截短、同名文件或目录被替换时误认、旧卡重复解析及批量受理计数丢失。网络与文件、进程两路独审分别复核通过。详见[窗口联验说明](TESTING.md#真实窗口联验)。
+- **网页体验。** 未能确认合适的哔哩哔哩样本授权，使用 [W3Schools HTML Video](https://www.w3schools.com/html/html5_video.asp) 中 Blender Foundation 的 Big Buck Bunny 片段（[作品许可说明](https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv#Licensing)，CC BY 3.0）。解析两项，只下载第一项原画质，MP4 约 10 秒，320×176 H.264 和两条 AAC 音轨全部解码通过。未验证 B 站、长视频、真实外置卷或其他机型。下载刚开始时系统可能将零字节显示为英文 Zero KB。
+- **本机材料。** 候选工作树的 `build/macos/phase2b/` 内有本地启动脚本、验收记录、两轮回归、窗口恢复探针和 `Phase2B.zip`。在该目录执行 `shasum -a 256 -c SHA256SUMS` 和 `shasum -a 256 -c Phase2B.zip.sha256`。其他克隆可从手册复跑。若有严重回归，退出开发实例、保留未确认材料，回到未改动的长期工作树。
 
 ### Phase 1 引擎重验
 
