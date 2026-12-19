@@ -75,13 +75,21 @@ def main():
     from contextlib import ExitStack
     with MediaSamples() as samples, ExitStack() as services:
         prepare(samples)
-        if len(sys.argv) == 2:
+        peer = None
+        if len(sys.argv) >= 2:
             from macos.test_media_network import controlled_root
             work = Path(sys.argv[1])
             services.enter_context(proxy_fixture(work, samples))
             (work / 'settings').write_text('{}')
             controlled_root(work / 'engine', work / 'settings')
             (work / 'samples').symlink_to(samples.root)
+            if sys.argv[2:] == ['--peer']:
+                # A second origin gives each slow.mp4 its own probe and transfer gate.
+                peer = services.enter_context(MediaSamples())
+                (peer.root / 'clip.mp4').write_bytes((samples.root / 'other.mp4').read_bytes())
+                peer.url('slow.mp4')
+                (work / 'peer.mp4').symlink_to(peer.root / 'slow.mp4')
+                (work / 'peer.port').write_text(str(peer.port))
             (work / 'port.tmp').write_text(str(samples.port))
             (work / 'port.tmp').rename(work / 'port')
         else:
@@ -93,6 +101,8 @@ def main():
                 break
             if line.strip() == 'release':
                 samples.release.set()
+                if peer:
+                    peer.release.set()
 
 
 if __name__ == '__main__':

@@ -23,7 +23,7 @@ final class WindowIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func launch() async throws -> WindowSession {
+    func launch(withPeer: Bool = false) async throws -> WindowSession {
         let fm = FileManager.default
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         let home = work
@@ -31,6 +31,7 @@ final class WindowIntegrationTests: XCTestCase {
         let server = Process()
         server.executableURL = root.appendingPathComponent(".venv-macos/bin/python")
         server.arguments = ["-I", "-B", root.appendingPathComponent("macos/window_samples.py").path, work.path]
+        if withPeer { server.arguments?.append("--peer") }
         server.standardInput = control
         server.environment = ["HOME": work.path, "TMPDIR": work.path, "NO_PROXY": "*"]
         try server.run()
@@ -55,8 +56,8 @@ final class WindowIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func parse(_ path: String, in session: WindowSession) async throws -> ResultCard {
-        session.input = "分享 http://127.0.0.1:\(port)/\(path)"
+    func parse(_ path: String, in session: WindowSession, on origin: Int? = nil) async throws -> ResultCard {
+        session.input = "分享 http://127.0.0.1:\(origin ?? port)/\(path)"
         session.parse()
         try await waitFor { !session.parsing }
         return try XCTUnwrap(session.cards.first, session.notice)
@@ -130,6 +131,56 @@ extension WindowIntegrationTests {
         XCTAssertEqual(fixed.status, .delivered, fixed.message)
         XCTAssertNotEqual(partial.path, fixed.path)
         XCTAssertEqual(s.tasks.last?.status, .incomplete)
+    }
+
+    @MainActor
+    func testCancelFirstOfTwoActiveTransfers() async throws {
+        try await checkCancellation(cancelFirst: true)
+    }
+
+    @MainActor
+    func testCancelSecondOfTwoActiveTransfers() async throws {
+        try await checkCancellation(cancelFirst: false)
+    }
+
+    @MainActor
+    private func checkCancellation(cancelFirst: Bool) async throws {
+        let s = try await launch(withPeer: true)
+        let peerPort = try XCTUnwrap(Int(String(contentsOf: work.appendingPathComponent("peer.port"), encoding: .utf8)))
+        let first = try await parse("slow.mp4", in: s)
+        let second = try await parse("slow.mp4", in: s, on: peerPort)
+        XCTAssertNotEqual(first.id, second.id)
+        let original = try Data(contentsOf: samples.appendingPathComponent("slow.mp4"))
+        let peer = try Data(contentsOf: work.appendingPathComponent("peer.mp4"))
+        XCTAssertNotEqual(original, peer)
+
+        s.download(first)
+        s.download(second)
+        try await waitFor {
+            s.tasks.count == 2 && s.tasks.allSatisfy { $0.status == .downloading && ($0.downloaded ?? 0) > 0 }
+        }
+        let target = try XCTUnwrap(s.tasks.first { $0.cardID == (cancelFirst ? first.id : second.id) })
+        let survivor = try XCTUnwrap(s.tasks.first { $0.cardID == (cancelFirst ? second.id : first.id) })
+        s.cancel(target)
+        XCTAssertEqual(s.tasks.first { $0.id == target.id }?.status, .cancelling)
+        // The next parse uses the same engine pipe. Wait for its response before releasing either body.
+        _ = try await parse("clip.mp4", in: s)
+        XCTAssertEqual(s.cards.count, 3)
+        XCTAssertEqual(s.tasks.first { $0.id == survivor.id }?.status, .downloading)
+        try control.fileHandleForWriting.write(contentsOf: Data("release\n".utf8))
+        try await waitFor { s.activeCount == 0 }
+        let cancelled = try XCTUnwrap(s.tasks.first { $0.id == target.id })
+        let delivered = try XCTUnwrap(s.tasks.first { $0.id == survivor.id })
+        XCTAssertEqual(cancelled.status, .cancelled)
+        XCTAssertTrue(cancelled.path == nil)
+        XCTAssertEqual(delivered.status, .delivered)
+        await withCheckedContinuation { continuation in s.shutdown { continuation.resume() } }
+        let files = try FileManager.default.contentsOfDirectory(at: s.directory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 1)
+        let file = try XCTUnwrap(files.first)
+        let receipt = URL(fileURLWithPath: try XCTUnwrap(delivered.path))
+        XCTAssertTrue(file.resolvingSymlinksInPath().path == receipt.resolvingSymlinksInPath().path)
+        XCTAssertEqual(try Data(contentsOf: receipt), cancelFirst ? peer : original)
     }
 
     @MainActor
