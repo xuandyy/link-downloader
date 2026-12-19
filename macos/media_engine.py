@@ -79,6 +79,22 @@ def supported(url):
         return False
 
 
+def resolve(text):
+    from app.core.links import extract_urls
+    from macos.media_core import MediaError
+
+    if not isinstance(text, str) or len(text) > 16384:
+        raise MediaError('invalid_request')
+    urls = extract_urls(text)
+    if not urls:
+        raise MediaError('unsupported_url' if ':' in text else 'no_link')
+    if len(urls) != 1:
+        raise MediaError('multiple_links')
+    if not supported(urls[0]):
+        raise MediaError('unsupported_url')
+    return urls[0]
+
+
 class TaskEvents:
     """Wake the protocol loop without ever writing to the client on a worker."""
     def __init__(self):
@@ -249,6 +265,11 @@ def serve(core, commands, replies, events, tools):
                     reply['result'] = True
                 except MediaError as exc:
                     error = exc.code
+        elif method == 'resolve':
+            try:
+                reply['result'] = dict(url=resolve(params.get('text')))
+            except MediaError as exc:
+                error = exc.code
         elif method == 'parse':
             url = params.get('url')
             if not supported(url):

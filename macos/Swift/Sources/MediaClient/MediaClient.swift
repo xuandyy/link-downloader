@@ -208,6 +208,9 @@ public struct MediaClient {
                     throw ClientError.invalidMessage
                 }
                 handshake = false
+            case "resolve":
+                let url = try decoder.decode(Reply<Resolved>.self, from: line).result.url
+                guard !url.isEmpty else { throw ClientError.invalidMessage }
             case "parse", "cancel":
                 guard try decoder.decode(Reply<Acceptance>.self, from: line).result.accepted else {
                     throw ClientError.invalidMessage
@@ -259,6 +262,8 @@ public struct MediaClient {
             }
         }
     }
+
+    private struct Resolved: Decodable { let url: String }
 
     private struct Acceptance: Decodable {
         let accepted: Bool
