@@ -29,12 +29,14 @@ class CheckTest(unittest.TestCase):
             ('media_tools', 'MediaToolsTest.test_check_does_not_install'),
             ('media_engine', 'MediaEngineTest.test_shutdown_without_eof'),
             ('anonymous', 'AnonymousTest.test_no_legacy_access'),
-            ('media_cli', 'CLITest.test_kill_client'),
+            ('media_cli', 'CLITest.test_kill_client test_single_file test_merge test_cancel_replaced_part '
+                          'test_parallel_same_name test_disconnect_while_merging test_replaced_merge_input'),
             ('extra', 'Example.test_new'),
         ):
             cls, method = case.split('.')
             (self.root / f'macos/test_{module}.py').write_text(
-                f'import unittest\nclass {cls}(unittest.TestCase):\n    def {method}(self): pass\n')
+                f'import unittest\nclass {cls}(unittest.TestCase):\n' +
+                ''.join(f'    def {name}(self): pass\n' for name in method.split()))
         (self.root / 'pan').mkdir()
         (self.root / 'tools').mkdir()
         (self.root / 'tools/test_kernel.py').write_text(KERNEL)
@@ -63,7 +65,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 8', result.stdout)
+        self.assertIn('Mac 通过 14', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -131,6 +133,13 @@ class CheckTest(unittest.TestCase):
     def test_swift_missing_evidence(self):
         self.assertEqual(self.check('swift-empty', 'mac').returncode, 2)
 
+    def test_missing_delivery_evidence(self):
+        path = self.root / 'macos/test_media_cli.py'
+        path.write_text(path.read_text().replace('test_single_file', 'test_other'))
+        result = self.check('', 'mac')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('CLITest.test_single_file', result.stdout)
+
     def test_coverage(self):
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -140,8 +149,8 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 8', result.stdout)
-        for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'extra'):
+        self.assertIn('Mac 通过 14', result.stdout)
+        for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli', 'extra'):
             self.assertEqual(result.stdout.count('== Mac test_' + name + ' =='), 1)
         self.assertTrue(any('app_update' in line for line in self.calls()))
         tags = runpy.run_path(str(self.root / 'tools/release_check.py'))['TAGS']
