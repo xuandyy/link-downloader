@@ -1,6 +1,7 @@
 """Exercise the public command with disposable stand-ins for external suites."""
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -50,9 +51,12 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertTrue(any('app_update' in line for line in self.calls()))
+        tags = runpy.run_path(str(self.root / 'tools/release_check.py'))['TAGS']
         for verb in ('vet', 'test'):
             args, = [line for line in self.calls() if line.startswith(verb + ' ')]
-            self.assertIn('nowebtorrent,purego_utp', args)
+            flags = args.split()
+            self.assertEqual(flags[1:1 + len(tags)], tags)
+            self.assertEqual(flags.count('-tags'), 1)
             self.assertIn('-mod=readonly', args)
             self.assertIn('./...', args)
 
