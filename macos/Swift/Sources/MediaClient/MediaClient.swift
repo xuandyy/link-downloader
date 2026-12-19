@@ -48,6 +48,7 @@ public struct MediaClient {
         let fd = writer.fileDescriptor
         guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw ClientError.disconnected }
         var pending = Data()
+        var deadline = ContinuousClock.now + .seconds(10)
 
         func pollOnce() throws {
             // Python validates each raw frame, including ambiguous field types.
@@ -57,6 +58,7 @@ public struct MediaClient {
                 session.awaiting = Request(id: fields?["id"] as? Int, method: fields?["method"] as? String)
                 pending = line
                 pending.append(10)
+                deadline = .now + .seconds(3)
             }
             var sources = [output, diagnostics, input].map {
                 pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0)
@@ -64,7 +66,15 @@ public struct MediaClient {
             if diagnosticsClosed { sources[1].fd = -1 }
             if !session.canSend { sources[2].fd = -1 }
             sources.append(pollfd(fd: pending.isEmpty ? -1 : fd, events: Int16(POLLOUT), revents: 0))
-            let count = poll(&sources, 4, session.canSend ? -1 : 10000)
+            // Unrelated events or stderr must not keep a stalled command alive.
+            // Once accepted, a long-running task has no deadline here.
+            var timeout: Int32 = -1
+            if !session.canSend {
+                let remaining = deadline - ContinuousClock.now
+                guard remaining > .zero else { throw ClientError.disconnected }
+                timeout = Int32((remaining / .milliseconds(1)).rounded(.up))
+            }
+            let count = poll(&sources, 4, timeout)
             if count < 0 && errno == EINTR { return }
             guard count > 0 else { throw ClientError.disconnected }
             if sources[1].revents != 0 {
@@ -94,8 +104,10 @@ public struct MediaClient {
                 if wrote == pending.count {
                     // removeFirst advances a Data slice, keeping its prefix alive.
                     pending = Data()
+                    deadline = .now + .seconds(10)
                 } else if wrote > 0 {
                     pending.removeFirst(wrote)
+                    deadline = .now + .seconds(3)
                 } else if errno != EAGAIN && errno != EINTR {
                     throw ClientError.disconnected
                 }
