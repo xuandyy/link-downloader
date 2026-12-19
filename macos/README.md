@@ -2,35 +2,40 @@
 
 > **长期维护** · 这里写当前可用能力、运行方法和交接。不复制任务清单或会话日志。阶段变化或留下未完工作时替换交接。命令变化时同步改示例。
 
-## 当前交接 · Phase 1 媒体引擎集成
+## 当前交接 · Phase 1 已完成，准备 Phase 2
 
-从 `codex/macos` 接手。先读 [规则](../AGENTS.md)、[媒体引擎集成规格](specs/01-media-engine-integration.md) 和 [父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)，核对 [M02 Swift 客户端](https://github.com/xuandyy/link-downloader/issues/11) 和 [M03 匿名隔离](https://github.com/xuandyy/link-downloader/issues/12) 的负责人及前置任务。尚无 Swift 工程，不使用真实账号和 Cookie。
+Phase 1 已通过本地验收，可开始原生窗口设计。优先复用 [MediaClient](Swift/Sources/MediaClient/MediaClient.swift)，不要在窗口中另写调度器。首个窗口完成后验证独立打包与 Finder 冷启动，届时需将仓库根目录、解释器和工具位置改为应用资源路径。GitHub 任务状态另行核对。
 
-[M01 引擎](media_engine.py) 仅支持握手与退出。由仓库根目录运行以下命令，预期按顺序收到[共享样例](media_protocol.json)中的两行回复。输入关闭也会正常退出。
+从 `codex/macos` 接手。先读 [规则](../AGENTS.md)、[媒体引擎规格](specs/01-media-engine-integration.md) 和 [父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)。上游基线 v2.9.2（`3347acc`），共享补丁仍只有 [Darwin 防覆盖改名](UPSTREAM.md#共享源码修改清单)。本阶段只使用匿名 HTTP/HTTPS 和临时资料，不使用真实登录、Cookie 或历史。
+
+### 从可信仓库根目录运行媒体客户端
+
+完成初始化后，下面的命令编译 CLI、启动真实引擎并验证两种实际成品。CLI 会从当前目录选择 Python 和引擎，只在可信工作树运行。
 
 ```sh
-.venv-macos/bin/python -I -S -B macos/media_engine.py <<'JSON'
-{"id":17,"method":"hello","params":{"major":1}}
-{"id":23,"method":"shutdown","params":{}}
-JSON
+swift build --package-path macos/Swift --product media-cli
+macos/Swift/.build/debug/media-cli </dev/null
+.venv-macos/bin/python -B -m unittest macos.test_media_cli.CLITest.test_single_file macos.test_media_cli.CLITest.test_merge
 ```
 
-标准输入输出独占 UTF-8 逐行 JSON，诊断走标准错误。主版本为 1，空能力列表表示尚未接入媒体业务。当前用 `-I -S` 隔离 Python 环境并禁用第三方包加载。M03 接入核心时需重新评估启动参数。M04 前仅发送样例支持的请求，尚无版本拒绝和未知命令错误回复。单跑协议测试用 `.venv-macos/bin/python -B -m unittest macos.test_media_engine`。
+第二条命令自动握手，输入结束后自动关闭，应看到编号 17 和 23 的两行回复。交互调试去掉 `</dev/null`，参考[共享样例](media_protocol.json)逐行发送 JSON。直接调试 Python 用 `.venv-macos/bin/python -I -B macos/media_engine.py`，此时要自行发送 hello。不要使用 `-S`，媒体核心需要虚拟环境里的包。
 
-上游基线为 v2.9.2（`3347acc`）。[共享补丁清单](UPSTREAM.md#共享源码修改清单) 登记了 Darwin 防覆盖改名。Phase 1 接入时注意以下行为。
+1. 对获准媒体发送 `parse`，请求编号取不同的非负整数（避开自动握手和关机使用的 17、23），小于 2 的 53 次方。一次只解析一个链接，收到 `accepted` 后等待所有 `item` 与 `parse_end`。进程保留最近 64 个结果，单次最多提取 64 项。可用 `release` 传入 `resultId` 释放结果。
+2. 将同一结果的 `resultId` 和 `formatId` 交给 `download`，指定已存在、可写的绝对目录。按 `taskId` 区分并发事件。下载进度和可空的后处理进度 `post` 范围均为 0 到 1，`post_eta` 单位为秒。仅在 `delivered` 后使用实际路径。
+3. `cancel` 的接受回复只表示已请求停止，等待 `cancelled` 或其他终态。出现 `ownership_changed` 时检查保留的文件，不要按名字批量清理。断连后未确认的结果按未知处理，先核对磁盘，显式重启并重新解析，禁止自动重放。
+4. 结束前等待所需任务完成。发送 `shutdown` 或关闭 CLI 输入会停止在途工作。标准输出独占 UTF-8 NDJSON，诊断走标准错误。输入单帧限制 1 MiB，进度可合并，积压超过 256 条或单帧写出超过 3 秒会断连。
 
-- **M03、M07** 导入配置前隔离旧资料，检查 FFmpeg 各条启动路径是否继承协议标准输入。当前离线回归不能替代匿名模式和真实协议管道验证。
-- **M06–M09** [下载管理器](../app/core/manager.py) 可在本地合并时让出下载位，随后为附件重新申请。保留 Python 调度，区分下载进度和可空的 `post`（0 到 1）、`post_eta`（秒）。进度到顶或下载位释放都不能证明文件已交付。取消后验证迟到回调不会污染新任务，且终态后没有写入。
+[Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) 每次 `run` 拥有独立进程和管道。窗口应在后台调用并及时消费事件。Python [运行环境](media_core.py) 在导入配置前建立全新资料目录，[协议入口](media_engine.py) 在导入前隔离工具标准流。[下载适配器](media_download.py) 保留上游任务调度，停用直链多连接回退以免按名称删除临时文件。单文件吞吐量可能降低，任务间仍可并发。
 
 ## 在仓库根目录运行
 
-Apple Silicon 原生环境需要 Git、PATH 中的 python3、Python 3.13（含 venv、pip）和符合 [go.mod](../pan/go.mod) 的 Go。完整检查还需 Node.js 和本机回环端口权限。Git 版本标签可选，有上一正式版标签时会额外核对 [Android 版本基线](../tools/android_baseline.json)。
+Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需要 Git、PATH 中的 python3、Python 3.13（含 venv、pip）和符合 [go.mod](../pan/go.mod) 的 Go。Mac 专项及完整检查还需要 SwiftPM、XCTest、可查询测试子进程的 pgrep 和本机回环端口权限。完整检查另需 Node.js。Git 版本标签可选，有上一正式版标签时会额外核对 [Android 版本基线](../tools/android_baseline.json)。
 
 | 命令 | 行为 |
 |---|---|
 | `./macos/bootstrap` | 准备 Python、Go 模块和媒体工具，执行快速检查。首次可联网，重复运行保留已有环境 |
 | `./macos/check` | 检查虚拟环境、pip 依赖、一致性、内核、历史审计和 Mac 媒体工具脚本 |
-| `./macos/check mac` | 环境检查和全部自研 Python 工程测试，按模块计时 |
+| `./macos/check mac` | 编译 Swift CLI，运行 XCTest 和全部 Mac Python 测试，含回环媒体交付 |
 | `./macos/check full` | 包含快速与 Mac 专项（去重），追加软件更新、Node.js、真实媒体工具、核心离线、Go vet 和测试 |
 
 单项和模块命令、耗时目标及关键用例登记见 [测试编写与管理](TESTING.md)。
@@ -41,23 +46,25 @@ Apple Silicon 原生环境需要 Git、PATH 中的 python3、Python 3.13（含 v
 - **隔离** 每个克隆或工作树单独初始化，不复制虚拟环境。测试使用临时 HOME、APPDATA、TMPDIR 和离屏 Qt，清除代理变量并设置大小写 NO_PROXY 通配值，仅影响测试子进程。绕过代理不等于网络防火墙。Node.js 用于 test_v8_head，缺失属于环境异常。
 - **结果** 返回 0 表示通过，1 表示行为失败，2 表示环境或运行器异常（含混合故障），130 表示用户中断。每条命令单独管理进程组，超时或中断时先请求退出再强制清理。检查输出脱敏汇总、测试标识及耗时。上游关键用例依赖 VD-OK，平台跳过仅接受已知 Windows 原因。Mac 专项核对关键方法的实际成功记录，跳过即报错。
 
-## Phase 1 开发前验证基线
+## 当前验证基线
 
-2026-12-19，v2.9.2 合并提交 `69d076c`，Darwin 补丁 `477f28d`。Apple Silicon、Python 3.13.18、Go 1.27.5、Node.js 26.15.0、受管 FFmpeg/ffprobe 9.1。测试体系加固后在同一工作树复验。以下耗时为单次实测，快速与专项的用例在完整检查中只运行一次。
+2026-12-19，在 Apple Silicon 独立克隆验收 `591e44d`。使用新建 Python 3.13 虚拟环境和独立 Go 模块目录，复用本机 Go 下载缓存和经校验的 FFmpeg/ffprobe 9.1。Swift 6.4.4，XCTest 与 CLI 均从源码构建。重复初始化、完整回归返回 0，验收克隆工作树干净。
 
 | 检查 | 实测 |
 |---|---|
-| 快速 | 上游一致性 50、内核 8、审计 105，另有 Mac 媒体工具 5 项，共 168 项通过，14.48 秒 |
-| 完整 | 上游 Python 674 通过（含软件更新 46、核心 465），7 项 Windows 专用跳过。另有 Mac 31 项通过，0 失败，0 命令超时。含 Go 总计 345.33 秒 |
-| 关键行为 | 一致性 1/1、核心 28/28、Mac 4/4 成功。含文件归属、四项断网、音轨、弹幕和 V8 |
-| Go | 正式标签 vet 成功，15 个测试包通过，模块清单无变化。另跑 Darwin 安全改名测试 20 轮及竞态检测 5 轮，均通过 |
-| 工程脚本 | Mac 专项 31 项通过，45.83 秒。初始化 6、检查器 14、媒体工具 5、进程管理 6 |
+| 快速 | 一致性 50、内核 8、审计 105、媒体工具 5，共 168 项通过，15.78 秒 |
+| 完整 | 上游 Python 674 通过，7 项 Windows 专用跳过，Mac Python 73 项和 Swift 12 项通过，0 失败，0 命令超时，394.15 秒 |
+| Mac Python | CLI 30、协议 7、匿名隔离 1、初始化 6、检查器 18、媒体工具 5、进程管理 6 |
+| 关键行为 | 一致性 1/1、核心 28/28、Mac Python 13/13 成功。含文件归属、网络重试、断连与真实音视频合并 |
+| Go | 正式标签 vet 成功，15 个测试包通过 |
 
-Windows 跳过覆盖文件权限、后台优先级、DPAPI 旧令牌和四项内置浏览器行为。本次文件交付验证仅覆盖本机临时目录，未验证外置卷或网络卷。复验时记录 Git 状态，在干净克隆运行两次初始化、快速检查和完整检查，核对 Mac 专项汇总，再检查 Git 差异及残留进程。
+Windows 跳过覆盖文件权限、后台优先级、DPAPI 旧令牌和四项内置浏览器行为。只使用回环样本和本机临时目录，未验证外部站点、外置卷或网络卷。独立审查复现的替换文件、Range 回退和断流重试问题已加入回归。更新上游或 yt-dlp 时按[适配复核](UPSTREAM.md#媒体引擎适配复核)逐项检查。
+
+验收中一次完整检查只有 14 个 Go 包通过，旧汇总未保留失败名称。相同构建标签的 Go 单跑和最终完整复验均为 15 个包通过，原因未能复现。检查器现在只报告失败的顶层 Go 测试名，避免泄露子用例输入。若再现，由集成负责人保留首轮记录并单跑对应包。早期两轮检查重叠时还曾出现检查器超时用例偶发失败，独占复验通过。
 
 ## 架构与后续方向
 
-SwiftUI 和 AppKit 负责交互。Python 常驻进程保留解析对象、下载队列、任务存盘和历史，Swift 只取展示字段和短期选择编号。网盘将由 Swift 直连 Go，沿用 [协议样例](../pan/protocol.json)。复用上游规则的代价是要处理进程退出、消息顺序和工具打包。
+后续 SwiftUI 和 AppKit 负责交互。当前 Python 常驻进程保留解析对象和下载队列，Swift 只取展示字段和短期选择编号。任务存盘和历史留待后续阶段。网盘将由 Swift 直连 Go，沿用 [协议样例](../pan/protocol.json)。复用上游规则的代价是要处理进程退出、消息顺序和工具打包。
 
 读源码从 [Parser](../app/core/parser.py)、[DownloadManager](../app/core/manager.py) 和 [宿主状态处理](../app/task_events.py) 开始。一次解析可能有多个结果，下载完成还需宿主触发存盘。可参考 [Android 解析对象管理](../android/app/src/main/python/parse_results.py)。同步流程见 [UPSTREAM.md](UPSTREAM.md)。
 

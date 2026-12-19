@@ -1,6 +1,8 @@
 # Phase 1 · 媒体引擎集成
 
-> **阶段规格 · 已批准** · 定义 [媒体集成](https://github.com/xuandyy/link-downloader/issues/2) 的公开行为与验收。不写实现细节、消息全集或任务状态。目标或验收变更须先确认，再修订并同步关联 Issue，阶段验收后冻结。
+> **阶段规格 · 已完成（冻结）** · 定义 [媒体集成](https://github.com/xuandyy/link-downloader/issues/2) 的公开行为与验收。不写实现细节、消息全集或任务状态。目标或验收变更须先确认，再修订并同步关联 Issue，阶段验收后冻结。
+
+2026-12-19 本地验收完成。参见[交接与验证基线](../README.md#当前验证基线)。本规格仅供追溯。
 
 ## Problem Statement
 
