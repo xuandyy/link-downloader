@@ -24,6 +24,7 @@ public struct DownloadTask: Identifiable {
     public let formatID: String
     public let label: String
     public let directory: URL
+    let directoryIdentity: DirectoryIdentity
     public internal(set) var status: DownloadStatus = .submitting
     public internal(set) var message = ""
     public internal(set) var progress, post, postETA, speed, eta: Double?
