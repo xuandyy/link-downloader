@@ -19,12 +19,14 @@ public enum DownloadEvent: Decodable {
     case missingTool(id: Int, tool: String)
     case progress(taskId: String, progress: Double, post: Double?, postETA: Double?)
     case delivered(taskId: String, path: String)
+    case deliveredWithGaps(taskId: String, path: String, missingFragments: Int, missingSeconds: Double?)
     case failed(taskId: String, code: String?)
     case cancelled(taskId: String, code: String?)
 
     public init(from decoder: Decoder) throws {
         enum Key: String, CodingKey {
             case id, result, error, code, tool, taskId, event, status, progress, post, path
+            case missingFragments, missingSeconds
             case postETA = "post_eta"
         }
         let fields = try decoder.container(keyedBy: Key.self)
@@ -52,7 +54,18 @@ public enum DownloadEvent: Decodable {
                              post: try fields.decodeIfPresent(Double.self, forKey: .post),
                              postETA: try fields.decodeIfPresent(Double.self, forKey: .postETA))
         case "delivered":
-            self = .delivered(taskId: task, path: try fields.decode(String.self, forKey: .path))
+            let path = try fields.decode(String.self, forKey: .path)
+            guard !path.isEmpty else { throw ClientError.invalidMessage }
+            if fields.contains(.missingFragments) || fields.contains(.missingSeconds) {
+                let count = try fields.decode(Int.self, forKey: .missingFragments)
+                let seconds = try fields.decodeIfPresent(Double.self, forKey: .missingSeconds)
+                guard count > 0, seconds.map({ $0 > 0 && $0.isFinite }) ?? true else {
+                    throw ClientError.invalidMessage
+                }
+                self = .deliveredWithGaps(taskId: task, path: path, missingFragments: count, missingSeconds: seconds)
+            } else {
+                self = .delivered(taskId: task, path: path)
+            }
         case "failed":
             self = .failed(taskId: task, code: try fields.decodeIfPresent(String.self, forKey: .code))
         case "cancelled":

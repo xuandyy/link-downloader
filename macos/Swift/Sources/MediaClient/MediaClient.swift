@@ -224,7 +224,8 @@ public struct MediaClient {
                 switch try decoder.decode(DownloadEvent.self, from: line) {
                 case .progress(let task, _, _, _):
                     guard downloads.contains(task) else { throw ClientError.invalidMessage }
-                case .delivered(let task, _), .failed(let task, _), .cancelled(let task, _):
+                case .delivered(let task, _), .deliveredWithGaps(let task, _, _, _),
+                     .failed(let task, _), .cancelled(let task, _):
                     guard downloads.remove(task) != nil else { throw ClientError.invalidMessage }
                 default:
                     throw ClientError.invalidMessage

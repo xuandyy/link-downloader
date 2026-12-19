@@ -265,3 +265,22 @@ extension MediaClientTests {
         }
     }
 }
+
+extension MediaClientTests {
+    func testIncompleteDelivery() throws {
+        let prefix = #"{"event":"task","status":"delivered","taskId":"t1","path":"/tmp/clip.mp4","#
+        func event(_ fields: String) throws -> DownloadEvent {
+            try JSONDecoder().decode(DownloadEvent.self, from: Data((prefix + fields + "}").utf8))
+        }
+        for duration: Double? in [nil, 1.25] {
+            let fields = #""missingFragments":2"# + (duration.map { #","missingSeconds":\#($0)"# } ?? "")
+            guard case .deliveredWithGaps("t1", "/tmp/clip.mp4", 2, let seconds) = try event(fields) else {
+                return XCTFail("Missing fragments must remain visible")
+            }
+            XCTAssertEqual(seconds, duration)
+        }
+        XCTAssertThrowsError(try event(#""missingFragments":0"#))
+        XCTAssertThrowsError(try event(#""missingFragments":1,"missingSeconds":-1"#))
+        XCTAssertThrowsError(try event(#""missingSeconds":3"#))
+    }
+}
