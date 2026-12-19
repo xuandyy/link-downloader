@@ -9,10 +9,18 @@ public struct MediaItem: Decodable {
     public struct Format: Decodable {
         public let formatId: String
         public let label: String
+        public let kind: String?
+        public let codec: String?
+        public let bitrate: Double?
+        public let size: Int64?
     }
 
     public let resultId: String
     public let title: String
+    public let platform: String?
+    public let author: String?
+    public let duration: Double?
+    public let hasCover: Bool?
     public let formats: [Format]
 
     public func select(formatId: String) -> MediaSelection? {

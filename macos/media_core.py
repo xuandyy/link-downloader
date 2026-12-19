@@ -20,6 +20,36 @@ def _disabled(*args, **kwargs):
     raise OSError('Credentials disabled')
 
 
+def _display(video, result_id, options):
+    # Pass only user-facing fields. Raw extractor URLs and headers stay here.
+    import math
+    import re
+
+    def text(value, limit):
+        value = re.sub(r'(?i)https?://\S+', '…', str(value or ''))
+        return ' '.join(value.split())[:limit] or None
+
+    def positive(value):
+        if isinstance(value, (int, float)) and 0 < value < 2**63 and math.isfinite(value):
+            return value
+        return None
+
+    streams = {s.get('format_id'): s for s in video.info.get('formats') or []}
+    formats = []
+    for key, option in options.items():
+        primary = streams.get(option.streams[0][0], {}) if option.streams else {}
+        codec = primary.get('acodec' if option.kind == 'audio' else 'vcodec')
+        if codec in ('none', 'unknown'):
+            codec = None
+        size = positive(option.size)
+        formats.append(dict(formatId=key, label=text(option.label, 256) or option.kind,
+                            kind=option.kind, codec=text(codec, 48), bitrate=positive(primary.get('tbr')),
+                            size=int(size) if size else None))
+    return dict(resultId=result_id, title=text(video.title, 512) or '媒体', platform=text(video.platform, 64),
+                author=text(video.uploader, 128), duration=positive(video.duration),
+                hasCover=bool(video.info.get('thumbnail')), formats=formats)
+
+
 class MediaCore:
     """One instance per dedicated interpreter. Never import app before isolation."""
     capabilities = ["anonymous", "parse", "release", "download", "cancel"]
@@ -117,8 +147,7 @@ class MediaCore:
                 if len(self.results) >= 64:
                     del self.results[next(iter(self.results))]
                 self.results[result_id] = video, formats
-            yield dict(resultId=result_id, title=title,
-                       formats=[dict(formatId=key, label=option.label) for key, option in formats.items()])
+            yield _display(video, result_id, formats)
 
     def release(self, result_id):
         with self.lock:
