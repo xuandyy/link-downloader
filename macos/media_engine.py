@@ -87,6 +87,23 @@ def resolve(text):
 
     if not isinstance(text, str) or len(text) > 16384:
         raise MediaError('invalid_request')
+    # Check the original authority before upstream's ASCII link extractor can
+    # truncate a Unicode password and mistake the user name for the host.
+    import re
+    from urllib.parse import quote
+    for authority in re.findall(r'(?i)https?://([^/?#\s]*)', text):
+        if '@' in authority or '\\' in authority:
+            raise MediaError('unsupported_url')
+
+    def ascii_url(match):
+        try:
+            parts = urlsplit(match.group())
+            host = parts.netloc.encode('idna').decode('ascii')
+            return quote(parts._replace(netloc=host).geturl(), safe=":/?#[]@!$&'()*+,;=%~")
+        except (ValueError, UnicodeError):
+            raise MediaError('unsupported_url') from None
+
+    text = re.sub(r'(?i)https?://[^\s，。！？、；“”‘’〈〉《》【】（）<>"]+', ascii_url, text)
     urls = extract_urls(text)
     if not urls:
         raise MediaError('unsupported_url' if ':' in text else 'no_link')

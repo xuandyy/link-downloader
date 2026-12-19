@@ -129,3 +129,12 @@ MediaCore.__init__ = wrapped
         self.assertGreater(rate['downloaded'], 0)
         self.assertEqual(rate['total'], (s.root / 'slow.mp4').stat().st_size)
         self.assertAlmostEqual(rate['eta'], (rate['total'] - rate['downloaded']) / rate['speed'], delta=1)
+
+    def test_resolve_does_not_truncate_authority(self):
+        c = self.client
+        for text in ('https://synthetic.invalid:中文@media.invalid/path',
+                     '示例 https://example.invalid：中文@media.invalid/path'):
+            rid = c.send('resolve', text=text)
+            self.assertEqual(c.receive(), dict(id=rid, error=dict(code='unsupported_url')))
+        rid = c.send('resolve', text='https://example.invalid/音乐.mp4')
+        self.assertEqual(c.receive(), dict(id=rid, result=dict(url='https://example.invalid/%E9%9F%B3%E4%B9%90.mp4')))
