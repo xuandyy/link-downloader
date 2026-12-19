@@ -152,3 +152,63 @@ extension WindowSessionTests {
         XCTAssertEqual(s.cards.last?.item.title, "C1")
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testWaitForDeliveryAndKeepGapWarning() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        if number == 1:
+            send(event='task', taskId=tid, status='progress', progress=1, stage='verifying',
+                 downloaded=1234, total=1234)
+        else:
+            send(event='task', taskId='1', status='delivered', path='/sample.mp4',
+                 missingFragments=3, missingSeconds=4.5, code='ownership_changed')
+            send(event='task', taskId=tid, status='failed', code='merge_failed')
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.download(try XCTUnwrap(s.cards.first))
+        try await waitFor { s.tasks.first?.status == .processing }
+        XCTAssertEqual(s.tasks.first?.stage, "verifying")
+        XCTAssertEqual(s.tasks.first?.downloaded, 1234)
+        XCTAssertNil(s.tasks.first?.path)
+        s.download(try XCTUnwrap(s.cards.last))
+        try await waitFor { s.activeCount == 0 }
+        let result = try XCTUnwrap(s.tasks.last)
+        XCTAssertEqual(result.status, .incomplete)
+        XCTAssertTrue(result.message.contains("3"))
+        XCTAssertTrue(result.message.contains("4.5"))
+        XCTAssertFalse(result.canRetry)
+        XCTAssertNil(s.tasks.first?.path)
+    }
+}
+
+extension WindowSessionTests {
+    @MainActor
+    func testCancelOnlyOneFormat() async throws {
+        let s = try await session("""
+        if method == 'download':
+            send(id=id, result=dict(taskId=tid))
+        else:
+            send(event='task', taskId='2', status='delivered', path='/sample.m4a')
+            send(id=id, result=dict(accepted=True))
+            send(event='task', taskId=p['taskId'], status='cancelled')
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let card = try XCTUnwrap(s.cards.first)
+        s.download(card)
+        s.download(card)
+        s.select(card, formatID: "a")
+        s.download(s.cards[0])
+        XCTAssertEqual(s.tasks.map(\.formatID), ["a", "v"])
+        try await waitFor { s.tasks.allSatisfy(\.canCancel) }
+        s.cancel(try XCTUnwrap(s.tasks.last))
+        XCTAssertEqual(s.tasks.last?.status, .cancelling)
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.map(\.status), [.delivered, .cancelled])
+    }
+}
