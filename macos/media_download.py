@@ -13,6 +13,7 @@ from app import core
 from app.task_files import TaskFiles
 from macos import media_fragments, media_transfer
 from macos.media_core import MediaError, TOOLS
+from macos.media_process import ManagedTool
 from macos.media_storage import Storage
 from macos.media_validation import validate_media
 
@@ -120,8 +121,8 @@ class _OwnedFiles(TaskFiles):
             container = Path(target).suffix[1:].lower()
             fmt = {'m4a': 'ipod', 'mkv': 'matroska', 'ts': 'mpegts'}.get(container, container)
             args += [*maps, '-c', 'copy', '-strict', 'unofficial', '-f', fmt, '-fd', str(output), 'fd:']
-            with subprocess.Popen(args, pass_fds=(*handles, output), stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+            with ManagedTool(args, pass_fds=(*handles, output), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
                 task.media_process = proc
                 try:
                     _stop_tool(task)
@@ -163,7 +164,7 @@ class _OwnedFiles(TaskFiles):
             raise
 
     def cleanup(self, old=None):
-        if not old and not self.cleaned:
+        if not old and not self.cleaned and self.failure != 'unknown_outcome':
             self.cleaned = True
             if not self.storage.cleanup():
                 self.failure = 'ownership_changed'

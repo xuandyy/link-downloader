@@ -9,6 +9,7 @@ import stat
 import subprocess
 
 from macos.media_core import MediaError, TOOLS
+from macos.media_process import ManagedTool
 
 # The managed FFmpeg pair supports seekable fd: input. Permit no secondary
 # network/file protocols even if the candidate itself describes other inputs.
@@ -24,8 +25,8 @@ def _run(tool, fd, args, cancelled, parse=None):
     _check_cancelled(cancelled)
     os.lseek(fd, 0, os.SEEK_SET)
     try:
-        proc = subprocess.Popen([TOOLS / tool, '-v', 'error', *args], stdin=fd, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL)
+        proc = ManagedTool([TOOLS / tool, '-v', 'error', *args], stdin=fd, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL)
     except OSError as exc:
         raise MediaError('missing_tool', tool=tool) from exc
     with proc:

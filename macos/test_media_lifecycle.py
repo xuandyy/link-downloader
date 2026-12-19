@@ -107,3 +107,148 @@ wait
         self.assertNotEqual(self.cli.wait(timeout=6), 0)
         self.assertIn(b'unknown_outcome', self.cli.stderr.read())
         self.assert_stopped()
+
+
+class InheritedWriterTest(unittest.TestCase):
+    def setUp(self):
+        import sys
+        from macos import test_media_cli
+        self.client = client = test_media_cli.CLITest()
+        self.addCleanup(client.doCleanups)
+        client.setUp()
+        root = client.isolated_tools()
+        tools = root / 'ffmpeg'
+        (tools / 'ffprobe').symlink_to(ROOT / 'ffmpeg/ffprobe')
+        for name in ('ffmpeg', 'ffprobe'):
+            (tools / (name + '.exe')).symlink_to(name)
+        self.marker = root / 'writer'
+        self.block = root / 'block'
+        wrapper = tools / 'ffmpeg'
+        wrapper.write_text(f"""#!/bin/sh
+case " $* " in
+    *" -i "*" -i "*) ;;
+    *) exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@" ;;
+esac
+exec {shlex.quote(sys.executable)} -I -B - "$@" <<'PYTHON'
+import os, sys, time
+args = sys.argv[1:]
+marker = {str(self.marker)!r}
+output = int(args[-2])
+if os.path.exists(marker):
+    marker += '.peer'
+if not os.fork():
+    # Simulate a writer that outlives the tool. Hold the actual output fd
+    # but no pipes which an implementation might rely upon for tracking.
+    os.closerange(3, output)
+    os.closerange(output + 1, 1024)
+    os.pwrite(output, b'', 0)
+    with open(marker, 'w') as f:
+        print(os.getpid(), file=f)
+    time.sleep(10)
+    os._exit(0)
+while not os.path.exists(marker):
+    time.sleep(.01)
+if os.path.exists({str(self.block)!r}):
+    for _ in range(500):
+        if os.path.exists(marker+'.resume'):
+            break
+        time.sleep(.02)
+tool = {str(ROOT / 'ffmpeg/ffmpeg')!r}
+os.execv(tool, [tool, *args])
+PYTHON
+""")
+        wrapper.chmod(0o700)
+        client.start(root)
+        self.item, = client.parse(client.samples().dash())
+        self.folder = client.home / 'output'
+        self.folder.mkdir()
+
+    def start(self, blocked=False):
+        if blocked:
+            self.block.touch()
+        tid = self.client.download(self.item, self.folder)
+        deadline = time.monotonic() + 8
+        while not self.marker.exists() or not self.marker.read_text().endswith('\n'):
+            self.assertLess(time.monotonic(), deadline, 'inherited writer not started')
+            time.sleep(.02)
+        self.writer = int(self.marker.read_text())
+        return tid
+
+    def assert_writer_gone(self):
+        with self.assertRaises(ProcessLookupError, msg='writer remained after terminal event'):
+            os.kill(self.writer, 0)
+
+    def test_delivered_requires_writer_exit(self):
+        target = self.client.completed(self.start())
+        self.assert_writer_gone()
+        self.assertGreater(target.stat().st_size, 1000)
+        self.assertFalse(list(self.client.staging.iterdir()))
+
+    def test_cancel_requires_writer_exit(self):
+        self.client.cancel(self.start(blocked=True))
+        self.assert_writer_gone()
+        self.assertFalse(list(self.folder.iterdir()))
+        self.assertFalse(list(self.client.staging.iterdir()))
+
+    def test_cancel_does_not_stop_parallel_mux(self):
+        first = self.start(blocked=True)
+        client = self.client
+        rid = client.send('download', resultId=self.item['resultId'], formatId=self.item['formats'][0]['formatId'],
+                          directory=str(self.folder))
+        while (reply := client.receive()).get('id') != rid:
+            self.assertEqual(reply['status'], 'progress')
+        second = reply['result']['taskId']
+        peer = self.marker.with_suffix('.peer')
+        deadline = time.monotonic() + 8
+        while not peer.exists() or not peer.read_text().endswith('\n'):
+            self.assertLess(time.monotonic(), deadline, 'parallel mux not running')
+            time.sleep(.02)
+        pid = int(peer.read_text())
+        rid = client.send('cancel', taskId=first)
+        accepted = seen_progress = False
+        while True:
+            msg = client.receive()
+            if msg.get('id') == rid:
+                accepted = msg['result']['accepted']
+            elif msg['status'] == 'progress':
+                self.assertIn(msg['taskId'], (first, second))
+                seen_progress |= msg['taskId'] == second
+            else:
+                self.assertTrue(accepted)
+                self.assertEqual((msg['taskId'], msg['status']), (first, 'cancelled'))
+                break
+        self.assert_writer_gone()
+        os.kill(pid, 0)
+        (peer.parent / 'writer.peer.resume').touch()
+        while (msg := client.receive())['status'] == 'progress':
+            self.assertEqual(msg['taskId'], second)
+            seen_progress = True
+        self.assertTrue(seen_progress)
+        self.assertEqual((msg['taskId'], msg['status']), (second, 'delivered'))
+        self.assertEqual(list(self.folder.iterdir()), [Path(msg['path'])])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_engine_death_stops_inherited_writer(self):
+        self.start(blocked=True)
+        os.kill(self.client.engine_pid(), signal.SIGKILL)
+        self.assertNotEqual(self.client.cli.wait(timeout=5), 0)
+        self.client.assert_gone(self.writer)
+
+
+class ToolShutdownTest(unittest.TestCase):
+    def test_unverifiable_group_has_a_deadline(self):
+        from unittest.mock import patch
+        from macos.media_core import MediaError
+        from macos.media_process import ManagedTool
+        # A group number can be reused. Probe only, never signal another owner.
+        def unconfirmed(group, sig):
+            self.assertEqual(sig, 0)
+            raise PermissionError()
+
+        start = time.monotonic()
+        with patch.object(os, 'killpg', unconfirmed), self.assertRaisesRegex(MediaError, 'unknown_outcome'):
+            with ManagedTool(['/usr/bin/false'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL) as tool:
+                self.assertNotEqual(tool.wait(3), 0)
+        self.assertLess(time.monotonic() - start, 4)
