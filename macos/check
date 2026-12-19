@@ -1,74 +1,170 @@
 #!/usr/bin/env python3
-"""Run upstream checks in an isolated Mac test directory."""
+"""Run the Mac regression suites, reporting only safe, structured diagnostics."""
 import os
+from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
-import unittest
-from pathlib import Path
+
+sys.dont_write_bytecode = True
+from runner import run
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv-macos/bin/python"
-SLOW = "PhoneOfflineTest.test_header_segment_is_not_repeated"
+sys.path.insert(0, str(ROOT / "tools"))
+from release_check import REQUIRED, TAGS
+
+CORE = [*REQUIRED["core_offline"],
+        "FragFixTest.test_lost_network_is_not_missing",
+        "FragFixTest.test_header_segment_is_not_repeated",
+        "PhoneOfflineTest.test_network_never_comes_back_then_retry",
+        "PhoneOfflineTest.test_header_segment_is_not_repeated",
+        "SeparateHlsAudioTest.test_merge", "YouTubeLoginTest.test_v8_head"]
+WINDOWS = {"只有 Windows 电脑版有内置浏览器", "Windows 文件权限",
+           "旧的 Windows 令牌是 DPAPI 密文", "只有 Windows 电脑版用"}
 
 
-def core_cases():
-    # Use the upstream registry so new cases automatically join the baseline.
-    sys.path.insert(0, str(ROOT / "tools"))
-    import test_core_offline
-    suite = unittest.defaultTestLoader.loadTestsFromModule(test_core_offline)
-    names = [".".join(case.id().split(".")[-2:]) for group in suite for case in group]
-    if not names or len(names) != len(set(names)):
-        raise SystemExit("无法唯一列出上游测试")
-    for name in names:
-        print(name)
+class Report:
+    def __init__(self):
+        self.status = 0
+        self.passed = self.failed = self.skipped = self.timeouts = 0
+
+    def issue(self, code, reason):
+        self.status = max(self.status, code)
+        print("行为失败" if code == 1 else "环境或检查器异常", reason, flush=True)
+
+    def command(self, label, args, env, timeout=120, cwd=ROOT):
+        print(f"\n== {label} ==", flush=True)
+        try:
+            return run(args, env=env, cwd=cwd, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.timeouts += 1
+            self.issue(2, f"{label} 超时 ({timeout}s)")
+        except OSError as error:
+            self.issue(2, f"{label} 无法启动或回收 ({type(error).__name__})")
+
+    def prerequisite(self, label, args, env, remedy):
+        result = self.command(label, args, env)
+        if result and result.returncode:
+            self.issue(2, f"{label} {remedy}")
+
+    def suite(self, name, env, required=()):
+        label = "test_" + name
+        result = self.command(label, [str(PYTHON), "-B", f"tools/{label}.py", "-v"],
+                              dict(env, VD_REQUIRED=" ".join(required)),
+                              timeout=480 if name == "core_offline" else 120)
+        if result is None:
+            return
+        output = result.stdout
+        # Never replay arbitrary output (tracebacks, account data or URLs).
+        summary = re.search(r"^Ran (\d+) tests? in [\d.]+s\s+^(OK|FAILED)(?: \(([^\n]*)\))?$",
+                            output, re.M)
+        if not summary or not int(summary[1]) or result.returncode not in (0, 1):
+            self.issue(2, f"{label} 无有效测试汇总，退出码 {result.returncode}")
+            return
+        counts = dict(re.findall(r"([a-z ]+)=(\d+)", summary[3] or ""))
+        counts = {k.strip(): int(v) for k, v in counts.items()}
+        skipped = counts.get("skipped", 0)
+        # unittest counts failed subtests separately but Ran counts methods.
+        details = list(re.finditer(r"^(FAIL|ERROR): \w+ \((?:\w+\.)*(\w+\.test_\w+)\)", output, re.M))
+        failures = {m[2] for m in details}
+        failed = sum(counts.values()) - skipped - len(details) + len(failures)
+        for i, match in enumerate(details):
+            end = details[i+1].start() if i+1 < len(details) else summary.start()
+            section = output[match.end():end]
+            problem = re.search(r"^(ModuleNotFoundError|ImportError|PermissionError):", section, re.M)
+            if match[1] == "ERROR" and problem:
+                self.issue(2, f"{label} {match[2]} {problem[1]}")
+            else:
+                self.issue(1, f"{label} {match[2]}")
+        passed = int(summary[1]) - failed - skipped
+        self.passed += passed
+        self.failed += failed
+        self.skipped += skipped
+        print(f"通过 {passed}，失败 {failed}，跳过 {skipped}")
+        if not details and (failed or summary[2] == "FAILED"):
+            self.issue(1, label + " 测试失败")
+        if bool(result.returncode) != (summary[2] == "FAILED") or passed < 0:
+            self.issue(2, f"{label} 汇总与退出状态不符")
+        reasons = re.findall(r"\.\.\. skipped '([^'\n]+)'", output)
+        if skipped != len(reasons) or not set(reasons) <= WINDOWS:
+            self.issue(2, f"{label} 非预期跳过")
+        elif skipped:
+            print("平台跳过", "、".join(sorted(set(reasons))))
+        success = set(re.findall(r"^VD-OK ([\w.]+)$", output, re.M))
+        missing = set(required) - success - failures
+        if missing:
+            self.issue(2, "缺少成功标记 " + " ".join(sorted(missing)))
+        if required:
+            print(f"关键用例成功 {len(success.intersection(required))}/{len(required)}")
+
+    def go(self, env):
+        cache = ROOT / "build/macos/go-mod"
+        go_env = dict(env, GOPROXY="off", GOSUMDB="off", GONOPROXY="none", GOWORK="off",
+                      GOENV="off", GOTOOLCHAIN="local", GOFLAGS="", GOMODCACHE=str(cache),
+                      GOCACHE=env["TMPDIR"] + "/go-cache")
+        for verb in ("vet", "test"):
+            flags = ["-count=1"] if verb == "test" else []
+            result = self.command("Go " + verb, ["go", verb, *TAGS, "-mod=readonly", *flags, "./..."],
+                                  go_env, 600, ROOT / "pan")
+            if result is None:
+                continue
+            if result.returncode:
+                assertion = re.search(r"^--- FAIL:", result.stdout, re.M)
+                diagnostic = verb == "vet" and re.search(r"^.*\.go:\d+:\d+:", result.stdout, re.M)
+                if assertion or diagnostic:
+                    self.issue(1, f"Go {verb} 检查失败")
+                if (not (assertion or diagnostic) or result.returncode < 0 or
+                        re.search(r"\[(build|setup) failed\]|module lookup disabled", result.stdout)):
+                    self.issue(2, f"Go {verb} 失败，请检查工具链和模块缓存，运行 ./macos/bootstrap")
+            if verb == "test":
+                packages = re.findall(r"^ok\s+(\S+)", result.stdout, re.M)
+                print(f"Go 通过 {len(packages)} 个包")
+                if not packages and not result.returncode:
+                    self.issue(2, "Go 未报告测试包")
 
 
 def main():
-    os.chdir(ROOT)
-    if sys.argv[1:] == ["--cases"]:
-        core_cases()
-        return 0
     if sys.argv[1:] not in ([], ["full"]):
-        raise SystemExit("usage: ./macos/check [full]")
-    if not PYTHON.is_file():
-        raise SystemExit("请先运行 ./macos/bootstrap")
-    failed = []
+        print("用法 ./macos/check [full]")
+        return 2
+    report = Report()
     with tempfile.TemporaryDirectory(prefix="link-mac-") as tmp:
-        # Some Go tests enable real transfers via VD_* and crash fixtures via PANDL_TEST_*.
-        base = {k: v for k, v in os.environ.items()
-                if not k.startswith(("VD_", "PYTHON", "PAN_ENGINE_", "PANDL_TEST_"))}
-        env = base.copy()
-        env.update(HOME=tmp, APPDATA=tmp, TMPDIR=tmp, QT_QPA_PLATFORM="offscreen",
-                   PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("VD_", "PYTHON", "PAN_ENGINE_", "PANDL_TEST_"))
+               and not k.lower().endswith("_proxy")}
+        env.update(NO_PROXY="*", no_proxy="*", HOME=tmp, APPDATA=tmp, TMPDIR=tmp,
+                   QT_QPA_PLATFORM="offscreen", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
                    PATH=str(PYTHON.parent) + os.pathsep + os.environ["PATH"])
-
-        def run(label, args, timeout=120, **options):
-            print(f"\n== {label} ==", flush=True)
-            try:
-                subprocess.run(args, check=True, timeout=timeout, **options)
-            except (OSError, subprocess.SubprocessError) as error:
-                print(f"{label}: {type(error).__name__} (limit {timeout}s)", flush=True)
-                failed.append(label)
-
-        python = [str(PYTHON), "-B"]
-        run("pip", python + ["-m", "pip", "check"], env=env)
-        for tool in ("test_consistency", "test_kernel"):
-            run(tool, python + [f"tools/{tool}.py"], env=env)
-        if sys.argv[1:]:
-            for tool in ("ffmpeg", "ffprobe", "ffmpeg.exe", "ffprobe.exe"):
-                run(tool, [f"ffmpeg/{tool}", "-version"], env=env, stdout=subprocess.DEVNULL)
-            cases = subprocess.check_output(python + [__file__, "--cases"], env=env, text=True).splitlines()
-            cmd = python + ["tools/test_core_offline.py", "-v"]
-            others = [case for case in cases if case != SLOW]
-            run(f"core ({len(others)})", cmd + others, timeout=480, env=env)
-            if SLOW in cases:
-                run(SLOW, cmd + [SLOW], timeout=60, env=env)
-            run("Go", ["go", "test", "-count=1", "-mod=readonly", "./internal/...", "./cmd/pan-engine"],
-                timeout=420, cwd="pan", env=dict(base, GOPROXY="off", TMPDIR=tmp, GOCACHE=tmp + "/go-cache"))
-    print("FAILED " + ", ".join(failed) if failed else "OK", flush=True)
-    return int(bool(failed))
+        full = bool(sys.argv[1:])
+        verify = report.command("Python 3.13", [str(PYTHON), "-I", "-B", "macos/environment.py", "--verify"], env)
+        if verify and not verify.returncode:
+            python = [str(PYTHON), "-B"]
+            report.prerequisite("pip", python + ["-m", "pip", "check"], env, "请运行 ./macos/bootstrap")
+            report.suite("consistency", env, REQUIRED["consistency"])
+            report.suite("kernel", env)
+            report.suite("audit_281", env)
+            if full:
+                report.suite("app_update", env)
+                report.prerequisite("Node.js", ["node", "--version"], env, "请检查 PATH 中的 node")
+                report.prerequisite("FFmpeg/ffprobe", python + ["macos/media_tools.py", "--check"],
+                                    env, "请检查工具配套、ass/subtitles 滤镜和编码能力")
+                report.suite("core_offline", env, CORE)
+        else:
+            report.issue(2, "请先运行 ./macos/bootstrap")
+        if full:
+            report.go(env)
+    print(f"Python 通过 {report.passed}，失败 {report.failed}，跳过 {report.skipped}；命令超时 {report.timeouts}")
+    return report.status
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("检查已中断")
+        sys.exit(130)
+    except OSError as error:
+        print("检查环境异常", type(error).__name__)
+        sys.exit(2)
