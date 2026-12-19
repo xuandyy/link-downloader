@@ -230,6 +230,41 @@ class CLITest(unittest.TestCase):
         tools.mkdir()
         return root
 
+    def test_invalid_frames_cannot_confirm_shutdown(self):
+        root = self.isolated_tools()
+        accepted = b'{"id":102,"result":{"taskId":"t1"}}\n'
+        delivered = b'{"event":"task","taskId":"t1","status":"delivered","path":"/tmp/example"}\n'
+        done = accepted + delivered
+        ack = b'{"id":23,"result":true}\n'
+        for method, replies, tail in (
+                ('download', b'\xff\n' + done, ack),
+                ('download', b'not JSON\n' + done, ack),
+                ('download', b'[]\n' + done, ack),
+                ('download', done, ack + b'{"id":'),
+                ('download', done.replace(b'102', b'103'), ack),
+                ('download', accepted, ack),
+                ('download', accepted + delivered.replace(b't1', b't2'), ack),
+                ('download', done + delivered, ack),
+                ('parse', b'{"id":102,"result":{"accepted":true}}\n', ack)):
+            with self.subTest(method=method, replies=replies, tail=tail):
+                (root / 'macos/media_engine.py').write_text(f"""
+import sys
+input()
+print('{{"id":17,"result":{{"major":1,"capabilities":[]}}}}', flush=True)
+input()
+sys.stdout.buffer.write({replies!r})
+sys.stdout.flush()
+input()
+sys.stdout.buffer.write({tail!r})
+""")
+                self.start(root)
+                request = dict(id=102, method=method, params={})
+                out, err = self.cli.communicate(json.dumps(request).encode() + b'\n', timeout=5)
+                self.assertNotEqual(self.cli.returncode, 0, out)
+                self.assertIn(b'unknown_outcome', err)
+                for line in out.splitlines():
+                    self.assertIsInstance(json.loads(line), dict)
+
     def test_missing_tool(self):
         self.start(self.isolated_tools())
         item, = self.parse(self.samples().dash())
@@ -450,6 +485,25 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
                     self.assertIn(b'unknown_outcome', self.cli.stderr.read())
                     self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
                     self.start()
+
+    def test_invalid_request_during_download(self):
+        samples, _, _, task = self.slow_download()
+        self.cli.stdin.write(b'{"id":600}\n{"method":"hello"}\n'
+                             b'{"id":601,"method":"shutdown","params":null}\n'
+                             b'{"id":602,"method":"future"}\n'
+                             b'{"id":603,"method":{"wrong":1}}\n')
+        for rid in (600, None, 601, 602, 603):
+            message = self.receive()
+            while message.get('status') == 'progress':
+                self.assertEqual(message['taskId'], task)
+                message = self.receive()
+            code = 'unknown_method' if rid == 602 else 'invalid_request'
+            self.assertEqual(message, dict(id=rid, error=dict(code=code)))
+        self.cancel(task)
+        samples.release.set()
+        stop = self.send('shutdown')
+        self.assertEqual(self.receive(), dict(id=stop, result=True))
+        self.assertEqual(self.cli.wait(timeout=5), 0)
 
     def test_stalled_parse_allows_cancellation(self):
         samples, _, _, task = self.slow_download()

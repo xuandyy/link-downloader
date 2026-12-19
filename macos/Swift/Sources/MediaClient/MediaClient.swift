@@ -43,20 +43,28 @@ public struct MediaClient {
         let diagnostics = errors.fileHandleForReading
         var diagnosticsClosed = false
         var responses = MessageReader(), requests = MessageReader()
-        var ready = false, acknowledged = false
-        var shutdownID: Int?
+        var session = Session()
+        var queued = ArraySlice<Data>()
         let fd = writer.fileDescriptor
         guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw ClientError.disconnected }
         var pending = Data()
 
         func pollOnce() throws {
+            // Python validates each raw frame, including ambiguous field types.
+            // Wait only for its immediate response, never for a task to finish.
+            if session.canSend, let line = queued.popFirst() {
+                let fields = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                session.awaiting = Request(id: fields?["id"] as? Int, method: fields?["method"] as? String)
+                pending = line
+                pending.append(10)
+            }
             var sources = [output, diagnostics, input].map {
                 pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0)
             }
             if diagnosticsClosed { sources[1].fd = -1 }
-            if !ready || shutdownID != nil || !pending.isEmpty { sources[2].fd = -1 }
+            if !session.canSend { sources[2].fd = -1 }
             sources.append(pollfd(fd: pending.isEmpty ? -1 : fd, events: Int16(POLLOUT), revents: 0))
-            let count = poll(&sources, 4, ready && shutdownID == nil ? -1 : 10000)
+            let count = poll(&sources, 4, session.canSend ? -1 : 10000)
             if count < 0 && errno == EINTR { return }
             guard count > 0 else { throw ClientError.disconnected }
             if sources[1].revents != 0 {
@@ -66,27 +74,19 @@ public struct MediaClient {
             if sources[0].revents != 0 {
                 let chunk = output.availableData
                 if chunk.isEmpty {
-                    guard acknowledged else { throw ClientError.disconnected }
+                    guard let ack = session.shutdown, responses.isEmpty else { throw ClientError.disconnected }
                     guard exited.wait(timeout: .now() + 2) == .success else {
                         throw ClientError.disconnected
                     }
                     guard engine.terminationStatus == 0 else { throw ClientError.disconnected }
                     cleanExit = true
+                    try emit(ack)
                     return
                 }
                 for line in try responses.append(chunk) {
-                    let decoder = JSONDecoder()
-                    if !ready {
-                        let hello = try decoder.decode(Reply<Hello>.self, from: line)
-                        guard hello.id == 17, hello.result.major == 1 else {
-                            throw ClientError.invalidMessage
-                        }
-                        ready = true
-                    } else if let id = shutdownID, let ack = try? decoder.decode(Reply<Bool>.self, from: line),
-                              ack.id == id, ack.result {
-                        acknowledged = true
-                    }
-                    try emit(line)
+                    try session.receive(line, writing: !pending.isEmpty)
+                    // Confirm shutdown only after a clean, frame-aligned EOF and actual exit.
+                    if session.shutdown == nil { try emit(line) }
                 }
             }
             if sources[3].revents != 0 {
@@ -109,22 +109,7 @@ public struct MediaClient {
                 let lines = chunk.isEmpty && requests.isEmpty
                     ? [Data(#"{"id":23,"method":"shutdown","params":{}}"#.utf8)]
                     : try requests.append(chunk.isEmpty ? Data([10]) : chunk)
-                for line in lines {
-                    let request = try JSONDecoder().decode(Request.self, from: line)
-                    pending.append(line)
-                    pending.append(10)
-                    if request.method == "shutdown" {
-                        guard let fields = try JSONSerialization.jsonObject(with: line) as? [String: Any],
-                              let id = fields["id"] as? NSNumber,
-                              ["i", "q"].contains(String(cString: id.objCType)),
-                              (0..<(1 << 53)).contains(request.id),
-                              fields["params"] == nil || fields["params"] is [String: Any] else {
-                            throw ClientError.invalidMessage
-                        }
-                        shutdownID = request.id
-                        break
-                    }
-                }
+                queued = lines[...]
             }
         }
 
@@ -145,6 +130,103 @@ public struct MediaClient {
         return start.tv_sec * 1_000_000 + Int(start.tv_usec)
     }
 
+    // A request gets an immediate reply. Parse and download additionally
+    // promise terminal events, which may interleave with any later request.
+    private struct Session {
+        var awaiting: Request? = Request(id: 17, method: "hello")
+        var shutdown: Data?
+        var canSend: Bool { awaiting == nil && shutdown == nil }
+        private var handshake = true
+        private var parseID: Int?
+        private var items = 0
+        private var downloads = Set<String>()
+        private let decoder = JSONDecoder()
+
+        mutating func receive(_ line: Data, writing: Bool) throws {
+            guard shutdown == nil, !line.contains(0),
+                  let fields = try JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                throw ClientError.invalidMessage
+            }
+            if let event = fields["event"] {
+                guard !handshake, let name = event as? String else { throw ClientError.invalidMessage }
+                try receiveEvent(name, line)
+                return
+            }
+            guard !writing, let request = awaiting else { throw ClientError.invalidMessage }
+            awaiting = nil
+            if let error = fields["error"] {
+                guard !handshake, fields["result"] == nil,
+                      let code = (error as? [String: Any])?["code"] as? String, !code.isEmpty,
+                      (fields["id"] is NSNull && code == "invalid_request") ||
+                      (fields["id"] as? Int == request.id && request.id != nil) else {
+                    throw ClientError.invalidMessage
+                }
+                return
+            }
+            guard let id = request.id, fields["id"] as? Int == id, (0..<(1 << 53)).contains(id) else {
+                throw ClientError.invalidMessage
+            }
+            switch request.method {
+            case "hello":
+                guard try decoder.decode(Reply<Hello>.self, from: line).result.major == 1 else {
+                    throw ClientError.invalidMessage
+                }
+                handshake = false
+            case "parse", "cancel":
+                guard try decoder.decode(Reply<Acceptance>.self, from: line).result.accepted else {
+                    throw ClientError.invalidMessage
+                }
+                if request.method == "parse" {
+                    guard parseID == nil else { throw ClientError.invalidMessage }
+                    parseID = id
+                    items = 0
+                }
+            case "download":
+                guard case .accepted(_, let task) = try decoder.decode(DownloadEvent.self, from: line),
+                      !task.isEmpty, downloads.insert(task).inserted else { throw ClientError.invalidMessage }
+            case "shutdown", "release":
+                guard try decoder.decode(Reply<Bool>.self, from: line).result else {
+                    throw ClientError.invalidMessage
+                }
+                if request.method == "shutdown" {
+                    guard parseID == nil, downloads.isEmpty else { throw ClientError.disconnected }
+                    shutdown = line
+                }
+            default:
+                throw ClientError.invalidMessage
+            }
+        }
+
+        private mutating func receiveEvent(_ name: String, _ line: Data) throws {
+            switch name {
+            case "item", "parse_end":
+                switch try decoder.decode(ParseEvent.self, from: line) {
+                case .item(let id, _) where id == parseID:
+                    items += 1
+                case .finished(let id, let count, _) where id == parseID && count == items:
+                    parseID = nil
+                default:
+                    throw ClientError.invalidMessage
+                }
+            case "task":
+                switch try decoder.decode(DownloadEvent.self, from: line) {
+                case .progress(let task, _, _, _):
+                    guard downloads.contains(task) else { throw ClientError.invalidMessage }
+                case .delivered(let task, _), .failed(let task, _), .cancelled(let task, _):
+                    guard downloads.remove(task) != nil else { throw ClientError.invalidMessage }
+                default:
+                    throw ClientError.invalidMessage
+                }
+            default:
+                break // Preserve forward-compatible event types.
+            }
+        }
+    }
+
+    private struct Acceptance: Decodable {
+        let accepted: Bool
+    }
+
     private struct Hello: Decodable {
         let major: Int
         let capabilities: [String]
@@ -155,9 +237,9 @@ public struct MediaClient {
         let result: Value
     }
 
-    private struct Request: Decodable {
-        let id: Int
-        let method: String
+    private struct Request {
+        let id: Int?
+        let method: String?
     }
 }
 
@@ -170,6 +252,7 @@ public struct MessageReader {
         pending.append(chunk)
         var lines = [Data]()
         while let newline = pending.firstIndex(of: 10) {
+            guard newline - pending.startIndex < 1_048_576 else { throw ClientError.invalidMessage }
             lines.append(Data(pending[..<newline]))
             pending.removeSubrange(...newline)
         }

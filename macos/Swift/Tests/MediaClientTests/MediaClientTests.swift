@@ -32,6 +32,13 @@ extension MediaClientTests {
         XCTAssertEqual(try reader.append(rest), [first, Data("{}".utf8)])
     }
 
+    func testFrameLimitAlsoAppliesToTerminatedLines() throws {
+        var reader = MessageReader()
+        var input = Data(repeating: 65, count: 1_048_576)
+        input.append(10)
+        XCTAssertThrowsError(try reader.append(input))
+    }
+
     func testExplicitShutdown() throws {
         let pipe = Pipe()
         try pipe.fileHandleForWriting.write(contentsOf: Data("{\"id\":72,\"method\":\"shutdown\"}\n".utf8))
@@ -122,6 +129,7 @@ extension MediaClientTests {
         if thread.is_alive(): pathlib.Path("blocked").touch()
         input()
         thread.join()
+        print('{"id":1,"error":{"code":"unknown_method"}}', flush=True)
         input()
         print('{"id":23,"result":true}')
         """)
@@ -132,7 +140,7 @@ extension MediaClientTests {
         defer { try? input.close() }
         var received = 0
         try MediaClient(root: folder).run(input: input) { _ in received += 1 }
-        XCTAssertEqual(received, 2051)
+        XCTAssertEqual(received, 2052)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("blocked").path))
     }
 }
@@ -155,24 +163,28 @@ extension MediaClientTests {
 }
 
 extension MediaClientTests {
-    func testInvalidShutdownDoesNotReachEngine() throws {
-        for command in [#"{"id":-1,"method":"shutdown"}"#,
-                        #"{"id":3.0,"method":"shutdown"}"#,
-                        #"{"id":42,"method":"shutdown","params":null}"#] {
-            let folder = try fixture("""
-            input()
-            print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
-            input()
-            print('{"id":23,"result":true}')
-            """)
-            let pipe = Pipe()
-            try pipe.fileHandleForWriting.write(contentsOf: Data((command + "\n").utf8))
-            var replies = 0
-            XCTAssertThrowsError(try MediaClient(root: folder).run(input: pipe.fileHandleForReading) { _ in
-                replies += 1
-            })
-            XCTAssertEqual(replies, 1)
+    func testInvalidShutdownIsRejectedAndSessionContinues() throws {
+        let commands = [
+            #"{"id":-1,"method":"shutdown"}"#,
+            #"{"id":3.0,"method":"shutdown"}"#,
+            #"{"id":42,"method":"shutdown","params":null}"#,
+            #"{"method":"shutdown"}"#,
+            #"{"id":43,"method":"hello","params":{"major":1}}"#,
+            #"{"id":44,"method":"shutdown"}"#
+        ]
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.write(contentsOf: Data((commands.joined(separator: "\n") + "\n").utf8))
+        var replies = [NSDictionary]()
+        try MediaClient(root: root).run(input: pipe.fileHandleForReading) { line in
+            replies.append(try JSONSerialization.jsonObject(with: line) as! NSDictionary)
         }
+        guard replies.count == 7 else { return XCTFail("Missing replies") }
+        for (index, id) in ([NSNull(), NSNull(), 42, NSNull()] as [Any]).enumerated() {
+            XCTAssertEqual(replies[index + 1], ["id": id, "error": ["code": "invalid_request"]] as NSDictionary)
+        }
+        XCTAssertEqual(replies[5]["id"] as? Int, 43)
+        XCTAssertEqual((replies[5]["result"] as? NSDictionary)?["major"] as? Int, 1)
+        XCTAssertEqual(replies[6], ["id": 44, "result": true] as NSDictionary)
     }
 
     func testFinalRequestWithoutNewline() throws {
