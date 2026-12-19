@@ -1,0 +1,148 @@
+import SwiftUI
+import LiveSession
+
+func timeText(_ seconds: Double) -> String? {
+    guard seconds >= 0, let value = Int(exactly: seconds.rounded(.up)) else { return nil }
+    let minutes = String(format: "%02d:%02d", value / 60 % 60, value % 60)
+    return value >= 3600 ? "\(value / 3600):" + minutes : minutes
+}
+
+extension DownloadStatus {
+    var icon: String {
+        switch self {
+        case .submitting, .accepted, .cancelling: return "clock"
+        case .downloading: return "arrow.down.circle"
+        case .processing: return "gearshape"
+        case .delivered: return "checkmark.circle"
+        case .incomplete: return "exclamationmark.triangle"
+        case .failed, .cancelled: return "xmark.circle"
+        case .unknown: return "questionmark.circle"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .processing, .unknown: return .info
+        case .delivered: return Color(0x3f7a2e, 0x8cc26a)
+        case .incomplete: return Color(0x9a6a12, 0xdcaa4f)
+        case .failed: return Color(0xc0392f, 0xeb6263)
+        default: return .detail
+        }
+    }
+
+    func fraction(progress: Double?, post: Double?) -> Double? {
+        switch self {
+        case .downloading: return progress
+        case .processing: return post
+        default: return nil
+        }
+    }
+}
+
+struct TaskRow: View {
+    let task: DownloadTask
+    let session: WindowSession
+    let showTitle: Bool
+
+    private var fraction: Double? {
+        task.status.fraction(progress: task.progress, post: task.post)
+    }
+
+    private var status: String {
+        switch task.status {
+        case .submitting: return "正在提交"
+        case .accepted: return task.stage == "queued" ? "排队中" : "已受理"
+        case .downloading: return "正在下载"
+        case .processing:
+            let prefix = task.progress == 1 ? "下载 100% · " : ""
+            switch task.stage {
+            case "merging": return prefix + "正在合并"
+            case "verifying": return prefix + "正在核验"
+            default: return prefix + "正在处理"
+            }
+        case .cancelling: return "取消中，正在等待停止确认"
+        case .delivered: return "已完成"
+        case .incomplete: return "已完成，内容不完整"
+        case .cancelled: return "已取消"
+        case .failed: return "下载失败"
+        case .unknown: return "结果未知，请核对保存位置"
+        }
+    }
+
+    private var details: String {
+        var parts = [String]()
+        if let fraction, (0...1).contains(fraction) {
+            parts.append("\(Int(fraction * 100))%")
+        }
+        if task.status == .downloading {
+            let sizes = [task.downloaded, task.total].compactMap { $0 }.map {
+                ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
+            }
+            if !sizes.isEmpty {
+                let prefix = task.downloaded == nil ? "共 " : (task.total == nil ? "已下载 " : "")
+                parts.append(prefix + sizes.joined(separator: " / "))
+            }
+            if let speed = task.speed, speed > 0, let bytes = Int64(exactly: speed.rounded()) {
+                parts.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + "/s")
+            }
+        }
+        if let eta = task.status == .processing ? task.postETA : task.eta,
+           eta > 0, let remaining = timeText(eta) {
+            parts.append("剩余约 " + remaining)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if showTitle {
+                Text(task.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).help(task.title)
+            }
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(task.label).lineLimit(1).help(task.label)
+                    let destination = task.path ?? task.directory.path
+                    Text(destination).font(.caption).foregroundColor(.hint)
+                        .lineLimit(1).truncationMode(.middle).help(destination)
+                }
+                Spacer()
+                actions
+            }
+            HStack(spacing: 12) {
+                Label(status, systemImage: task.status.icon)
+                    .foregroundColor(task.status.color)
+                if task.status == .downloading || task.status == .processing {
+                    Text(details).foregroundColor(.detail).monospacedDigit()
+                }
+            }
+            if let fraction, (0...1).contains(fraction) {
+                ProgressView(value: fraction)
+                    .tint(task.status == .processing ? Color.info : .brand)
+            }
+            if !task.message.isEmpty {
+                Text(task.message).fixedSize(horizontal: false, vertical: true)
+                    .foregroundColor(task.status.color)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if task.canCancel {
+            Button("取消") { session.cancel(task) }
+                .buttonStyle(DownloadButtonStyle())
+                .accessibilityLabel("取消" + task.title + " " + task.label)
+        } else if task.status == .delivered || task.status == .incomplete {
+            Button("在 Finder 中显示") { session.open(task, reveal: true) }
+            Button("打开") { session.open(task) }.buttonStyle(DownloadButtonStyle())
+        } else if task.canRetry {
+            Button("换目录重试…") {
+                chooseFolder(retry: true) { session.retry(task, directory: $0) }
+            }
+            Button("重试") { session.retry(task) }
+                .buttonStyle(DownloadButtonStyle())
+                .help("按原格式和原目录重试")
+        }
+    }
+}
