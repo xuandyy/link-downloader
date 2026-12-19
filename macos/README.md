@@ -2,9 +2,14 @@
 
 > **长期维护** · 这里写当前可用能力、运行方法和交接。不复制任务清单或会话日志。阶段变化或留下未完工作时替换交接。命令变化时同步改示例。
 
-## 当前交接 · Phase 0.5 本地验收通过
+## 当前交接 · Phase 0.5 已完成，准备 Phase 1
 
-从 `codex/macos` 接手。先核对 [规则](../AGENTS.md)、[工程加固规格](specs/00-engineering-foundation.md) 和 [阶段任务](https://github.com/xuandyy/link-downloader/issues/1)。两个独立克隆的完整检查均返回 0，未发现额外 Git 差异或残留测试进程。第二个克隆由无历史上下文的 Agent 按手册复验。阶段实现已集成至本地 `codex/macos`，主工作区切换到受管媒体工具后也通过了完整检查。下一阶段见 [媒体引擎集成](specs/01-media-engine-integration.md)。仍无 Swift 工程和常驻媒体进程，不使用真实账号和 Cookie。上游基线为 `fa17df1`。
+从 `codex/macos` 接手。先读 [规则](../AGENTS.md)、[媒体引擎集成规格](specs/01-media-engine-integration.md) 和 [父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)，核对 [M01 握手与退出](https://github.com/xuandyy/link-downloader/issues/10) 的负责人和前置任务。仍无 Swift 工程和常驻媒体进程，不使用真实账号和 Cookie。
+
+上游基线为 v2.9.2（`3347acc`）。[共享补丁清单](UPSTREAM.md#共享源码修改清单) 登记了 Darwin 防覆盖改名。Phase 1 接入时注意以下行为。
+
+- **M03、M07** 导入配置前隔离旧资料，检查 FFmpeg 各条启动路径是否继承协议标准输入。当前离线回归不能替代匿名模式和真实协议管道验证。
+- **M06–M09** [下载管理器](../app/core/manager.py) 可在本地合并时让出下载位，随后为附件重新申请。保留 Python 调度，区分下载进度和可空的 `post`（0 到 1）、`post_eta`（秒）。进度到顶或下载位释放都不能证明文件已交付。取消后验证迟到回调不会污染新任务，且终态后没有写入。
 
 ## 在仓库根目录运行
 
@@ -18,24 +23,24 @@ Apple Silicon 原生环境需要 Git、PATH 中的 python3、Python 3.13（含 v
 | `.venv-macos/bin/python -B -m unittest discover -s macos` | 单独验证工程脚本，包括损坏环境、漏测、进程回收和中断 |
 
 - **Python** 找不到 python3.13 时可用 `PYTHON313=.venv/bin/python ./macos/bootstrap`，要求该解释器是 3.13。直接依赖见 [requirements.txt](../requirements.txt)，[约束](constraints.txt) 来自验证过的 3.13 环境的 `pip freeze`。可用 PIP_INDEX_URL 或 PIP_FIND_LINKS 指定包源，忽略 pip 配置文件和外部安装目的地。损坏或依赖变化时手动执行 `./macos/bootstrap --rebuild-python`。原环境保留在 build/macos/previous-*/.venv-macos，Python 准备失败时自动恢复。保留原 .venv。
-- **Go** 每个工作树使用独立的 build/macos/go-mod。初始化通过临时模块清单下载，若本机已有完整下载缓存，可用 `GOPROXY="file://$(go env GOMODCACHE)/cache/download" ./macos/bootstrap`。检查使用 nowebtorrent,purego_utp、只读模块和禁下载配置，临时构建缓存每次重建。
+- **Go** 每个工作树使用独立的 build/macos/go-mod。初始化通过临时模块清单下载，若本机已有完整下载缓存，可用 `GOPROXY="file://$(go env GOMODCACHE)/cache/download" ./macos/bootstrap`。检查沿用 [上游正式构建标签](../tools/release_check.py)（当前为 `nowebtorrent,purego_utp,nosqlite`）、只读模块和禁下载配置，临时构建缓存每次重建。
 - **媒体工具** 空工作树从 [Martin Riedl](https://ffmpeg.martin-riedl.de/) 获取 arm64 9.1 开发工具。[固定版本和校验值](media_tools.py) 同时覆盖归档和可执行文件。检查 ass、subtitles、H.264 编码与解码后字幕像素。已有 ffmpeg/ 中的工具和 .exe 链接只验证不覆盖。缺滤镜、损坏或需要切换版本时优先在干净克隆验证，或自行备份并移走整个 ffmpeg/ 后重新初始化。保留旧目录便于回退。检查阶段不下载或更新工具。
 - **隔离** 每个克隆或工作树单独初始化，不复制虚拟环境。测试使用临时 HOME、APPDATA、TMPDIR 和离屏 Qt，清除代理变量并设置大小写 NO_PROXY 通配值，仅影响测试子进程。绕过代理不等于网络防火墙。Node.js 用于 test_v8_head，缺失属于环境异常。
 - **结果** 返回 0 表示通过，1 表示行为失败，2 表示环境或运行器异常（含混合故障），130 表示用户中断。每条命令单独管理进程组，超时或中断时先请求退出再强制清理。检查只输出汇总和测试标识，关键用例依赖上游 VD-OK 成功标记，平台跳过只允许明确的 Windows 原因。
 
 ## 当前验证基线
 
-2026-12-19，Phase 0.5 实现提交 `a8c7ed0`，Apple Silicon、Python 3.13.18、Go 1.27.5、Node.js 26.15.0、受管 FFmpeg/ffprobe 9.1。独立克隆使用空 Go 模块目录，从本机下载缓存准备模块。系统代理开启，回环端口可用。
+2026-12-19，v2.9.2 合并提交 `69d076c`，Darwin 补丁 `477f28d`。Apple Silicon、Python 3.13.18、Go 1.27.5、Node.js 26.15.0、受管 FFmpeg/ffprobe 9.1。同一工作树先复测旧基线，再对试合并版本执行两档检查。新增 108 项 Python 测试，原有测试方法和平台跳过原因保留。
 
 | 检查 | 实测 |
 |---|---|
-| 快速 | 一致性 48、内核 7、审计 102，共 157 通过 |
-| 完整 | 同次执行含快速套件、软件更新 46、核心 370。Python 566 通过，7 项 Windows 专用跳过，0 失败，0 命令超时 |
+| 快速 | 一致性 50、内核 8、审计 105，共 163 通过 |
+| 完整 | 同次执行含快速套件、软件更新 46、核心 472。Python 674 通过，7 项 Windows 专用跳过，0 失败，0 命令超时 |
 | 关键行为 | 一致性 1/1、核心 28/28 成功。含文件归属、四项断网、音轨、弹幕和 V8 |
-| Go | 正式标签 vet 成功，15 个测试包通过，模块清单无变化 |
+| Go | 正式标签 vet 成功，15 个测试包通过，模块清单无变化。另跑 Darwin 安全改名测试 20 轮及竞态检测 5 轮，均通过 |
 | 工程脚本 | 单独运行 25 项通过，不计入上游测试总数 |
 
-Windows 跳过覆盖文件权限、后台优先级、DPAPI 旧令牌和四项内置浏览器行为。原 Homebrew 8.1 工具缺少字幕滤镜，保留此类链接的工作树不能通过完整检查。复验时记录 Git 状态，在干净克隆运行两次初始化、快速检查、完整检查和工程脚本测试，再检查 Git 差异及残留进程。
+Windows 跳过覆盖文件权限、后台优先级、DPAPI 旧令牌和四项内置浏览器行为。本次文件交付验证仅覆盖本机临时目录，未验证外置卷或网络卷。复验时记录 Git 状态，在干净克隆运行两次初始化、快速检查、完整检查和工程脚本测试，再检查 Git 差异及残留进程。
 
 ## 架构与后续方向
 
