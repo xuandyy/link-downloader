@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import threading
 import time
+import tempfile
 
 from app import core
 from app.task_files import TaskFiles, signature
@@ -14,13 +15,32 @@ class _OwnedFiles(TaskFiles):
     """Do not adopt a replacement when upstream collects files after cancellation."""
     def __init__(self, directory):
         super().__init__(directory)
-        self.opened_files = set()
+        self.opened_files = {}
         self.changed = False
 
-    def opened(self, stream):
+    def opened(self, path, stream):
         stat = os.fstat(stream.fileno())
         with self._lock:
-            self.opened_files.add((stat.st_dev, stat.st_ino))
+            self.opened_files[os.path.abspath(path)] = [stat.st_dev, stat.st_ino]
+
+    def move_part(self, source, target):
+        source, target = map(os.path.abspath, (source, target))
+        with self._lock:
+            stamp = signature(source)
+            if (not stamp or self.opened_files.get(source) != stamp[:2]
+                    or not self._inside(source) or not self._inside(target)):
+                self.changed = True
+                raise MediaError('ownership_changed')
+            try:
+                os.link(source, target, follow_symlinks=False)
+            except FileExistsError:
+                self.changed = True
+                raise MediaError('ownership_changed') from None
+            if signature(target) != stamp or signature(source) != stamp:
+                self.changed = True
+                raise MediaError('ownership_changed')
+            os.unlink(source)
+            self.opened_files[target] = self.opened_files.pop(source)
 
     def remember(self, path):
         # Upstream collect() also finds sidecars by name. A matching name
@@ -29,7 +49,7 @@ class _OwnedFiles(TaskFiles):
             stamp = signature(path)
             if not stamp:
                 return
-            if tuple(stamp[:2]) not in self.opened_files:
+            if self.opened_files.get(path) != stamp[:2]:
                 self.changed = True
                 return
             if self._inside(path):
@@ -52,6 +72,49 @@ def _install_hooks():
     """Bind yt-dlp operations to the current upstream worker, only in this interpreter."""
     from yt_dlp.postprocessor import ffmpeg
 
+    merge = ffmpeg.FFmpegMergerPP.run
+
+    def guarded_merge(self, info):
+        task = getattr(_current, 'task', None)
+        if not task:
+            return merge(self, info)
+        files = task.files
+        target = Path(info['filepath'])
+        inputs = {path: signature(path) for path in info['__files_to_merge']}
+        for path, stamp in inputs.items():
+            if not stamp or files.opened_files.get(os.path.abspath(path)) != stamp[:2]:
+                files.changed = True
+                raise MediaError('ownership_changed')
+        # Let yt-dlp perform its normal mux in a fresh directory. Its final
+        # rename would otherwise replace an occupied staging name on Darwin.
+        private = Path(tempfile.mkdtemp(prefix='.merge-', dir=target.parent))
+        output = private / target.name
+        try:
+            merge(self, dict(info, filepath=str(output)))
+            if any(signature(path) != stamp for path, stamp in inputs.items()):
+                files.changed = True
+                raise MediaError('ownership_changed')
+            stamp = signature(output)
+            if not stamp:
+                raise MediaError('merge_failed')
+            try:
+                os.link(output, target, follow_symlinks=False)
+            except FileExistsError:
+                files.changed = True
+                raise MediaError('ownership_changed') from None
+            files.opened_files[str(target)] = stamp[:2]
+            if signature(output) == stamp:
+                output.unlink()
+        finally:
+            try:
+                private.rmdir()
+            except OSError:
+                pass  # Never recursively delete an interrupted merge.
+        # TaskFiles cleans the original streams after checking their identity.
+        return [], info
+
+    ffmpeg.FFmpegMergerPP.run = guarded_merge
+
     class ManagedProcess(ffmpeg.Popen):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -68,9 +131,18 @@ def _install_hooks():
         stream, path = original_open(self, filename, open_mode)
         task = getattr(_current, 'task', None)
         if task and path.endswith('.part') and ('a' in open_mode or 'w' in open_mode):
-            task.files.opened(stream)
+            task.files.opened(path, stream)
         return stream, path
 
+    original_rename = FileDownloader.try_rename
+
+    def tracked_rename(self, source, target):
+        task = getattr(_current, 'task', None)
+        if task and source.endswith('.part') and source != target:
+            return task.files.move_part(source, target)
+        return original_rename(self, source, target)
+
+    FileDownloader.try_rename = tracked_rename
     FileDownloader.sanitize_open = tracked_open
     ffmpeg.Popen = ManagedProcess
 
@@ -124,7 +196,7 @@ class Downloads:
                 elif task.status == core.DONE and task.outputs:
                     event.update(status='delivered', path=task.filepath)
                 else:
-                    event.update(status='failed', code='download_failed')
+                    event.update(status='failed', code='ownership_changed' if task.files.changed else 'download_failed')
             update(event)
 
     def cancel(self, task_id):
@@ -146,3 +218,12 @@ class Downloads:
         for task in pending:
             if not task._settled.wait(max(0, deadline - time.monotonic())):
                 raise TimeoutError("Media worker did not stop")
+            # The manager signals settlement just before its last callback.
+            # Complete the notification here if that callback has not run yet.
+            with self.lock:
+                if task in self.active:
+                    if task.status == core.PAUSED:
+                        key, update = self.active.pop(task)
+                        update(dict(taskId=key, status='failed', code='interrupted'))
+                    else:
+                        self._updated(task)

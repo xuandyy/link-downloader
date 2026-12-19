@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import tempfile
+import threading
 from uuid import uuid4
 
 
@@ -25,6 +26,7 @@ class MediaCore:
 
     def __init__(self):
         self.results = {}
+        self.lock = threading.Lock()
         self.home = tempfile.TemporaryDirectory(prefix='link-anonymous-')
         home = self.home.name
         os.environ.clear()
@@ -60,7 +62,8 @@ class MediaCore:
 
     def download(self, result_id, format_id, directory, task_id, update):
         try:
-            video, formats = self.results[result_id]
+            with self.lock:
+                video, formats = self.results[result_id]
             option = formats[format_id]
         except KeyError:
             raise MediaError("invalid_selection") from None
@@ -74,8 +77,13 @@ class MediaCore:
     def cancel(self, task_id):
         self.downloads.cancel(task_id)
 
+    def stop_downloads(self):
+        if self.downloads is not None:
+            downloads, self.downloads = self.downloads, None
+            downloads.close()
+
     def close(self):
-        self.downloads.close()
+        self.stop_downloads()
         self.home.cleanup()
 
     def parse(self, url):
@@ -101,12 +109,14 @@ class MediaCore:
                                      item.get('duration') or 0, item.get('uploader') or '', choices)
             result_id = uuid4().hex
             formats = {uuid4().hex: option for option in choices}
-            if len(self.results) >= 64:
-                del self.results[next(iter(self.results))]
-            self.results[result_id] = video, formats
+            with self.lock:
+                if len(self.results) >= 64:
+                    del self.results[next(iter(self.results))]
+                self.results[result_id] = video, formats
             yield dict(resultId=result_id, title=title,
                        formats=[dict(formatId=key, label=option.label) for key, option in formats.items()])
 
     def release(self, result_id):
-        if self.results.pop(result_id, None) is None:
-            raise MediaError('invalid_selection')
+        with self.lock:
+            if self.results.pop(result_id, None) is None:
+                raise MediaError('invalid_selection')

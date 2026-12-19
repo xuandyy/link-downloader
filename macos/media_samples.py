@@ -32,6 +32,9 @@ class _Handler(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == '/blocked':
+            self.samples.blocked.set()
+            self.samples.release.wait(30)
         try:
             super().do_GET()
         except (BrokenPipeError, ConnectionResetError):
@@ -52,6 +55,7 @@ class MediaSamples:
             (self.root / 'multi.html').write_text(
                 '<title>Clips</title><video src="/clip.mp4"></video>'
                 '<video src="/other.mp4"></video>', encoding='utf-8')
+            self.blocked = threading.Event()
             self.probed = threading.Event()
             self.started = threading.Event()
             self.release = threading.Event()

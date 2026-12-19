@@ -358,3 +358,175 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         samples.release.set()
         self.assertEqual(foreign.read_bytes(), b'personal')
         self.assertEqual(event.get('code'), 'ownership_changed')
+
+    def test_parallel_same_name(self):
+        samples = self.samples()
+        item, = self.parse(samples.url('clip.mp4'))
+        folder = self.home / 'parallel'
+        folder.mkdir()
+        params = dict(resultId=item['resultId'], formatId=item['formats'][0]['formatId'],
+                      directory=str(folder))
+        requests = {self.send('download', **params) for _ in range(2)}
+        tasks, paths = set(), set()
+        while requests or tasks:
+            msg = self.receive()
+            if 'id' in msg:
+                requests.remove(msg['id'])
+                tasks.add(msg['result']['taskId'])
+            elif msg['status'] != 'progress':
+                self.assertEqual(msg['status'], 'delivered')
+                tasks.remove(msg['taskId'])
+                paths.add(Path(msg['path']))
+        self.assertEqual(len(paths), 2)
+        self.assertCountEqual(folder.iterdir(), paths)
+        for path in paths:
+            self.assertEqual(path.read_bytes(), (samples.root / 'clip.mp4').read_bytes())
+
+    def test_cancel_one_of_two(self):
+        samples = self.samples()
+        item, = self.parse(samples.url('slow.mp4'))
+        left = self.download(item, self.home)
+        self.assertTrue(samples.started.wait(5))
+        rid = self.send('download', resultId=item['resultId'], formatId=item['formats'][0]['formatId'],
+                        directory=str(self.home))
+        while True:
+            msg = self.receive()
+            if msg.get('id') == rid:
+                right = msg['result']['taskId']
+                break
+            self.assertEqual(msg['status'], 'progress')
+        while True:
+            msg = self.receive()
+            if msg['taskId'] == right and msg['progress'] > 0:
+                break
+        rid = self.send('cancel', taskId=left)
+        accepted = False
+        while True:
+            msg = self.receive()
+            if msg.get('id') == rid:
+                accepted = msg['result']['accepted']
+            elif msg['status'] != 'progress':
+                self.assertEqual((msg['taskId'], msg['status']), (left, 'cancelled'))
+                self.assertTrue(accepted)
+                break
+        samples.release.set()
+        while True:
+            msg = self.receive()
+            self.assertEqual(msg['taskId'], right)
+            if msg['status'] != 'progress':
+                self.assertEqual(msg['status'], 'delivered')
+                self.assertEqual(Path(msg['path']).read_bytes(), (samples.root / 'slow.mp4').read_bytes())
+                break
+
+    def test_disconnect_while_merging(self):
+        for victim in ('engine', 'client'):
+            with self.subTest(victim=victim):
+                task, pid, _ = self.paused_merge()
+                engine = self.engine_pid()
+                os.kill(engine if victim == 'engine' else self.cli.pid, 9)
+                self.assertNotEqual(self.cli.wait(timeout=6), 0)
+                self.assert_gone(pid)
+                self.assert_gone(engine)
+                if victim == 'engine':
+                    self.assertIn(b'unknown_outcome', self.cli.stderr.read())
+                    self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                    self.start()
+
+    def test_stalled_parse_allows_cancellation(self):
+        samples, _, _, task = self.slow_download()
+        parse_id = self.send('parse', url=samples.url('blocked'))
+        while True:
+            msg = self.receive()
+            if msg.get('id') == parse_id:
+                self.assertTrue(msg['result']['accepted'])
+                break
+            self.assertEqual(msg['status'], 'progress')
+        self.assertTrue(samples.blocked.wait(5))
+        rid = self.send('cancel', taskId=task)
+        while True:
+            msg = self.receive(4)
+            if msg.get('id') == rid:
+                self.assertTrue(msg['result']['accepted'])
+                break
+            self.assertEqual(msg['status'], 'progress')
+        while True:
+            msg = self.receive(4)
+            if msg['status'] != 'progress':
+                self.assertEqual(msg['status'], 'cancelled')
+                break
+        samples.release.set()
+        self.assertEqual(self.receive()['event'], 'parse_end')
+
+    def test_cancel_before_shutdown(self):
+        samples, _, _, task = self.slow_download()
+        lines = [dict(id=900, method='cancel', params=dict(taskId=task)),
+                 dict(id=901, method='shutdown')]
+        self.cli.stdin.write(b''.join(json.dumps(line).encode() + b'\n' for line in lines))
+        terminal = []
+        while True:
+            msg = self.receive()
+            if msg.get('id') == 901:
+                self.assertTrue(msg['result'])
+                break
+            if msg.get('status') != 'progress':
+                terminal.append(msg.get('status', msg.get('id')))
+        self.assertEqual(terminal, [900, 'cancelled'])
+        self.assertEqual(self.cli.wait(timeout=5), 0)
+
+    def test_restart_invalidates_selection(self):
+        item, = self.parse(self.samples().url('clip.mp4'))
+        self.cli.communicate(timeout=5)
+        self.start()
+        rid = self.send('download', resultId=item['resultId'], formatId=item['formats'][0]['formatId'],
+                        directory=str(self.home))
+        self.assertEqual(self.receive(), dict(id=rid, error=dict(code='invalid_selection')))
+
+    def test_shutdown_during_parse(self):
+        samples = self.samples()
+        rid = self.send('parse', url=samples.url('blocked'))
+        self.assertTrue(self.receive()['result']['accepted'])
+        self.assertTrue(samples.blocked.wait(5))
+        stop = self.send('shutdown')
+        self.assertEqual(self.receive(4), dict(id=rid, event='parse_end', count=0, code='interrupted'))
+        self.assertEqual(self.receive(4), dict(id=stop, result=True))
+        self.assertEqual(self.cli.wait(timeout=4), 0)
+
+    def expect_ownership_failure(self, task):
+        while True:
+            msg = self.receive()
+            self.assertEqual(msg['taskId'], task)
+            if msg['status'] != 'progress':
+                self.assertEqual(msg['status'], 'failed')
+                self.assertEqual(msg.get('code'), 'ownership_changed')
+                return
+
+    def test_replaced_before_delivery(self):
+        samples, _, folder, task = self.slow_download()
+        part, = folder.rglob('*.part')
+        foreign = self.home / 'private'
+        foreign.write_bytes(b'personal')
+        foreign.replace(part)
+        samples.release.set()
+        self.expect_ownership_failure(task)
+        self.assertEqual(part.read_bytes(), b'personal')
+
+    def test_occupied_before_delivery(self):
+        samples, _, folder, task = self.slow_download()
+        part, = folder.rglob('*.part')
+        target = part.with_suffix('')
+        target.write_bytes(b'personal')
+        samples.release.set()
+        self.expect_ownership_failure(task)
+        self.assertEqual(target.read_bytes(), b'personal')
+
+    def test_replaced_merge_input(self):
+        task, _, resume = self.paused_merge()
+        folder = self.home / 'outputs'
+        stream = next(p for p in folder.rglob('*') if p.is_file() and p.stat().st_size > 1000)
+        foreign = self.home / 'private'
+        foreign.write_bytes(stream.read_bytes())
+        foreign.replace(stream)
+        identity = stream.stat().st_ino
+        resume.touch()
+        self.expect_ownership_failure(task)
+        self.assertEqual(stream.stat().st_ino, identity)

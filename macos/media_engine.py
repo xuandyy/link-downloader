@@ -44,20 +44,33 @@ class TaskEvents:
         self.pending = deque()
         self.progress = {}
         self.overflow = False
+        self.parsing = None
+        self.count = 0
+
+    def begin_parse(self, rid):
+        with self.lock:
+            if self.parsing is not None:
+                return False
+            self.parsing, self.count = rid, 0
+            return True
 
     def update(self, data):
         with self.lock:
             if self.overflow:
                 return
-            task = data['taskId']
-            if data['status'] == 'progress' and task in self.progress:
+            if data.get('event') == 'parse_end':
+                self.parsing = None
+            elif data.get('event') == 'item':
+                self.count += 1
+            task = data.get('taskId')
+            if data.get('status') == 'progress' and task in self.progress:
                 self.progress[task].update(data)
                 return
             if len(self.pending) >= 256:
                 self.overflow = True
                 return
-            event = dict(data, event='task')
-            if data['status'] == 'progress':
+            event = dict(data, event='task') if task else data
+            if data.get('status') == 'progress':
                 self.progress[task] = event
             if not self.pending:
                 os.write(self.writer, b'x')
@@ -72,9 +85,20 @@ class TaskEvents:
             self.progress.clear()
             return batch
 
+    def finish(self):
+        with self.lock:
+            if self.overflow:
+                raise BufferError('terminal event backlog')
+            self.overflow = True
+            if self.parsing is not None:
+                self.pending.append(dict(id=self.parsing, event='parse_end', count=self.count, code='interrupted'))
+            return self.pending
+
     def close(self):
-        os.close(self.reader)
-        os.close(self.writer)
+        with self.lock:
+            self.overflow = True
+            os.close(self.reader)
+            os.close(self.writer)
 
 
 def frames(commands, replies, events):
@@ -98,9 +122,26 @@ def frames(commands, replies, events):
                 raise ValueError('oversized frame')
 
 
+def parse_items(core, url, rid, events):
+    from macos.media_core import MediaError
+    end = dict(id=rid, event='parse_end', count=0)
+    try:
+        for item in core.parse(url):
+            events.update(dict(item, id=rid, event='item'))
+            end['count'] += 1
+        if not end['count']:
+            end['code'] = 'empty_result'
+    except MediaError as exc:
+        end['code'] = exc.code
+    except Exception:
+        end['code'] = 'parse_failed'
+    events.update(end)
+
+
 def serve(core, commands, replies, events):
     os.set_blocking(replies.fileno(), False)
     from macos.media_core import MediaError
+    parser = None
     ready = False
     for line in frames(commands, replies, events):
         if len(line) > 1_048_576 or not line.endswith(b'\n'):
@@ -127,6 +168,11 @@ def serve(core, commands, replies, events):
                 reply['result'] = {'major': 1, 'capabilities': core.capabilities,
                                    'credentials': core.credentials_available}
         elif method == 'shutdown':
+            core.stop_downloads()
+            if parser:
+                parser.join(timeout=.2)
+            for message in events.finish():
+                write_frame(replies.fileno(), message)
             reply['result'] = True
         elif not ready:
             error = 'handshake_required'
@@ -163,17 +209,12 @@ def serve(core, commands, replies, events):
             url = params.get('url')
             if not supported(url):
                 error = 'unsupported_url'
+            elif not events.begin_parse(rid):
+                error = 'busy'
             else:
-                write_frame(replies.fileno(), {'id': rid, 'result': {'accepted': True}})
-                reply.update(event='parse_end', count=0)
-                try:
-                    for item in core.parse(url):
-                        write_frame(replies.fileno(), dict(item, id=rid, event='item'))
-                        reply['count'] += 1
-                    if not reply['count']:
-                        reply['code'] = 'empty_result'
-                except MediaError as exc:
-                    reply['code'] = exc.code
+                reply['result'] = {'accepted': True}
+                parser = threading.Thread(target=parse_items, args=(core, url, rid, events), daemon=True)
+                parser.start()
         else:
             error = 'unknown_method'
         if error:
