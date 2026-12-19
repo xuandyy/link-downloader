@@ -9,7 +9,7 @@ from macos.media_proxy import bypass, system_settings
 
 def _loopback(host):
     host = host.rstrip('.')
-    if host == 'localhost' or host.endswith('.localhost'):
+    if host == 'localhost':
         return True
     try:
         address = ip_address(host)
@@ -19,10 +19,12 @@ def _loopback(host):
 
 
 class Network:
+    loopback_only = False
+
     def __init__(self):
         self.failure = None
         try:
-            self.settings = system_settings()
+            self.settings = None if self.loopback_only else system_settings()
         except Exception:
             self.settings = None
 

@@ -44,7 +44,7 @@ wait
         self.cli = self.enterContext(subprocess.Popen(
             [CLI], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=root, env=dict(HOME=str(self.home), APPDATA=str(self.home), TMPDIR=str(self.home),
-                               NO_PROXY='*'), bufsize=0))
+                               NO_PROXY='*', VD_MEDIA_LOOPBACK_ONLY='1'), bufsize=0))
         self.addCleanup(self.cli.kill)
         parse = dict(SAMPLES['interrupted']['request'], params=dict(url=self.samples.dash()))
         self.cli.stdin.write(json.dumps(parse).encode() + b'\n')

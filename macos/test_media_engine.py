@@ -17,7 +17,7 @@ class MediaEngineTest(unittest.TestCase):
         home = self.enterContext(tempfile.TemporaryDirectory())
         self.process = self.enterContext(subprocess.Popen(
             [sys.executable, '-I', '-B', str(HERE / 'media_engine.py')],
-            cwd=home, env=dict(HOME=home, APPDATA=home, TMPDIR=home, NO_PROXY='*'),
+            cwd=home, env=dict(HOME=home, APPDATA=home, TMPDIR=home, NO_PROXY='*', VD_MEDIA_LOOPBACK_ONLY='1'),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
         self.addCleanup(self.process.kill)
 
