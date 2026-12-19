@@ -1,7 +1,8 @@
 """Keep nested media, manifests and redirect hops on the anonymous HTTP path."""
 from ipaddress import ip_address
 import re
-from urllib.parse import urlsplit
+import time
+from urllib.parse import urljoin, urlsplit
 
 from macos.media_proxy import bypass, system_settings
 
@@ -132,3 +133,51 @@ def install(runtime):
             return director
 
     runtime.YoutubeDL = AnonymousDL
+
+
+def fetch_cover(url):
+    """Run only on an artwork worker. Return bounded bytes for UI decoding."""
+    import requests
+
+    class ArtworkSession(requests.Session):
+        # Even with allow_redirects=False, requests preloads a redirect body
+        # while preparing Response.next. Follow Location explicitly instead.
+        def resolve_redirects(self, *args, **kwargs):
+            return iter(())
+
+    network = Network()
+    deadline = time.monotonic() + 6
+    limit = 512 * 1024
+    try:
+        with ArtworkSession() as session:
+            session.trust_env = False
+            session.headers['Accept-Encoding'] = 'identity'
+            for _ in range(6):
+                if not public_http(url) or time.monotonic() >= deadline:
+                    return None
+                session.cookies.clear()
+                request = session.prepare_request(requests.Request('GET', url))
+                if not public_http(request.url) or 'Authorization' in request.headers:
+                    return None
+                with session.send(request, proxies=network.proxies(request.url), timeout=3,
+                                  stream=True, allow_redirects=False) as response:
+                    if response.is_redirect:
+                        url = urljoin(request.url, response.headers['Location'])
+                        continue
+                    mime = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
+                    if (response.status_code != 200 or mime not in
+                            ('image/jpeg', 'image/png', 'image/webp', 'image/gif')
+                            or response.headers.get('Content-Encoding', 'identity') != 'identity'
+                            or int(response.headers.get('Content-Length', 0)) > limit):
+                        return None
+                    image = bytearray()
+                    while len(image) <= limit and time.monotonic() < deadline:
+                        chunk = response.raw.read1(min(65536, limit + 1 - len(image)))
+                        if not chunk:
+                            return bytes(image) or None
+                        image.extend(chunk)
+                    return None
+    except Exception:
+        # A missing or malformed thumbnail cannot fail the media operation.
+        return None
+    return None

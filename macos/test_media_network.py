@@ -16,7 +16,7 @@ def controlled_root(root: Path, settings: Path):
     (root / '.venv-macos').symlink_to(test_media_cli.ROOT / '.venv-macos')
     (root / 'macos').mkdir()
     (root / 'macos/media_engine.py').write_text(f"""
-import json, plistlib, socket, sys
+import json, os, plistlib, socket, sys
 from pathlib import Path
 sys.path.insert(0, {str(test_media_cli.ROOT)!r})
 from macos import media_engine, media_proxy
@@ -35,6 +35,7 @@ def snapshot(_):
     finally:
         media_proxy._release(ref)
 media_proxy._copy = snapshot
+Path('engine.pid').write_text(str(os.getpid()))
 media_engine.main()
 """)
     return root
@@ -165,3 +166,21 @@ class NetworkTest(unittest.TestCase):
         self.routes['/gateway.mp4'] = lambda h: h.send_error(502)
         self.refused(self.url('gateway.mp4'), 'proxy_failed')
         self.assertNotIn('direct', [source for source, *_ in self.seen])
+
+    def test_cover(self):
+        from unittest.mock import patch
+        from macos import media_requests
+
+        self.routes['/thumb'] = lambda h: h.respond(
+            b'', 'text/plain', 302, Location=self.url('cover.png', '127.0.0.1'))
+        self.routes['/cover.png'] = lambda h: h.respond(b'photo', 'image/png')
+        self.routes['/oversize'] = lambda h: h.respond(bytes(512 * 1024 + 1), 'image/jpeg')
+        self.routes['/auth'] = lambda h: h.send_error(407)
+        self.routes['/blocked'] = lambda h: h.respond(
+            b'', 'text/plain', 302, Location=self.url('secret', 'example:fictional@127.0.0.1'))
+        with patch.object(media_requests, 'system_settings', return_value=json.loads(self.settings.read_text())):
+            self.assertEqual(media_requests.fetch_cover(self.url('thumb')), b'photo')
+            self.assertEqual([row[:2] for row in self.seen], [('first', '/thumb'), ('direct', '/cover.png')])
+            for path in ('oversize', 'auth', 'blocked', 'wrong-format'):
+                self.assertIsNone(media_requests.fetch_cover(self.url(path)))
+            self.assertFalse(any(row[1] == '/secret' for row in self.seen))
