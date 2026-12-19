@@ -135,6 +135,23 @@ class Report:
         if required:
             print(f"关键用例成功 {len(success.intersection(required))}/{len(required)}")
 
+    def swift(self, env):
+        result = self.command("Swift", ["swift", "test", "--package-path", "macos/Swift",
+                                        "--disable-swift-testing"], env, timeout=240)
+        if result is None:
+            return
+        # macOS XCTest prints one terminal line per case, even with localized SwiftPM.
+        cases = re.findall(r"^Test Case '-\[\S+ (\w+)\]' (passed|failed|skipped) ", result.stdout, re.M)
+        names = {name for name, status in cases if status == 'passed'}
+        failures = sum(status == 'failed' for _, status in cases)
+        print(f"Swift 共 {len(cases)} 项，失败 {failures}")
+        if failures:
+            self.issue(1, "Swift 测试失败")
+        elif result.returncode or 'testRealHandshake' not in names:
+            self.issue(2, "Swift 构建失败或缺少握手成功证据")
+        if any(status == 'skipped' for _, status in cases):
+            self.issue(2, "Swift 非预期跳过")
+
     def go(self, env):
         cache = ROOT / "build/macos/go-mod"
         go_env = dict(env, GOPROXY="off", GOSUMDB="off", GONOPROXY="none", GOWORK="off",
@@ -190,6 +207,8 @@ def main():
                 report.suite("consistency", env, REQUIRED["consistency"])
                 report.suite("kernel", env)
                 report.suite("audit_281", env)
+            if mac_only or full:
+                mac.swift(env)
             mac.mac_suites(env, quick=not (mac_only or full))
             if full:
                 report.suite("app_update", env)

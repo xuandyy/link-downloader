@@ -39,7 +39,7 @@ class CheckTest(unittest.TestCase):
         shutil.copy(HERE.parent / 'tools/release_check.py', self.root / 'tools')
         bin_dir = self.root / '.venv-macos/bin'
         bin_dir.mkdir(parents=True)
-        for name in ('python', 'go', 'node'):
+        for name in ('python', 'go', 'node', 'swift'):
             command = bin_dir / name
             command.write_text('#!/usr/bin/env python3\n' + FAKE)
             command.chmod(0o755)
@@ -118,6 +118,16 @@ class CheckTest(unittest.TestCase):
         self.assertRegex(result.stdout, r'test_kernel 耗时 [0-9]+[.][0-9]+ 秒')
         self.assertRegex(result.stdout, r'Mac test_media_tools 耗时 [0-9]+[.][0-9]+ 秒')
         self.assertRegex(result.stdout, r'总耗时 [0-9]+[.][0-9]+ 秒')
+
+    def test_swift_suite_runs_once_and_reports_failure(self):
+        result = self.check('swift-fail', 'mac')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(sum('--package-path' in line for line in self.calls()), 1)
+        self.assertIn('Swift', result.stdout)
+        self.assertNotIn('secret', result.stdout)
+
+    def test_swift_missing_evidence(self):
+        self.assertEqual(self.check('swift-empty', 'mac').returncode, 2)
 
     def test_coverage(self):
         result = self.check()
@@ -247,13 +257,22 @@ unittest.main()
 FAKE = r"""
 import os, sys
 with open(os.environ['RECORD'], 'a') as f:
-    print(*sys.argv[1:], file=f)
+    print(*(['swift'] if '--package-path' in sys.argv else []), *sys.argv[1:], file=f)
 assert {k:v for k,v in os.environ.items() if k.lower().endswith('_proxy')} == {'NO_PROXY':'*', 'no_proxy':'*'}
 if sys.argv[1:3] == ['-B', '-m'] and sys.argv[3] == 'unittest':
     os.execv(os.environ['REAL_PYTHON'], [os.environ['REAL_PYTHON'], *sys.argv[1:]])
 mode = os.environ['SCENARIO']
 if mode == 'node' and sys.argv[1:] == ['--version']:
     sys.exit(1)
+if '--package-path' in sys.argv:
+    if mode == 'swift-empty':
+        sys.exit()
+    if mode == 'swift-fail':
+        print("Test Case '-[MediaClientTests.MediaClientTests testRealHandshake]' failed (0.082 seconds).")
+        print("secret")
+        sys.exit(1)
+    print("Test Case '-[MediaClientTests.MediaClientTests testRealHandshake]' passed (0.082 seconds).")
+    sys.exit()
 if sys.argv[1] in ('vet', 'test'):
     if mode == 'go-mixed' and sys.argv[1] == 'test':
         print('--- FAIL: TestA (0s)\nFAIL pandl/b [build failed]')
