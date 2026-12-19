@@ -143,11 +143,20 @@ class MediaCore:
                                      item.get('duration') or 0, item.get('uploader') or '', choices)
             result_id = uuid4().hex
             formats = {uuid4().hex: option for option in choices}
-            with self.lock:
-                if len(self.results) >= 64:
-                    del self.results[next(iter(self.results))]
-                self.results[result_id] = video, formats
-            yield _display(video, result_id, formats)
+            yield _display(video, result_id, formats), video, formats
+
+    def retain(self, result_id, video, formats):
+        with self.lock:
+            if len(self.results) >= 64:
+                del self.results[next(iter(self.results))]
+            self.results[result_id] = video, formats
+
+    def cover_url(self, result_id):
+        with self.lock:
+            if result_id not in self.results:
+                raise MediaError('invalid_selection')
+            video, _ = self.results[result_id]
+            return video.info.get('thumbnail')
 
     def release(self, result_id):
         with self.lock:

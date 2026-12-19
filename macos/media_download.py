@@ -139,11 +139,13 @@ class _OwnedFiles(TaskFiles):
             self.storage.check(target, output)
             self.record(target, _digest(output))
 
-    def publish(self, task, original):
+    def publish(self, task, original, notify):
         path = Path(task.filepath)
         tracks = _tracks(task)
 
         def validate(fd):
+            task.verifying = True
+            notify(task)
             validate_media(fd, container=path.suffix[1:], tracks=tracks,
                            sha256=self.digests[str(source)].hex(),
                            duration=media_fragments.duration(task) or None,
@@ -186,10 +188,11 @@ class _Manager(core.DownloadManager):
 
     def _complete_local(self, task, logger):
         # This anonymous profile has no external captions, artwork or conversions.
-        task.files.publish(task, task.filepath)
+        task.files.publish(task, task.filepath, self.on_update)
 
     def _worker(self, task):
         _current.task = task
+        task.transfer_started = time.monotonic()
         try:
             super()._worker(task)
         finally:
@@ -240,6 +243,30 @@ def _stop_tool(task):
         process.kill()
 
 
+def _metrics(task):
+    if getattr(task, 'verifying', False):
+        stage = 'verifying'
+    elif task.status == core.QUEUED:
+        stage = 'queued'
+    elif task.status == core.MERGING:
+        stage = 'merging'
+    elif task.progress >= 1:
+        stage = 'processing'
+    else:
+        stage = 'downloading'
+    # The native direct/fragment handlers report byte counts but may have
+    # no instantaneous speed. Use elapsed transfer time, excluding the queue.
+    speed = eta = None
+    total = task.total if 0 < task.total < 2**63 else None
+    if stage == 'downloading' and task.downloaded and hasattr(task, 'transfer_started'):
+        elapsed = time.monotonic() - task.transfer_started
+        if elapsed > 0:
+            speed = task.speed or task.downloaded / elapsed
+            if total and total > task.downloaded and speed > 0:
+                eta = (total - task.downloaded) / speed
+    return dict(stage=stage, downloaded=task.downloaded, total=total, speed=speed, eta=eta)
+
+
 class Downloads:
     def __init__(self, settings):
         self.installed = False
@@ -275,7 +302,7 @@ class Downloads:
                 return
             task_id, update = self.active[task]
             event = dict(taskId=task_id, status='progress', progress=task.progress,
-                         post=task.post, post_eta=task.post_eta)
+                         post=task.post, post_eta=task.post_eta, **_metrics(task))
             # _settled is signalled only after the worker releases its slot
             # and completes file operations. 100% can still mean postprocessing.
             if task.status in (core.DONE, core.FAILED, core.CANCELED, core.EXISTS) and task._settled.is_set():
