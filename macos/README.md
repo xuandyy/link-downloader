@@ -1,14 +1,24 @@
 # 个人 Mac 版开发手册
 
-> **长期维护** · 这里写当前可用能力、运行方法和交接。不复制任务清单或会话日志。阶段变化或留下未完工作时替换交接。命令变化时同步改示例。
+## 当前交接
 
-## 当前交接 · Phase 1 已完成，准备 Phase 2
+**Phase 1 复验未通过，只有 Phase 2A 纯模拟窗口可以提前安排。** 维护者已通过[一分钟走查](https://github.com/xuandyy/link-downloader/issues/21)，新 Agent 已完成[独立接手验证](https://github.com/xuandyy/link-downloader/issues/22)。交接文档的集成与验收记录见这两项任务。
 
-Phase 1 已通过本地验收，可开始原生窗口设计。优先复用 [MediaClient](Swift/Sources/MediaClient/MediaClient.swift)，不要在窗口中另写调度器。首个窗口完成后验证独立打包与 Finder 冷启动，届时需将仓库根目录、解释器和工具位置改为应用资源路径。GitHub 任务状态另行核对。
+| 关心的问题 | 当前结论 |
+|---|---|
+| 已完成什么 | Phase 0 和 0.5 的开发基础已完成。Swift CLI 能驱动 Python 生成本地样本，后续独审发现误删、错发等问题。|
+| 下一步做什么 | 等维护者授权后，先走查 [03 模拟窗口设计](https://github.com/xuandyy/link-downloader/issues/23)。设计走查不依赖治理任务关闭。|
+| 何时回到修复 | [模拟窗口](https://github.com/xuandyy/link-downloader/milestone/3)能取消一项、完成另一项并展示失败、缺片和未知时就停。先修 Swift 常驻内存 R11，它不依赖文件方案。|
+| 什么挡住真实下载 | R03 缺安全回收和稳定交付两项证据。2B 接入前须解决 F01–F10 和 F13（P0）共 11 项阻塞，按原 95 条要求完成候选集成与独立重验，再由维护者许可。|
+| 离个人日用还差什么 | 先接通真实引擎并从 Finder 独立启动（M1），再补任务恢复、历史、设置、登录、字幕和百度、夸克网盘（M2）。|
 
-从 `codex/macos` 接手。先读 [规则](../AGENTS.md)、[媒体引擎规格](specs/01-media-engine-integration.md) 和 [父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)。上游基线 v2.9.2（`3347acc`），共享补丁仍只有 [Darwin 防覆盖改名](UPSTREAM.md#共享源码修改清单)。本阶段只使用匿名 HTTP/HTTPS 和临时资料，不使用真实登录、Cookie 或历史。
+[产品路线图](ROADMAP.md) · [治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20) · [引擎现行决定](specs/01-file-safety-draft.md) · [Phase 1 任务](https://github.com/xuandyy/link-downloader/milestone/2) · [协作规则](../AGENTS.md) · [测试](TESTING.md) · [上游](UPSTREAM.md)
 
-### 从可信仓库根目录运行媒体客户端
+从 `codex/macos` 接手，先核对本次授权和目标 Issue。以上是推荐顺序，真实依赖看 GitHub。阶段变化时更新本节。旧[冻结规格](specs/01-media-engine-integration.md)与[父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)保留原验收条款，后续决定只在明确调整的范围内优先。
+
+## 媒体客户端工程验证
+
+下列命令会启动真实进程，仅用于获准的引擎验证。**Phase 2A 窗口不得调用。** 使用临时目录、虚构资料和回环样本，不接触真实登录、Cookie、历史或用户文件。当前版本仍有文件安全缺口，不能仅凭成功回执认定成品可用。
 
 完成初始化后，下面的命令编译 CLI、启动真实引擎并验证两种实际成品。CLI 会从当前目录选择 Python 和引擎，只在可信工作树运行。
 
@@ -25,7 +35,7 @@ macos/Swift/.build/debug/media-cli </dev/null
 3. `cancel` 的接受回复只表示已请求停止，等待 `cancelled` 或其他终态。出现 `ownership_changed` 时检查保留的文件，不要按名字批量清理。断连后未确认的结果按未知处理，先核对磁盘，显式重启并重新解析，禁止自动重放。
 4. 结束前等待所需任务完成。发送 `shutdown` 或关闭 CLI 输入会停止在途工作。标准输出独占 UTF-8 NDJSON，诊断走标准错误。输入单帧限制 1 MiB，进度可合并，积压超过 256 条或单帧写出超过 3 秒会断连。
 
-[Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) 每次 `run` 拥有独立进程和管道。窗口应在后台调用并及时消费事件。Python [运行环境](media_core.py) 在导入配置前建立全新资料目录，[协议入口](media_engine.py) 在导入前隔离工具标准流。[下载适配器](media_download.py) 保留上游任务调度，停用直链多连接回退以免按名称删除临时文件。单文件吞吐量可能降低，任务间仍可并发。
+[Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) 每次 `run` 拥有独立进程和管道。获准进入 2B 后，窗口才在后台调用并及时消费事件。Python [运行环境](media_core.py) 在导入配置前建立全新资料目录，[协议入口](media_engine.py) 在导入前隔离工具标准流。[下载适配器](media_download.py) 保留上游任务调度，停用直链多连接回退以免按名称删除临时文件。单文件吞吐量可能降低，任务间仍可并发。
 
 ## 在仓库根目录运行
 
@@ -48,6 +58,8 @@ Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需�
 
 ## 当前验证基线
 
+> **历史记录** · 以下结果来自早期验收，供冻结规格追溯。后续独审推翻了当时的阶段通过结论。[当前交接](#当前交接)说明还要补哪些验证。
+
 2026-12-19，在 Apple Silicon 独立克隆验收 `591e44d`。使用新建 Python 3.13 虚拟环境和独立 Go 模块目录，复用本机 Go 下载缓存和经校验的 FFmpeg/ffprobe 9.1。Swift 6.4.4，XCTest 与 CLI 均从源码构建。重复初始化、完整回归返回 0，验收克隆工作树干净。
 
 | 检查 | 实测 |
@@ -62,18 +74,10 @@ Windows 跳过覆盖文件权限、后台优先级、DPAPI 旧令牌和四项内
 
 验收中一次完整检查只有 14 个 Go 包通过，旧汇总未保留失败名称。相同构建标签的 Go 单跑和最终完整复验均为 15 个包通过，原因未能复现。检查器现在只报告失败的顶层 Go 测试名，避免泄露子用例输入。若再现，由集成负责人保留首轮记录并单跑对应包。早期两轮检查重叠时还曾出现检查器超时用例偶发失败，独占复验通过。
 
-## 架构与后续方向
+## 架构与源码入口
 
-后续 SwiftUI 和 AppKit 负责交互。当前 Python 常驻进程保留解析对象和下载队列，Swift 只取展示字段和短期选择编号。任务存盘和历史留待后续阶段。网盘将由 Swift 直连 Go，沿用 [协议样例](../pan/protocol.json)。复用上游规则的代价是要处理进程退出、消息顺序和工具打包。
+SwiftUI 和 AppKit 负责交互。当前 Python 常驻进程保留解析对象和下载队列，Swift 只取展示字段和短期选择编号。窗口复用客户端，不另写调度器。Phase 2C 独立打包时须把解释器和媒体工具从开发路径切到应用资源。网盘将由 Swift 直连 Go，沿用[协议样例](../pan/protocol.json)。
 
 读源码从 [Parser](../app/core/parser.py)、[DownloadManager](../app/core/manager.py) 和 [宿主状态处理](../app/task_events.py) 开始。一次解析可能有多个结果，下载完成还需宿主触发存盘。可参考 [Android 解析对象管理](../android/app/src/main/python/parse_results.py)。同步流程见 [UPSTREAM.md](UPSTREAM.md)。
 
-[Phase 1 规格](specs/01-media-engine-integration.md) 和 [阶段任务](https://github.com/xuandyy/link-downloader/milestone/2) 覆盖 Swift CLI、匿名 Python 进程、真实下载与合并。后续方向可按使用需求调整：
-
-| 阶段 | 重点 |
-|---|---|
-| 2 | 首个原生窗口完成后立即验证独立打包和 Finder 冷启动 |
-| 3 | 任务恢复、历史、日用可靠性，最迟完成一次上游同步演练 |
-| 4 | 验证签名身份、钥匙串与登录 |
-| 5 | 接入 Go 网盘引擎 |
-| 6 | 按实际使用反馈扩展功能 |
+上游对照基线为 v2.9.2（`3347acc`），现有共享补丁见 [Darwin 防覆盖改名](UPSTREAM.md#共享源码修改清单)。它适用于 Go 网盘引擎，不能证明 Python 媒体路径已通过文件安全验收。
