@@ -182,6 +182,7 @@ _current = threading.local()
 class _Manager(core.DownloadManager):
     def _build_opts(self, task, logger):
         options = super()._build_opts(task, logger)
+        options.pop('mac_selection', None)
         options['mac_connections'] = options.pop('vd_connections', 1)
         options['vd_cancel_http'] = options['vd_should_stop']
         # Stream-copy fixes are done by mux() with registered descriptors.
@@ -201,18 +202,56 @@ class _Manager(core.DownloadManager):
             del _current.task
 
 
+def _same_selection(old, new, option):
+    # A generic page ID can just be its basename. Compare both the source and
+    # every selected track, including the exact resource (query included).
+    # If a signed URL changed, ask the user to confirm the refreshed choice.
+    if not all(old.get(key) for key in ('extractor_key', 'webpage_url', 'id')):
+        return False
+    if any(old.get(key) != new.get(key) for key in (
+            'extractor_key', 'webpage_url', 'id', 'title', 'uploader_id', 'duration')):
+        return False
+    if not option.streams or new.get('_type', 'video') != 'video' or new.get('is_live'):
+        return False
+    def selected(info, fid):
+        matches = [fmt for fmt in info.get('formats') or [info] if fmt.get('format_id') == fid]
+        return matches[0] if len(matches) == 1 else {}
+
+    for fid, _ in option.streams:
+        before, after = selected(old, fid), selected(new, fid)
+        if not fid or not before.get('url') or any(before.get(key) != after.get(key) for key in (
+                'url', 'url_candidates', 'protocol', 'manifest_url', 'fragments', 'ext', 'filesize',
+                'vcodec', 'acodec', 'width', 'height', 'fps', 'tbr', 'abr', 'language', 'audio_channels')):
+            return False
+    return True
+
+
 def _install_hooks():
     from yt_dlp.postprocessor import ffmpeg
     from yt_dlp.downloader.common import FileDownloader
     base_options = core.base_options
+    extract = core.extract
 
     def options(settings, logger):
         opts = base_options(settings, logger)
         if hasattr(settings, 'mac_network'):
             opts['mac_network'] = settings.mac_network
+            opts['mac_selection'] = settings.mac_selection
         return opts
 
+    def checked_extract(opts, *args, **kwargs):
+        # Check before upstream restores the original identity for filenames.
+        selection = opts.pop('mac_selection', None)
+        info = extract(opts, *args, **kwargs)
+        if selection is not None:
+            old, option = selection
+            if not _same_selection(old, info, option):
+                opts['mac_network'].failure = 'invalid_selection'
+                raise MediaError('invalid_selection')
+        return info
+
     core.base_options = options
+    core.extract = checked_extract
     media_transfer.install(_current)
     media_fragments.install()
 
@@ -304,6 +343,7 @@ class Downloads:
         task = core.DownloadTask(copy.deepcopy(video), option, str(folder))
         task.media_settings = copy.copy(self.manager.get_settings())
         task.network = task.media_settings.mac_network = Network()
+        task.media_settings.mac_selection = video.info, option
         with self.lock:
             if len(self.active) >= 32:
                 raise MediaError('busy')

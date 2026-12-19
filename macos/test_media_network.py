@@ -310,3 +310,35 @@ class NetworkTest(unittest.TestCase):
         self.assertFalse(self.seen)
         client.parse(self.url('ok.mp4', '127.0.0.1'))
         self.assertEqual({source for source, *_ in self.seen}, {'direct'})
+
+    def test_changed_selection(self):
+        import subprocess
+
+        samples = self.client.samples()
+        movie = (samples.root / 'clip.mp4').read_bytes()
+        subprocess.run([
+            test_media_cli.ROOT / 'ffmpeg/ffmpeg', '-nostdin', '-v', 'error',
+            '-f', 'lavfi', '-i', 'color=c=red:s=320x180:r=12:d=2',
+            '-f', 'lavfi', '-i', 'sine=frequency=800:duration=2', '-c:v', 'libx264', '-c:a', 'aac',
+            'changed.mp4'], cwd=samples.root, check=True, timeout=15)
+        other = (samples.root / 'changed.mp4').read_bytes()
+        self.assertNotEqual(movie, other)
+        self.routes['/page.html'] = lambda h: h.respond(
+            b'<title>One</title><video src="/one.mp4"></video>', 'text/html')
+        self.routes['/one.mp4'] = lambda h: h.respond(movie, 'video/mp4')
+        item, = self.client.parse(self.url('page.html'))
+        self.routes['/one.mp4'] = lambda h: h.send_error(403)
+        self.routes['/two.mp4'] = lambda h: h.respond(other, 'video/mp4')
+        self.routes['/other.html'] = lambda h: h.respond(
+            b'<title>Two</title><video src="/two.mp4"></video>', 'text/html')
+        self.routes['/page.html'] = lambda h: h.respond(
+            b'', 'text/html', 302, Location=self.url('other.html'))
+        event = self.transfer(item)
+        self.assertEqual(event['status'], 'failed', event)
+        self.assertEqual(event['code'], 'invalid_selection')
+        self.assertFalse(list((self.client.home / 'out').iterdir()))
+        # Same page ID and title do not establish stream identity.
+        self.routes['/page.html'] = lambda h: h.respond(
+            b'<title>One</title><video src="/two.mp4"></video>', 'text/html')
+        self.assertEqual(self.transfer(item)['code'], 'invalid_selection')
+        self.assertFalse(list((self.client.home / 'out').iterdir()))
