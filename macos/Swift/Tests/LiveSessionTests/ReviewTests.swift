@@ -112,3 +112,21 @@ extension WindowSessionTests {
         XCTAssertEqual(s.tasks.count, 2)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testProxyFailureSuggestsCheckingBothProxyAndNetwork() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        send(event='task', taskId=tid, status='failed', code='proxy_failed')
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.download(try XCTUnwrap(s.cards.first))
+        try await waitFor { s.activeCount == 0 }
+        let message = try XCTUnwrap(s.tasks.first?.message)
+        XCTAssertTrue(message.contains("代理"))
+        XCTAssertTrue(message.contains("网络"))
+    }
+}

@@ -231,7 +231,7 @@ extension WindowSession {
     func advice(_ code: String) -> String {
         switch code {
         case "invalid_selection": return "选择已失效，请重新解析，确认格式后再下载。"
-        case "proxy_failed": return "代理连接失败，请检查系统代理是否可用。"
+        case "proxy_failed": return "经代理的请求失败，请检查系统代理与网络连接后重试。"
         case "proxy_unsupported": return "暂不支持当前代理，请检查系统的 HTTP 和 HTTPS 代理配置。"
         case "network_failed": return "网络请求失败，请检查连接后重试。"
         case "site_restricted": return "网站限制访问或要求登录，请改用允许匿名访问的链接。"
