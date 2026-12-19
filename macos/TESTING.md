@@ -13,7 +13,7 @@
 
 多个工程模块一起验证可用 `./macos/check mac`。它运行环境检查、Swift 构建与 XCTest、Mac 自研 Python 套件，不跑上游回归或 Go。快速检查只选入轻量媒体工具模块，完整检查包含快速范围、全部 Mac 模块、Swift XCTest 和上游完整回归，每个模块只执行一次。运行完整检查后无须为同一版本再跑一次 Mac 专项。单项和模块命令便于定位失败，不能替代交付验收。
 
-单独运行 Swift 套件用 `swift test --package-path macos/Swift --disable-swift-testing`。此开关只停用另一套 Swift Testing 运行器，项目使用 XCTest。检查器从 XCTest 结束记录核对握手、分片读取和进程重启。增加另一种框架前，先接入它的发现、失败和跳过检查。
+单独运行 Swift 套件用 `swift test --package-path macos/Swift --disable-swift-testing`。此开关只停用另一套 Swift Testing 运行器，项目使用 XCTest。检查器按 XCTest 完整类名、方法名和每套起止记录核对汇总，并检查七项关键行为，包括握手、分帧、重启、非法关机、帧长限制、缺少工具和缺片提示。增加另一种框架前，先接入它的发现、失败和跳过检查。
 
 运行 `.venv-macos/bin/python -B -m unittest macos.test_media_cli` 前先用 `swift build --package-path macos/Swift --product media-cli` 更新可执行文件。真实进程测试需要访问本机回环和查询自己启动的进程。套件会构造视频、慢速响应与分离流，用真实成品验证交付，并在独立工具目录暂停或故意中断合并。不要并行运行两轮完整检查。
 

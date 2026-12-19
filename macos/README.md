@@ -2,35 +2,23 @@
 
 ## 当前交接
 
-**Phase 2A 已验收，停止扩展模拟窗口。Phase 1 复验未通过，尚未获准接入真实下载。**
+**Phase 1 已形成本地候选，待维护者验收和集成。** 候选分支为 `codex/phase1-candidate`。个人长期分支仍保留原版本，Phase 2A 继续使用模拟数据，尚未放行 Phase 2B。
 
-**维护者现在只需决定何时启动下一批。** 无需重验窗口或自行运行测试。准备继续时，可直接使用[下一批的授权示例和验收方法](#维护者下一步)。想看这次验收了什么，见[窗口验收记录](specs/02a-window.md#验收记录)。
+维护者只需审阅随本地候选交付的 `build/macos/phase1/验收报告.md` 和同目录的逐条结论，决定接受、要求补证或退回。无需自行跑全套测试。若报告缺失或有未解决阻塞，保持待验，不能从这份手册推断通过。想亲自体验，可按[维护者下一步](#维护者下一步)运行本地样本。
 
-| 关心的问题 | 当前结论 |
-|---|---|
-| 已完成什么 | Phase 0 和 0.5 开发基础、[Phase 2A 模拟窗口](https://github.com/xuandyy/link-downloader/milestone/3)已验收。窗口可演示单项、双项取消和不同结局，不生成文件。|
-| 引擎现状 | Swift CLI 曾驱动 Python 生成本地样本，后续独审发现误删、错发等问题。模拟窗口独立于媒体引擎。|
-| 下一步做什么 | 等维护者授权返回 Phase 1，先修 Swift 常驻内存 R11，补对应的 R13 关键回归，再做简短集成评估。R11 不依赖文件方案。|
-| 什么挡住真实下载 | R03 缺安全回收和稳定交付两项证据。2B 接入前须解决 F01–F10 和 F13（P0）共 11 项阻塞，按原 95 条要求完成候选集成与独立重验，再由维护者许可。|
-| 离个人日用还差什么 | 先接通真实引擎并从 Finder 独立启动（M1），再补任务恢复、历史、设置、登录、字幕和百度、夸克网盘（M2）。|
-
-[产品路线图](ROADMAP.md) · [治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20) · [引擎现行决定](specs/01-file-safety-draft.md) · [Phase 1 任务](https://github.com/xuandyy/link-downloader/milestone/2) · [协作规则](../AGENTS.md) · [测试](TESTING.md) · [上游](UPSTREAM.md)
-
-从 `codex/macos` 接手，先核对本次授权和目标 Issue。以上是推荐顺序，真实依赖看 GitHub。旧[冻结规格](specs/01-media-engine-integration.md)与[父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)保留原验收条款，后续决定只在明确调整的范围内优先。
+- 引擎修复涉及常驻内存、消息与进程、匿名请求、选轨、续传、分片、合并、校验和文件交付。见[现行决定](specs/01-file-safety-draft.md)、[验收依据 #20](https://github.com/xuandyy/link-downloader/issues/20)及[原始验收要求](specs/01-media-engine-integration.md)。
+- 通过条件为同一候选完成 R14 集成、R15 独立重验，原 95 条逐项有依据，F01–F10 和 F13 全部解决，无阻塞回归。按[测试规范](TESTING.md#交付与复核)核对两轮证据、首败及未验项。GitHub [阶段任务](https://github.com/xuandyy/link-downloader/milestone/2)保留原状态。
+- 如获维护者批准，领队再将候选集成到 `codex/macos`。提交远端、更新任务及转入真实接入都需另行许可。[路线图](ROADMAP.md)中的真实窗口和 Finder 启动仍是距离 M1 的下一步，日用还需任务恢复、设置、登录、字幕及网盘。
+- 回退只需停用候选并保留未交付材料。不要让旧版接管新暂存文件。旧版已有独审发现的误删和错发风险。
 
 ## 维护者下一步
 
-**为什么先修 R11？** 媒体客户端会连续处理多项任务。要先确认 Swift 进程长时间运行后，内存占用能稳定下来。这项修复不需要等待文件安全方案。R11 是[引擎修复清单](specs/01-file-safety-draft.md#真实接入的条件)里的任务编号，对应 W1 常驻稳定性。GitHub 的 [#11](https://github.com/xuandyy/link-downloader/issues/11) 是早期的 M02，不能按数字直接对应。
+在已初始化的候选工作树运行以下命令。样本在临时目录中生成，使用真实 Swift、Python 和 FFmpeg。命令会核对成品字节、轨道、缺片提示和取消结果，退出时回收测试资料。
 
-**授权示例**（由维护者发出后生效）
-
-> 同意返回 Phase 1。请领队完成 R11 常驻内存修复和配套 R13 关键回归，做简短集成评估，交付修复前后对照和复验方法后停止。暂不接入真实下载，不提交、推送或更新 GitHub。
-
-**收到交付后看三件事。** 按[治理规格的 W1 要求](https://github.com/xuandyy/link-downloader/issues/20)核对结果，由领队提供证据。
-
-1. 同样的长会话下，修复前的问题能否复现，修复后内存是否趋于稳定，文件描述符是否持续增加？
-2. 关键消息和任务终态有没有丢失，处理速度有何变化，配套测试是否真的执行并通过？
-3. 还有哪些风险、未验项和回退办法？据此决定是否接受本批、授权集成或要求补证。单批通过不放行 Phase 2B。
+```sh
+swift build --package-path macos/Swift --product media-cli
+.venv-macos/bin/python -B -m unittest -v macos.test_media_cli.CLITest.test_single_file macos.test_media_selection.SelectionTest.test_dash_audio_then_video macos.test_media_fragments.FragmentTest.test_missing_middle macos.test_media_concurrency
+```
 
 ## 重看 Phase 2A 模拟窗口
 
@@ -38,7 +26,7 @@
 
 ## 媒体客户端工程验证
 
-下列命令会启动真实进程，仅用于获准的引擎验证。**Phase 2A 窗口不得调用。** 使用临时目录、虚构资料和回环样本，不接触真实登录、Cookie、历史或用户文件。当前版本仍有文件安全缺口，不能仅凭成功回执认定成品可用。
+下列命令会启动真实进程，仅用于获准的引擎验证。**Phase 2A 窗口不得调用。** 使用临时目录、虚构资料和回环样本，不接触真实登录、Cookie、历史或用户文件。同时核对终态、实际成品和进程是否结束。
 
 完成初始化后，下面的命令编译 CLI、启动真实引擎并验证两种实际成品。CLI 会从当前目录选择 Python 和引擎，只在可信工作树运行。
 
@@ -51,11 +39,13 @@ macos/Swift/.build/debug/media-cli </dev/null
 第二条命令自动握手，输入结束后自动关闭，应看到编号 17 和 23 的两行回复。交互调试去掉 `</dev/null`，参考[共享样例](media_protocol.json)逐行发送 JSON。直接调试 Python 用 `.venv-macos/bin/python -I -B macos/media_engine.py`，此时要自行发送 hello。不要使用 `-S`，媒体核心需要虚拟环境里的包。
 
 1. 对获准媒体发送 `parse`，请求编号取不同的非负整数（避开自动握手和关机使用的 17、23），小于 2 的 53 次方。一次只解析一个链接，收到 `accepted` 后等待所有 `item` 与 `parse_end`。进程保留最近 64 个结果，单次最多提取 64 项。可用 `release` 传入 `resultId` 释放结果。
-2. 将同一结果的 `resultId` 和 `formatId` 交给 `download`，指定已存在、可写的绝对目录。按 `taskId` 区分并发事件。下载进度和可空的后处理进度 `post` 范围均为 0 到 1，`post_eta` 单位为秒。仅在 `delivered` 后使用实际路径。
-3. `cancel` 的接受回复只表示已请求停止，等待 `cancelled` 或其他终态。出现 `ownership_changed` 时检查保留的文件，不要按名字批量清理。断连后未确认的结果按未知处理，先核对磁盘，显式重启并重新解析，禁止自动重放。
+2. 将同一结果的 `resultId` 和 `formatId` 交给 `download`，指定已存在、可写的绝对目录。按 `taskId` 区分并发事件。下载进度和可空的后处理进度 `post` 范围均为 0 到 1，`post_eta` 单位为秒。仅在 `delivered` 后使用实际路径。含 `missingFragments` 时必须提示内容不完整和缺片数，有 `missingSeconds` 时展示估计时长。
+3. `cancel` 的接受回复只表示已请求停止，等待 `cancelled` 或其他终态。出现 `ownership_changed` 时检查保留的文件，不要按名字批量清理。收到 `unknown_outcome` 或断连后未确认的结果按未知处理，先核对磁盘，显式重启并重新解析，禁止自动重放。
 4. 结束前等待所需任务完成。发送 `shutdown` 或关闭 CLI 输入会停止在途工作。标准输出独占 UTF-8 NDJSON，诊断走标准错误。输入单帧限制 1 MiB，进度可合并，积压超过 256 条或单帧写出超过 3 秒会断连。
 
-[Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) 每次 `run` 拥有独立进程和管道。获准进入 2B 后，窗口才在后台调用并及时消费事件。Python [运行环境](media_core.py) 在导入配置前建立全新资料目录，[协议入口](media_engine.py) 在导入前隔离工具标准流。[下载适配器](media_download.py) 保留上游任务调度，停用直链多连接回退以免按名称删除临时文件。单文件吞吐量可能降低，任务间仍可并发。
+[Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) 每次 `run` 拥有独立进程和管道。获准进入 2B 后，窗口才在后台调用并及时消费事件。Python [运行环境](media_core.py) 在导入配置前建立全新资料目录，[协议入口](media_engine.py) 在导入前隔离工具标准流。[下载适配器](media_download.py)复用上游调度和选轨。[直链传输](media_transfer.py)对声明支持区间、有强 ETag 且至少 1 MiB 的资源并发请求，逐段核对响应和写入字节。无可靠依据时单流读取，断流无法确认时保留材料并失败。[点播分片](media_fragments.py)按有界窗口读取，在内存中交给唯一写入者，避免按文件名接管分片或进度文件。
+
+[文件交付](media_storage.py)在引擎启动时的临时目录下使用应用专用的 `.vd-media`。每任务单独暂存。只在自建目录操作期间短时禁止换入，用户保存目录权限不变。工具使用已打开的描述符。先复制出独立候选，校验摘要和[全部音视频轨](media_validation.py)，再向用户原选目录排他发布。重名时自动编号。保留空暂存根，失败时保留任务材料供检查，临时区可能由系统清理，尚不提供跨重启恢复。遇到无法保证原子发布的跨卷目的地会拒绝，不回退为直接覆盖。独立副本和严格解码会增加暂存空间与处理时间。
 
 ## 在仓库根目录运行
 

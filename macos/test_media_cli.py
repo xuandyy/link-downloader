@@ -251,6 +251,9 @@ class CLITest(unittest.TestCase):
                 ('download', accepted, ack),
                 ('download', accepted + delivered.replace(b't1', b't2'), ack),
                 ('download', done + delivered, ack),
+                ('download', done.replace(b'"delivered"', b'"delivered","status":"progress","progress":0.5'), ack),
+                ('download', done.replace(b'"path":', b'"taskId":"unknown","path":'), ack),
+                ('download', done.replace(b'"path":', br'"statu\u0073":"failed","path":'), ack),
                 ('parse', b'{"id":102,"result":{"accepted":true}}\n', ack)):
             with self.subTest(method=method, replies=replies, tail=tail):
                 (root / 'macos/media_engine.py').write_text(f"""
@@ -703,3 +706,11 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         self.assertEqual(result['status'], 'failed')
         self.assertFalse(list(folder.iterdir()))
         self.assertTrue(part.read_bytes().startswith(b'changed!'))
+
+    def test_ambiguous_optional_shutdown_fields(self):
+        for future in (b'1e400', br'"\ud800"', b'[' * 530 + b']' * 530):
+            self.cli.stdin.write(b'{"id":2,"method":"shutdown","params":{"future":' + future + b'}}\n')
+            self.assertEqual(self.receive(), dict(id=None, error=dict(code='invalid_request')))
+        rid = self.send('shutdown')
+        self.assertEqual(self.receive(), dict(id=rid, result=True))
+        self.assertEqual(self.cli.wait(timeout=5), 0)

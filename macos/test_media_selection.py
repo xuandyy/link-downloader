@@ -134,3 +134,16 @@ class SelectionTest(unittest.TestCase):
         target = origin + '/clip.mp4'
         self.client.parse(origin + '/start.mp4')
         self.assertTrue(observed[0], 'same-origin temporary playback cookie lost')
+
+    def test_oldest_selection_expires(self):
+        client = self.client
+        url = self.samples.url('clip.mp4')
+        first, = client.parse(url)
+        for _ in range(64):
+            newest, = client.parse(url)
+        rid = client.send('download', resultId=first['resultId'],
+                          formatId=first['formats'][0]['formatId'], directory=str(self.out))
+        self.assertEqual(client.receive(), dict(id=rid, error={'code': 'invalid_selection'}))
+        self.assertEqual(list(self.out.iterdir()), [])
+        result = client.completed(client.download(newest, self.out))
+        self.assertEqual(result.read_bytes(), (self.samples.root / 'clip.mp4').read_bytes())

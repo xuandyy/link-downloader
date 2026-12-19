@@ -154,9 +154,33 @@ public struct MediaClient {
         private var downloads = Set<String>()
         private let decoder = JSONDecoder()
 
+        // JSONSerialization and JSONDecoder can choose different occurrences
+        // of duplicate keys. In valid JSON every unquoted colon introduces one
+        // member. A smaller decoded count means an ambiguous frame.
+        private func unambiguous(_ line: Data, _ fields: [String: Any]) -> Bool {
+            func members(_ value: Any) -> Int {
+                if let object = value as? [String: Any] {
+                    return object.values.reduce(object.count) { $0 + members($1) }
+                }
+                if let list = value as? [Any] {
+                    return list.reduce(0) { $0 + members($1) }
+                }
+                return 0
+            }
+            var quoted = false, escaped = false, count = 0
+            for byte in line {
+                if escaped { escaped = false }
+                else if quoted && byte == 92 { escaped = true }
+                else if byte == 34 { quoted.toggle() }
+                else if !quoted && byte == 58 { count += 1 }
+            }
+            return count == members(fields)
+        }
+
         mutating func receive(_ line: Data, writing: Bool) throws {
             guard shutdown == nil, !line.contains(0),
-                  let fields = try JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                  let fields = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  unambiguous(line, fields) else {
                 throw ClientError.invalidMessage
             }
             if let event = fields["event"] {

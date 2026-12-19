@@ -85,6 +85,9 @@ class MediaEngineTest(unittest.TestCase):
             b'{"id":' + b'9' * 5000 + b',"method":"shutdown"}',
             b'{"id":6,"method":"shutdown","params":{"future":NaN}}',
             b'{"id":1.0,"method":"shutdown"}',
+            b'{"id":12,"method":"shutdown","params":{"future":1e400}}',
+            br'{"id":13,"method":"shutdown","params":{"future":"\ud800"}}',
+            b'{"id":14,"method":"shutdown","params":{"future":' + b'['*530 + b']'*530 + b'}}',
             b'{"id":9007199254740992,"method":"shutdown"}',
         ]
         out, err = self.process.communicate(b'\n'.join(requests + [
@@ -138,3 +141,15 @@ class MediaEngineTest(unittest.TestCase):
             except BrokenPipeError:
                 break
         self.assertNotEqual(self.process.wait(timeout=6), 0)
+
+    def test_parse_terminal_before_next_acceptance(self):
+        from macos.media_engine import TaskEvents
+        events = TaskEvents()
+        self.addCleanup(events.close)
+        self.assertTrue(events.begin_parse(1))
+        events.update(dict(id=1, event='parse_end', count=0))
+        self.assertFalse(events.begin_parse(2))
+        self.assertEqual([event['id'] for event in events.take()], [1])
+        self.assertTrue(events.begin_parse(2))
+        events.update(dict(id=2, event='parse_end', count=0))
+        self.assertEqual(list(events.finish()), [dict(id=2, event='parse_end', count=0)])

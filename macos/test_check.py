@@ -27,11 +27,60 @@ class CheckTest(unittest.TestCase):
             ('check', 'CheckTest.test_failure_and_mixed'),
             ('runner', 'RunnerTests.test_timeout_kills_stubborn_descendant_but_spares_sibling'),
             ('media_tools', 'MediaToolsTest.test_check_does_not_install'),
-            ('media_engine', 'MediaEngineTest.test_shutdown_without_eof'),
+            ('media_engine',
+             'MediaEngineTest.test_eof test_eof_after_hello test_shutdown_without_eof '
+             'test_invalid_input_diagnostic_is_private test_incompatible_handshake '
+             'test_request_errors_are_correlated '
+             'test_ambiguous_shutdown_is_rejected_and_session_survives '
+             'test_parse_terminal_before_next_acceptance test_real_request_examples '
+             'test_stalled_reader_disconnects'),
             ('anonymous', 'AnonymousTest.test_no_legacy_access'),
-            ('media_cli', 'CLITest.test_kill_client test_single_file test_merge test_cancel_replaced_part '
-                          'test_parallel_same_name test_disconnect_while_merging test_replaced_merge_input '
-                          'test_resident_session'),
+            ('media_cli',
+             'CLITest.test_kill_client test_kill_engine test_resident_session '
+             'test_cli_reader_stops test_multi_and_release test_single_file '
+             'test_no_overwrite test_unsafe_destination test_merge '
+             'test_invalid_frames_cannot_confirm_shutdown test_ambiguous_optional_shutdown_fields '
+             'test_write_timeout_requires_stalled_bytes test_missing_tool '
+             'test_control_during_merge test_failed_merge_keeps_streams test_cancel_merge '
+             'test_cancel_replaced_part test_cancel_and_retry '
+             'test_cancel_preserves_unowned_sidecar test_parallel_same_name '
+             'test_cancel_one_of_two test_disconnect_while_merging '
+             'test_invalid_request_during_download test_stalled_parse_allows_cancellation '
+             'test_cancel_before_shutdown test_restart_invalidates_selection '
+             'test_shutdown_during_parse test_replaced_before_delivery '
+             'test_occupied_before_delivery test_replaced_merge_input '
+             'test_replaced_before_network_retry test_no_unsafe_range_fallback '
+             'test_directory_replaced_during_transfer test_changed_prefix_during_transfer'),
+            ('media_concurrency', 'ConcurrencyTest.test_cancel_after_real_mux_write '
+                                  'test_failed_task_does_not_stop_peer'),
+            ('media_storage',
+             'StorageTest.test_cleanup_last_replacement test_replacement_before_cleanup '
+             'test_first_publication test_directory_changed_after_commit '
+             'test_cross_device_failure test_change_after_cleanup_is_unknown '
+             'test_transfer_rejects_occupied_target test_unrelated_root '
+             'test_interrupted_cleanup_root_reopens'),
+            ('media_transfer',
+             'TransferTest.test_entity_change test_short_range test_parallel_ranges '
+             'test_resume'),
+            ('media_selection',
+             'SelectionTest.test_dash_audio_then_video test_nested_credentials_and_redirect '
+             'test_redirect_does_not_forward_cookies_between_origins test_oldest_selection_expires'),
+            ('media_fragments',
+             'FragmentTest.test_remux test_missing_middle test_missing_last '
+             'test_retry_fills_gap test_limited test_too_many_missing '
+             'test_missing_initialization test_first_after_initialization '
+             'test_success_preserves_external_segments '
+             'test_cancel_preserves_external_segments'),
+            ('media_validation',
+             'MediaValidationTest.test_rejects_text_and_empty_file '
+             'test_container_and_selected_tracks test_strict_decode_includes_second_audio '
+             'test_time_range_requires_each_track_after_accounting_for_gaps '
+             'test_cancellation_reaps_blocked_decoder test_input_integrity_and_offset '
+             'test_changed_during_validation test_duration_header_cannot_hide_missing_audio '
+             'test_readable_header_with_truncated_tail'),
+            ('media_lifecycle',
+             'MediaLifecycleTest.test_shutdown_during_cold_probe test_eof_during_cold_probe '
+             'test_client_death_during_cold_probe test_engine_death_during_cold_probe'),
             ('extra', 'Example.test_new'),
         ):
             cls, method = case.split('.')
@@ -66,7 +115,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 15', result.stdout)
+        self.assertIn('Mac 通过 92', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -141,6 +190,14 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn('Swift', result.stdout)
 
+    def test_missing_publication_regression(self):
+        path = self.root / 'macos/test_media_storage.py'
+        if path.exists():
+            path.write_text(path.read_text().replace('test_first_publication', 'test_other'))
+        result = self.check('', 'mac')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('StorageTest.test_first_publication', result.stdout)
+
     def test_missing_delivery_evidence(self):
         path = self.root / 'macos/test_media_cli.py'
         path.write_text(path.read_text().replace('test_single_file', 'test_other'))
@@ -164,8 +221,10 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 15', result.stdout)
-        for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli', 'extra'):
+        self.assertIn('Mac 通过 92', result.stdout)
+        for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli',
+                     'media_storage', 'media_transfer', 'media_selection', 'media_fragments', 'media_concurrency',
+                     'media_validation', 'media_lifecycle', 'extra'):
             self.assertEqual(result.stdout.count('== Mac test_' + name + ' =='), 1)
         self.assertTrue(any('app_update' in line for line in self.calls()))
         tags = runpy.run_path(str(self.root / 'tools/release_check.py'))['TAGS']

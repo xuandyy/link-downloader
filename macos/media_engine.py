@@ -1,5 +1,6 @@
 """Headless media protocol entry point."""
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -37,12 +38,32 @@ def decode_request(line):
     def reject_number(_):
         raise ValueError('Non-finite number')
 
+    def finite(raw):
+        number = float(raw)
+        if not math.isfinite(number):
+            reject_number(raw)
+        return number
+
+    def compatible(value, depth=0):
+        if depth > 512:
+            raise ValueError('JSON nesting limit')
+        if isinstance(value, dict):
+            for key, item in value.items():
+                key.encode('utf-8')
+                compatible(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                compatible(item, depth + 1)
+        elif isinstance(value, str):
+            value.encode('utf-8')  # Reject unpaired surrogate escapes.
+
     text = line.decode('utf-8')
     try:
-        request = json.loads(text, object_pairs_hook=unique, parse_constant=reject_number)
+        request = json.loads(text, object_pairs_hook=unique, parse_constant=reject_number, parse_float=finite)
+        compatible(request)
     except json.JSONDecodeError:
         raise  # Damaged protocol, not a request-level field error.
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}  # Includes integers above the Python conversion limit.
     return request if isinstance(request, dict) else {}
 
@@ -81,9 +102,7 @@ class TaskEvents:
         with self.lock:
             if self.overflow:
                 return
-            if data.get('event') == 'parse_end':
-                self.parsing = None
-            elif data.get('event') == 'item':
+            if data.get('event') == 'item':
                 self.count += 1
             task = data.get('taskId')
             if data.get('status') == 'progress' and task in self.progress:
@@ -105,6 +124,10 @@ class TaskEvents:
                 raise BufferError('terminal event backlog')
             os.read(self.reader, 1)
             batch, self.pending = self.pending, deque()
+            # The protocol loop emits this entire batch before taking new
+            # commands. Enqueuing a terminal alone is too early to accept one.
+            if any(item.get('event') == 'parse_end' for item in batch):
+                self.parsing = None
             self.progress.clear()
             return batch
 
@@ -113,7 +136,8 @@ class TaskEvents:
             if self.overflow:
                 raise BufferError('terminal event backlog')
             self.overflow = True
-            if self.parsing is not None:
+            if self.parsing is not None and not any(
+                    item.get('event') == 'parse_end' for item in self.pending):
                 self.pending.append(dict(id=self.parsing, event='parse_end', count=self.count, code='interrupted'))
             return self.pending
 
