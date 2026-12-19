@@ -220,7 +220,7 @@ extension WindowSession {
         task.message = (rejected ? "未受理。" : "") + advice(code)
         task.canRetry = task.status == .failed && code != "interrupted" && code != "invalid_selection"
         if code == "invalid_selection", let index = cards.firstIndex(where: { $0.id == task.cardID }) {
-            cards[index].expired = true
+            expire(index)
         }
         tasks[i] = task
     }

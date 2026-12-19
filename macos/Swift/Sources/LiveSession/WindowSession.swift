@@ -9,6 +9,7 @@ public struct ResultCard: Identifiable {
     public internal(set) var expired = false
     public internal(set) var cover: Data?
     let source: String
+    let parseID: Int
     var parseCompleted = false
 }
 
@@ -160,6 +161,13 @@ public final class WindowSession: ObservableObject {
     }
 
     private func begin(_ url: String) {
+        // A URL can yield several items. Only reuse a whole successful parse.
+        if let first = cards.first(where: { $0.source == url }), first.parseCompleted,
+           !cards.contains(where: { $0.parseID == first.parseID && $0.expired }) {
+            notice = "已有解析结果，已定位到原卡片。"
+            focusCard = first.id
+            return
+        }
         source = url
         inserted = 0
         parsing = true
@@ -186,11 +194,6 @@ public final class WindowSession: ObservableObject {
         guard let url = (frame["result"] as? [String: String])?["url"] else {
             let code = (frame["error"] as? [String: Any])?["code"] as? String
             finishParsing(code: code ?? "invalid_request")
-            return
-        }
-        if let card = cards.first(where: { $0.parseCompleted && !$0.expired && $0.source == url }) {
-            notice = "已有解析结果，已定位到原卡片。"
-            focusCard = card.id
             return
         }
         begin(url)
@@ -234,14 +237,10 @@ public final class WindowSession: ObservableObject {
                     _ = request("release", ["resultId": item.resultId])
                     return
                 }
-                let card = ResultCard(item: item, formatID: first.formatId, source: source)
+                let card = ResultCard(item: item, formatID: first.formatId, source: source, parseID: id)
                 // The engine evicts the oldest result when its 64 slots are full.
-                if retained.count == 64 {
-                    let old = retained.removeFirst()
-                    if let i = cards.firstIndex(where: { $0.id == old }) {
-                        cards[i].expired = true
-                        cards[i].cover = nil
-                    }
+                if retained.count == 64, let i = cards.firstIndex(where: { $0.id == retained.first }) {
+                    expire(i)
                 }
                 retained.append(card.id)
                 cards.insert(card, at: inserted)
@@ -258,6 +257,13 @@ public final class WindowSession: ObservableObject {
         }
     }
 
+    func expire(_ index: Int) {
+        let id = cards[index].id
+        retained.removeAll { $0 == id }
+        cards[index].expired = true
+        cards[index].cover = nil
+    }
+
     private func finishParsing(code: String?) {
         parsing = false
         parseID = nil
@@ -265,7 +271,17 @@ public final class WindowSession: ObservableObject {
         switch code {
         case nil:
             for i in 0..<inserted { cards[i].parseCompleted = true }
-            notice = "解析完成，共 \(inserted) 项。"
+            // A refreshed playlist need not contain the same items or formats.
+            // Keep accepted tasks attached to their original cards.
+            var refreshed = false
+            for i in inserted..<cards.count where cards[i].source == source {
+                refreshed = true
+                if !cards[i].expired {
+                    _ = request("release", ["resultId": cards[i].item.resultId])
+                    expire(i)
+                }
+            }
+            notice = "解析完成，共 \(inserted) 项。" + (refreshed ? "请重新确认格式后下载。" : "")
         case "no_link": notice = "未找到链接，请粘贴一个网址或单独的 BV 号。"
         case "unsupported_url": notice = "不支持此类型，请使用 HTTP 或 HTTPS 网址。"
         case "multiple_links": notice = "发现多个链接，请一次只提交一个。"

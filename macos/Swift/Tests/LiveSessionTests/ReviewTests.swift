@@ -32,3 +32,56 @@ extension WindowSessionTests {
         XCTAssertTrue(fm.fileExists(atPath: url.appendingPathComponent("written").path))
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testReparseOldCardsReusesCompleteReplacement() async throws {
+        let s = try await session("""
+        active.add(tid)
+        send(id=id, result=dict(taskId=tid))
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        var stopped = false
+        s.shutdown { stopped = true }
+        try await waitFor { stopped }
+        let old = s.cards
+        s.start()
+        try await waitFor { s.ready }
+        s.reparse(try XCTUnwrap(old.first))
+        try await waitFor { !s.parsing }
+        let replacement = try XCTUnwrap(s.cards.first)
+        s.select(replacement, formatID: "a")
+        s.reparse(try XCTUnwrap(old.last))
+        try await waitFor { !s.parsing }
+        XCTAssertEqual(s.focusCard, replacement.id)
+        XCTAssertEqual(s.cards.first?.formatID, "a")
+        s.downloadAll()
+        XCTAssertEqual(s.tasks.count, 2)
+    }
+
+    @MainActor
+    func testReparseOldCardsRefreshesPartialGroupWithoutCancellingTask() async throws {
+        let s = try await session("""
+        if number == 1:
+            active.add(tid)
+            send(id=id, result=dict(taskId=tid))
+        else:
+            send(id=id, error=dict(code='invalid_selection'))
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.downloadAll()
+        try await waitFor { s.batch?.rejected == 1 }
+        let expired = try XCTUnwrap(s.cards.first(where: \.expired))
+        let active = try XCTUnwrap(s.tasks.first(where: \.active))
+        s.reparse(expired)
+        try await waitFor { !s.parsing }
+        XCTAssertEqual(s.cards.filter { !$0.expired }.map(\.item.title), ["A0", "A1"])
+        XCTAssertTrue(s.cards.suffix(2).allSatisfy(\.expired))
+        s.clear()
+        XCTAssertEqual(s.tasks.filter(\.active).map(\.id), [active.id])
+    }
+}
