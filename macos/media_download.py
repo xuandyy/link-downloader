@@ -139,13 +139,12 @@ class _OwnedFiles(TaskFiles):
     def publish(self, task, original):
         path = Path(task.filepath)
         tracks = _tracks(task)
-        summary = media_fragments.summary(task)
 
         def validate(fd):
             validate_media(fd, container=path.suffix[1:], tracks=tracks,
                            sha256=self.digests[str(source)].hex(),
                            duration=media_fragments.duration(task) or None,
-                           missing_seconds=summary.get('missingSeconds', 0), cancelled=lambda: bool(task._stop))
+                           missing_seconds=getattr(task, 'missing_by_track', {}), cancelled=lambda: bool(task._stop))
             if task._stop:
                 raise core.yt().DownloadCancelled()
 
@@ -247,7 +246,11 @@ class Downloads:
 
     def start(self, video, option, directory, task_id, update):
         folder = Path(directory)
-        if not folder.is_absolute() or not folder.is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+        try:
+            usable = folder.is_absolute() and folder.is_dir() and os.access(folder, os.W_OK | os.X_OK)
+        except (OSError, ValueError):
+            usable = False
+        if not usable:
             raise MediaError('unsafe_destination')
         # Upstream can rewrite stream URLs on retry. A second download of the
         # same selection must never share mutable stream metadata with the first.

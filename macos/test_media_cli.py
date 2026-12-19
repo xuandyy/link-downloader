@@ -714,3 +714,18 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         rid = self.send('shutdown')
         self.assertEqual(self.receive(), dict(id=rid, result=True))
         self.assertEqual(self.cli.wait(timeout=5), 0)
+
+    def test_bad_directory_preserves_active_download(self):
+        samples, item, folder, first = self.slow_download()
+        for directory in ('/' + 'x' * 1500, '/bad\0path'):
+            rid = self.send('download', resultId=item['resultId'],
+                            formatId=item['formats'][0]['formatId'], directory=directory)
+            while (reply := self.receive()).get('status') == 'progress':
+                self.assertEqual(reply['taskId'], first)
+            self.assertEqual(reply, dict(id=rid, error=dict(code='unsafe_destination')))
+        samples.release.set()
+        while (last := self.receive()).get('status') == 'progress':
+            self.assertEqual(last['taskId'], first)
+        self.assertEqual(last['status'], 'delivered')
+        self.assertEqual(last['taskId'], first)
+        self.assertEqual(Path(last['path']).read_bytes(), (samples.root / 'slow.mp4').read_bytes())

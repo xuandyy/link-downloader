@@ -141,3 +141,31 @@ with st._freeze(fd):
         finally:
             with media_storage._acl(media_storage._lib.acl_from_text(media_storage._MARK)) as marker:
                 media_storage._result(media_storage._lib.acl_set_fd(self.store.root, marker))
+
+    def test_same_inode_edit_before_confirmation(self):
+        chmod = os.fchmod
+        result = self.out / 'file.mp4'
+        original_time = []
+        def edit(fd, mode):
+            chmod(fd, mode)
+            self.assertTrue(os.path.samestat(os.fstat(fd), result.stat()))
+            original_time.append(result.stat().st_mtime_ns)
+            result.write_bytes(b'modified')
+            os.utime(result, ns=(original_time[0], original_time[0]))
+        with patch.object(os, 'fchmod', edit):
+            with self.assertRaisesRegex(MediaError, 'unknown_outcome'):
+                self.store.publish(self.part, result.name, lambda fd: None)
+                self.store.confirm()
+        self.assertEqual(self.part.read_bytes(), b'original')
+        self.assertEqual(result.read_bytes(), b'modified')
+        with self.assertRaisesRegex(MediaError, 'unknown_outcome'):
+            self.store.publish(self.part, result.name, lambda fd: None)
+        self.assertEqual(list(self.out.iterdir()), [result])
+
+    def test_validation_only_inherits_read_access(self):
+        import fcntl
+        def validate(fd):
+            self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+        self.store.publish(self.part, 'file.mp4', validate)
+        self.store.confirm()
+        self.assertTrue(self.store.cleanup())

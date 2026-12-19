@@ -168,7 +168,9 @@ def validate_media(fd, *, container, tracks, duration=None, missing_seconds=0, s
             cancelled, parse=packet)
         expected = duration or metadata['format'].get('duration') or max(span.end for span in ranges)
         for span in ranges:
-            span.verify(float(expected), missing_seconds)
+            kind = 'audio' if span.audio else 'video'
+            allowance = missing_seconds.get(kind, 0) if isinstance(missing_seconds, dict) else missing_seconds
+            span.verify(float(expected), allowance)
         if sha256 is not None:
             _verify_hash(fd, candidate.st_size, sha256, cancelled)
         _check_cancelled(cancelled)

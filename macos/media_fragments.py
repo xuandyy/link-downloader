@@ -31,7 +31,7 @@ def summary(task):
     return result
 
 
-def _read(fd, info, fragment):
+def _read(fd, info, fragment, entities):
     from yt_dlp.networking import Request
     from yt_dlp.networking.exceptions import HTTPError, TransportError
 
@@ -41,6 +41,8 @@ def _read(fd, info, fragment):
     if span:
         start, end = span['start'], span['end']
         headers['Range'] = f'bytes={start}-{end-1}'
+        if prior := entities.get(fragment['url']):
+            headers['If-Range'] = prior[1]
     transport_error = False
     for attempt in range(fragfix.GONE_TRIES + fragfix.KNOWN_RETRIES):
         if fd.params['vd_cancel']():
@@ -58,6 +60,14 @@ def _read(fd, info, fragment):
                     match = re.fullmatch(rf'bytes {start}-{end-1}/(\d+)', response.headers.get('Content-Range', ''))
                     if not match or int(match[1]) < end or len(data) != end - start:
                         raise MediaError('short_range')
+                    # Initial concurrent requests can arrive in either order.
+                    # Pin their resolved representation before appending any
+                    # subsequent ranges. Never combine weak validators.
+                    tag = response.headers.get('ETag', '')
+                    identity = response.url, tag, int(match[1])
+                    if (not re.fullmatch(r'"[!#-~]*"', tag)
+                            or entities.setdefault(fragment['url'], identity) != identity):
+                        raise MediaError('entity_changed')
                 return data, headers
         except HTTPError as exc:
             exc.close()
@@ -75,6 +85,7 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
     task = fd.params['mac_vod']
     stream = info.get('format_id') or ctx['filename']
     total = ctx.get('total_frags')
+    durations = []
     if 'mac_hls_init' in info:
         init = info['mac_hls_init']
         if info.get('mac_duration'):
@@ -86,11 +97,18 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
         init = int(bool(isinstance(parts, list) and parts and not parts[0].get('duration')))
         if total:
             total -= init
+            if isinstance(parts, list):
+                lengths = [part.get('duration') for part in parts[init:]]
+                if lengths and all(isinstance(n, (int, float)) and math.isfinite(n) and n > 0
+                                   for n in lengths):
+                    durations = lengths
+                    task.manifest_duration = max(getattr(task, 'manifest_duration', 0), sum(lengths))
     can_skip = bool(total and info.get('mac_sequence_known', True))
     state = task._frag
     state.seen(stream, total)
     decrypt = fd.decrypter(info)
     workers = max(1, min(4, fd.params.get('concurrent_fragment_downloads', 1)))
+    entities = {}
     pending = deque()
     digest = hashlib.sha256()
     written = 0
@@ -100,7 +118,7 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
         it = iter(fragments)
         while True:
             while len(pending) < workers and (fragment := next(it, None)) is not None:
-                pending.append((fragment, pool.submit(_read, fd, info, fragment)))
+                pending.append((fragment, pool.submit(_read, fd, info, fragment, entities)))
             if not pending:
                 break
             fragment, result = pending.popleft()
@@ -122,6 +140,14 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
                 state.known[key] = 'gone'
                 if state.failed(key, 'ok', 'gone') != 'skip':
                     raise MediaError('too_many_fragments')
+                # Keep the actual allowance local to the affected track.
+                # The user-facing estimate uses the maximum ratio across streams.
+                length = durations[index-1] if durations else duration(task) / total
+                if not hasattr(task, 'missing_by_track'):
+                    task.missing_by_track = Counter()
+                for kind in ('video', 'audio'):
+                    if info.get(kind[0] + 'codec') != 'none':
+                        task.missing_by_track[kind] += length
                 continue
             data = decrypt(fragment, data)
             if pack_func:

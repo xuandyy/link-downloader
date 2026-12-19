@@ -219,8 +219,11 @@ class Storage:
             with os.fdopen(self.create(candidate, 0o400), 'w+b') as copy:
                 fd = copy.fileno()
                 with os.fdopen(self.open(path), 'rb') as src:
-                    _copy(src.fileno(), fd)
-                validate(fd)
+                    expected = _copy(src.fileno(), fd)
+                # A decoder and its descendants never inherit a write-capable
+                # descriptor for the independent publication copy.
+                with os.fdopen(self.open(candidate), 'rb') as reader:
+                    validate(reader.fileno())
                 with _freeze(self.work):
                     stem, ext = os.path.splitext(name)
                     for n in range(1, 10001):
@@ -241,7 +244,14 @@ class Storage:
                                 or not os.path.samestat(os.stat(target, dir_fd=self.dest,
                                                               follow_symlinks=False), os.fstat(fd))):
                             raise MediaError('unknown_outcome')
-                        self.published = (target, self._own(os.dup(fd)), os.fstat(fd))
+                        stamp = os.fstat(fd)
+                        # chmod makes the published object writable. Do not
+                        # adopt a concurrent edit as the confirmation baseline.
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        if hashlib.file_digest(copy, 'sha256').digest() != expected:
+                            raise MediaError('unknown_outcome')
+                        self.published = (target, self._own(os.dup(fd)), stamp)
+                        self.confirm()
                         return result
                     raise MediaError('unsafe_destination')
         except OSError as exc:

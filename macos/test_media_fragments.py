@@ -159,3 +159,67 @@ class FragmentTest(unittest.TestCase):
         for path in foreign:
             self.assertEqual(path.read_bytes(), b'untouched')
         self.assertFalse(list(self.out.iterdir()))
+
+    def test_byte_ranges_share_one_entity(self):
+        root = self.samples.root
+        chunks = [(root / f'sample{i}.ts').read_bytes() for i in range(6)]
+        data = b''.join(chunks)
+        manifest = ['#EXTM3U', '#EXT-X-VERSION:4', '#EXT-X-TARGETDURATION:1',
+                    '#EXT-X-PLAYLIST-TYPE:VOD']
+        offset = 0
+        for chunk in chunks:
+            manifest.extend(['#EXTINF:1.0,', f'#EXT-X-BYTERANGE:{len(chunk)}@{offset}', 'object.ts'])
+            offset += len(chunk)
+        (root / 'range.m3u8').write_text('\n'.join([*manifest, '#EXT-X-ENDLIST', '']))
+        get = media_samples._Handler.do_GET
+
+        def serve(request):
+            if request.path != '/object.ts':
+                return get(request)
+            start, end = map(int, request.headers['Range'][6:].split('-'))
+            etag = '"v1"' if start == 0 else later
+            requests.append((start, request.headers.get('If-Range')))
+            request.send_response(206)
+            request.send_header('ETag', etag)
+            request.send_header('Content-Type', 'video/mp2t')
+            request.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
+            request.send_header('Content-Length', str(end - start + 1))
+            request.end_headers()
+            request.wfile.write(data[start:end+1])
+
+        with patch.object(media_samples._Handler, 'do_GET', serve):
+            for later in ('"v2"', 'W/"v1"', '"v1"'):
+                requests = []
+                self.item, = self.client.parse(self.samples.url('range.m3u8'))
+                result = self.run_task()
+                if later == '"v1"':
+                    self.check_movie(result)
+                    self.assertIn('"v1"', [tag for _, tag in requests])
+                else:
+                    self.assertEqual(result['status'], 'failed')
+                    self.assertFalse(list(self.out.iterdir()))
+
+    def test_dash_gaps_are_charged_only_to_the_affected_track(self):
+        for audio, gap, ok in ((6, 0, True), (6, 1, True), (5, 0, False)):
+            with self.subTest(audio=audio, gap=gap):
+                folder = self.samples.root / f'dash-{audio}-{gap}'
+                folder.mkdir()
+                subprocess.run([
+                    media_samples.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                    'testsrc2=size=160x90:rate=10:duration=6', '-f', 'lavfi', '-i',
+                    f'sine=duration={audio}', '-c:v', 'libx264', '-g', '10', '-c:a', 'aac',
+                    '-map', '0:v', '-map', '1:a', '-f', 'dash', '-seg_duration', '1',
+                    '-adaptation_sets', 'id=0,streams=v id=1,streams=a', 'manifest.mpd',
+                ], cwd=folder, check=True, timeout=12)
+                (folder / f'chunk-stream{gap}-00003.m4s').unlink()
+                self.item, = self.client.parse(self.samples.url(folder.name + '/manifest.mpd'))
+                self.out = self.client.home / folder.name
+                self.out.mkdir()
+                result = self.run_task()
+                if ok:
+                    self.check_movie(result)
+                    self.assertEqual(result['missingFragments'], 1)
+                    self.assertAlmostEqual(result['missingSeconds'], 1, delta=.2)
+                else:
+                    self.assertEqual(result['status'], 'failed')
+                    self.assertFalse(list(self.out.iterdir()))
