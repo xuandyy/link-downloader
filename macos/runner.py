@@ -6,30 +6,33 @@ import tempfile
 import time
 
 
-def _signal_group(pid, sig):
+def _signal_group(proc, sig, deadline):
     # On macOS a disappearing group can briefly report EPERM before ESRCH.
-    for attempt in range(2):
+    while True:
         try:
-            os.killpg(pid, sig)
+            os.killpg(proc.pid, sig)
             return True
         except ProcessLookupError:
             return False
         except PermissionError:
-            if attempt:
+            # Retry within this cleanup phase, never restart its grace period.
+            proc.poll()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise
-            time.sleep(.02)
+            time.sleep(min(.02, remaining))
 
 
 def _cleanup(proc, term_grace):
     # A leader may have exited while its descendants still own files or ports.
     for sig, grace in ((signal.SIGTERM, term_grace), (signal.SIGKILL, 2)):
-        if not _signal_group(proc.pid, sig):
+        deadline = time.monotonic() + grace
+        if not _signal_group(proc, sig, deadline):
             proc.wait()
             return
-        deadline = time.monotonic() + grace
         while time.monotonic() < deadline:
             proc.poll()  # Reap the leader so an empty group can disappear.
-            if not _signal_group(proc.pid, 0):
+            if not _signal_group(proc, 0, deadline):
                 proc.wait()
                 return
             time.sleep(.02)
