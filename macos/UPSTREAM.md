@@ -60,4 +60,8 @@ git merge --ff-only "$trial"
 
 ## 共享源码修改清单
 
-目前无共享业务或测试补丁。首次登记时替换本段，每项写明文件、修改原因、受影响平台、保护测试和移除条件。
+### Darwin 文件交付
+
+自 v2.9.2 起，上游的 [兜底实现](../pan/internal/fsutil/rename_other.go) 会拒绝 macOS 上的所有安全改名，网盘和种子无法正常交付。将 Darwin 从兜底条件排除，在 [Darwin 实现](../pan/internal/fsutil/rename_darwin.go) 中使用已有的 x/sys/unix 和 `RENAME_EXCL`，让系统原子检查目标并改名。Windows、Linux 的实现不变。文件系统不支持时返回错误，禁止退回先检查再覆盖式改名。此操作只保护目标，源文件归属仍由调用方核实。
+
+每次同步复核 [上游同名测试](../pan/internal/fsutil/rename_test.go) 和 [Mac 并发、目录与失效链接测试](../pan/internal/fsutil/rename_darwin_test.go)。上游提供等价的 Darwin 实现后，先用这些测试验证其行为，再移除本地实现和兜底条件改动。上游覆盖相同场景后再删重复测试。
