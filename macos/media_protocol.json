@@ -18,8 +18,37 @@
     "events": [{"event": "task", "taskId": "t1", "status": "progress", "progress": 0.5, "post": null, "post_eta": null}, {"event": "task", "taskId": "t1", "status": "delivered", "path": "/tmp/media/clip.mp4"}]
   },
   "cancel": {
-    "request": {"id": 103, "method": "cancel", "params": {"taskId": "t1"}},
+    "scenario": "独立示例。t2 是另一项仍在下载的任务。",
+    "request": {"id": 103, "method": "cancel", "params": {"taskId": "t2"}},
     "reply": {"id": 103, "result": {"accepted": true}},
-    "events": [{"event": "task", "taskId": "t1", "status": "cancelled"}]
+    "events": [{"event": "task", "taskId": "t2", "status": "cancelled"}]
+  },
+  "release": {
+    "request": {"id": 104, "method": "release", "params": {"resultId": "r1"}},
+    "reply": {"id": 104, "result": true}
+  },
+  "expired": {
+    "request": {"id": 105, "method": "release", "params": {"resultId": "r1"}},
+    "reply": {"id": 105, "error": {"code": "invalid_selection"}}
+  },
+  "cancelRejected": {
+    "request": {"id": 106, "method": "cancel", "params": {"taskId": "t1"}},
+    "reply": {"id": 106, "error": {"code": "invalid_task"}}
+  },
+  "busy": {
+    "scenario": "独立示例。已有解析尚未结束。",
+    "request": {"id": 107, "method": "parse", "params": {"url": "http://127.0.0.1/clip.mp4"}},
+    "reply": {"id": 107, "error": {"code": "busy"}}
+  },
+  "missingTool": {
+    "scenario": "独立示例。所选格式仍有效，受管工具缺失。",
+    "request": {"id": 108, "method": "download", "params": {"resultId": "r1", "formatId": "f1", "directory": "/tmp/media"}},
+    "reply": {"id": 108, "error": {"code": "missing_tool", "tool": "ffmpeg"}}
+  },
+  "interrupted": {
+    "scenario": "独立示例。在此项解析返回首条结果前关机。",
+    "request": {"id": 109, "method": "parse", "params": {"url": "http://127.0.0.1/manifest.mpd"}},
+    "reply": {"id": 109, "result": {"accepted": true}},
+    "events": [{"id": 109, "event": "parse_end", "count": 0, "code": "interrupted"}]
   }
 }

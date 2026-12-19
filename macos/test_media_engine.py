@@ -75,6 +75,59 @@ class MediaEngineTest(unittest.TestCase):
             {'id': None, 'error': {'code': 'invalid_request'}},
             {'id': 11, 'result': True}])
 
+    def test_ambiguous_shutdown_is_rejected_and_session_survives(self):
+        self.exchange('hello')
+        requests = [
+            b'{"id":1,"method":"release","method":"shutdown"}',
+            b'{"id":2,"id":3,"method":"shutdown"}',
+            b'{"id":4,"method":"shutdown","params":null,"params":{}}',
+            b'{"id":true,"method":"shutdown"}',
+            b'{"id":' + b'9' * 5000 + b',"method":"shutdown"}',
+            b'{"id":6,"method":"shutdown","params":{"future":NaN}}',
+            b'{"id":1.0,"method":"shutdown"}',
+            b'{"id":9007199254740992,"method":"shutdown"}',
+        ]
+        out, err = self.process.communicate(b'\n'.join(requests + [
+            b'{"id":7,"method":"shutdown","params":null}',
+            b'{"id":8,"method":"hello","params":{"major":1,"future":true}}',
+            b'{"id":9,"method":"shutdown"}',
+        ]) + b'\n', timeout=5)
+        self.assertEqual((self.process.returncode, err), (0, b''))
+        self.assertEqual([json.loads(line) for line in out.splitlines()],
+                         [{'id': None, 'error': {'code': 'invalid_request'}}] * len(requests) + [
+                             {'id': 7, 'error': {'code': 'invalid_request'}},
+                             dict(SAMPLES['hello']['reply'], id=8),
+                             {'id': 9, 'result': True}])
+
+    def test_real_request_examples(self):
+        from macos.media_samples import MediaSamples
+        samples = self.enterContext(MediaSamples())
+        self.exchange('hello')
+        self.process.stdin.write(json.dumps(dict(SAMPLES['parse']['request'],
+                                                 params=dict(url=samples.url('clip.mp4')))).encode() + b'\n')
+        self.process.stdin.flush()
+        buffer = bytearray()
+        while buffer.count(b'\n') < 3:
+            self.assertTrue(select.select([self.process.stdout], [], [], 10)[0])
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            self.assertTrue(chunk, 'EOF before parse_end')
+            buffer.extend(chunk)
+        ack, item, end = [json.loads(line) for line in buffer.splitlines()]
+        self.assertEqual(ack, SAMPLES['parse']['reply'])
+        self.assertEqual(end, SAMPLES['parse']['events'][-1])
+        self.assertTrue(item['formats'][0]['formatId'])
+        self.assertEqual(item['event'], 'item')
+        release = dict(SAMPLES['release']['request'], params=dict(resultId=item['resultId']))
+        self.process.stdin.write(json.dumps(release).encode() + b'\n')
+        expired = dict(SAMPLES['expired']['request'], params=dict(resultId=item['resultId']))
+        self.process.stdin.write(json.dumps(expired).encode() + b'\n')
+        cases = ['cancelRejected', 'shutdown']
+        out, err = self.process.communicate(
+            b''.join(json.dumps(SAMPLES[key]['request']).encode() + b'\n' for key in cases), timeout=5)
+        self.assertEqual((self.process.returncode, err), (0, b''))
+        self.assertEqual([json.loads(line) for line in out.splitlines()],
+                         [SAMPLES[key]['reply'] for key in ['release', 'expired', *cases]])
+
     def test_stalled_reader_disconnects(self):
         self.exchange('hello')
         os.set_blocking(self.process.stdin.fileno(), False)
