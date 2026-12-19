@@ -77,6 +77,30 @@ class RunnerTests(unittest.TestCase):
         self.assertGreaterEqual(len(calls), 2)
         self.assertEqual(len(set(calls)), 1)
 
+    def test_timeout_survives_group_probe_permission_race(self):
+        killpg = os.killpg
+        denials = []
+
+        def probe(pid, sig):
+            if sig == 0 and len(denials) < 3:
+                denials.append(pid)
+                raise PermissionError
+            killpg(pid, sig)
+
+        with patch.object(os, 'killpg', probe):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.execute([sys.executable, '-I', '-c', 'import time; time.sleep(5)'], timeout=.5)
+        self.assertTrue(denials)
+        with self.assertRaises(ProcessLookupError):
+            killpg(denials[0], 0)
+
+    def test_persistent_group_permission_error_is_reported(self):
+        # Use a command that exits on its own. Never strand a live child
+        # when simulating a process group we cannot signal.
+        with patch.object(os, 'killpg', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                run([sys.executable, '-I', '-c', 'pass'], cwd=self.cwd, env={}, timeout=3, term_grace=.1)
+
     def assert_reaped(self):
         self.assertTrue((self.cwd / 'term').exists(), 'SIGTERM was not delivered')
         for name in ('parent', 'child'):
