@@ -211,7 +211,7 @@ public struct MediaClient {
             case "resolve":
                 let url = try decoder.decode(Reply<Resolved>.self, from: line).result.url
                 guard !url.isEmpty else { throw ClientError.invalidMessage }
-            case "parse", "cancel":
+            case "parse", "cancel", "cover":
                 guard try decoder.decode(Reply<Acceptance>.self, from: line).result.accepted else {
                     throw ClientError.invalidMessage
                 }

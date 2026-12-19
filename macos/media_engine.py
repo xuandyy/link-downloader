@@ -1,5 +1,7 @@
 """Headless media protocol entry point."""
+import base64
 import json
+import queue
 import math
 import os
 from pathlib import Path
@@ -185,26 +187,88 @@ def frames(commands, replies, events):
                 raise ValueError('oversized frame')
 
 
-def parse_items(core, url, rid, events):
+PARSE_TIMEOUT = 90
+
+
+def parse_items(core, url, rid, events, slots):
     from macos.media_core import MediaError
-    end = dict(id=rid, event='parse_end', count=0)
+    # A timed-out extractor can return after the next request. Never let
+    # its old items consume a result slot or reach the new session.
+    lock = threading.Lock()
+    finished = False
+    count = 0
+
+    def finish(code=None):
+        nonlocal finished
+        with lock:
+            if finished:
+                return
+            finished = True
+            end = dict(id=rid, event='parse_end', count=count)
+            if code or not count:
+                end['code'] = code or 'empty_result'
+            events.update(end)
+
+    timer = threading.Timer(PARSE_TIMEOUT, finish, args=('timeout',))
+    timer.start()
     try:
-        for item in core.parse(url):
-            events.update(dict(item, id=rid, event='item'))
-            end['count'] += 1
-        if not end['count']:
-            end['code'] = 'empty_result'
+        for item, video, formats in core.parse(url):
+            with lock:
+                if finished:
+                    return
+                core.retain(item['resultId'], video, formats)
+                events.update(dict(item, id=rid, event='item'))
+                count += 1
+        finish()
     except MediaError as exc:
-        end['code'] = exc.code
+        finish(exc.code)
     except Exception:
-        end['code'] = 'parse_failed'
-    events.update(end)
+        finish('parse_failed')
+    finally:
+        timer.cancel()
+        slots.release()
+
+
+class Covers:
+    """Bound both slow hosts and the amount of artwork queued for a session."""
+    def __init__(self, core, events):
+        self.core = core
+        self.jobs = queue.Queue(maxsize=64)
+        self.events = events
+        self.workers = 0
+
+    def request(self, rid, result_id):
+        try:
+            self.jobs.put_nowait((rid, result_id))
+        except queue.Full:
+            from macos.media_core import MediaError
+            raise MediaError('busy') from None
+        if self.workers < 4:
+            threading.Thread(target=self.run, daemon=True).start()
+            self.workers += 1
+
+    def run(self):
+        from macos.media_requests import fetch_cover
+        while True:
+            rid, result_id = self.jobs.get()
+            data = None
+            try:
+                url = self.core.cover_url(result_id)
+                image = fetch_cover(url) if supported(url) else None
+                if image and len(image) <= 512 * 1024:
+                    data = base64.b64encode(image).decode('ascii')
+            except Exception:
+                pass  # An expired result or unavailable thumbnail needs only a placeholder.
+            self.events.update(dict(id=rid, event='cover', resultId=result_id, data=data))
 
 
 def serve(core, commands, replies, events, tools):
     os.set_blocking(replies.fileno(), False)
     from macos.media_core import MediaError
     ready = False
+    covers = Covers(core, events)
+    # One active parser plus at most one still unwinding after timeout.
+    slots = threading.BoundedSemaphore(2)
     for line in frames(commands, replies, events):
         if len(line) > 1_048_576 or not line.endswith(b'\n'):
             raise ValueError('invalid frame')
@@ -265,6 +329,17 @@ def serve(core, commands, replies, events, tools):
                     reply['result'] = True
                 except MediaError as exc:
                     error = exc.code
+        elif method == 'cover':
+            result_id = params.get('resultId')
+            if not isinstance(result_id, str):
+                error = 'invalid_request'
+            else:
+                try:
+                    core.cover_url(result_id)
+                    covers.request(rid, result_id)
+                    reply['result'] = {'accepted': True}
+                except MediaError as exc:
+                    error = exc.code
         elif method == 'resolve':
             try:
                 reply['result'] = dict(url=resolve(params.get('text')))
@@ -274,11 +349,14 @@ def serve(core, commands, replies, events, tools):
             url = params.get('url')
             if not supported(url):
                 error = 'unsupported_url'
+            elif not slots.acquire(blocking=False):
+                error = 'busy'
             elif not events.begin_parse(rid):
+                slots.release()
                 error = 'busy'
             else:
                 reply['result'] = {'accepted': True}
-                parser = threading.Thread(target=parse_items, args=(core, url, rid, events), daemon=True)
+                parser = threading.Thread(target=parse_items, args=(core, url, rid, events, slots), daemon=True)
                 parser.start()
         else:
             error = 'unknown_method'
