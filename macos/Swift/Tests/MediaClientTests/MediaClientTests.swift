@@ -43,3 +43,147 @@ extension MediaClientTests {
         XCTAssertEqual(ids, [17, 72])
     }
 }
+
+extension MediaClientTests {
+    private func fixture(_ script: String) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder.appendingPathComponent("macos"), withIntermediateDirectories: true)
+        addTeardownBlock { try fm.removeItem(at: folder) }
+        try fm.createSymbolicLink(at: folder.appendingPathComponent(".venv-macos"),
+                                  withDestinationURL: root.appendingPathComponent(".venv-macos"))
+        try script.write(to: folder.appendingPathComponent("macos/media_engine.py"),
+                         atomically: true, encoding: .utf8)
+        return folder
+    }
+
+    func testRejectsWrongAcknowledgement() throws {
+        for ack in [#"{"id":999,"result":true}"#, #"{"id":23,"result":1}"#] {
+            let folder = try fixture("""
+            input()
+            print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
+            input()
+            print('\(ack)')
+            """)
+            let pipe = Pipe()
+            try pipe.fileHandleForWriting.close()
+            XCTAssertThrowsError(try MediaClient(root: folder).run(input: pipe.fileHandleForReading) { _ in })
+        }
+    }
+}
+
+extension MediaClientTests {
+    func testKilledEngineAndExplicitRestart() throws {
+        let folder = try fixture("""
+        import os, signal, subprocess, pathlib
+        if os.getpgrp() != os.getpid():
+            os.setpgid(0,0)
+        input()
+        print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
+        marker = pathlib.Path("helper")
+        if not marker.exists():
+            helper = subprocess.Popen(["/bin/sleep", "10"], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            marker.write_text(str(helper.pid))
+            os.kill(os.getpid(), signal.SIGKILL)
+        input()
+        print('{"id":23,"result":true}')
+        """)
+        let client = MediaClient(root: folder)
+        let pipe = Pipe()
+        var first = 0
+        XCTAssertThrowsError(try client.run(input: pipe.fileHandleForReading) { _ in first += 1 })
+        XCTAssertEqual(first, 1)
+        let pid = try XCTUnwrap(Int32(String(contentsOf: folder.appendingPathComponent("helper"), encoding: .utf8)))
+        for _ in 0..<100 where kill(pid, 0) == 0 { usleep(10000) }
+        XCTAssertEqual(kill(pid, 0), -1)
+        try pipe.fileHandleForWriting.close()
+        var second = 0
+        try client.run(input: pipe.fileHandleForReading) { _ in second += 1 }
+        XCTAssertEqual(second, 2)
+    }
+}
+
+extension MediaClientTests {
+    func testConcurrentTraffic() throws {
+        let folder = try fixture("""
+        import threading, pathlib
+        import signal
+        signal.alarm(10)
+        input()
+        print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
+        def send():
+            for n in range(2048):
+                print('{"event":"test","text":"'+'a'*512+'"}')
+            print('{"event":"done"}', flush=True)
+        thread = threading.Thread(target=send)
+        thread.start()
+        thread.join(3)
+        if thread.is_alive(): pathlib.Path("blocked").touch()
+        input()
+        thread.join()
+        input()
+        print('{"id":23,"result":true}')
+        """)
+        let file = folder.appendingPathComponent("requests")
+        try ("{\"id\":1,\"method\":\"test\",\"value\":\"" + String(repeating: "a", count: 500000) + "\"}\n")
+            .write(to: file, atomically: true, encoding: .utf8)
+        let input = try FileHandle(forReadingFrom: file)
+        defer { try? input.close() }
+        var received = 0
+        try MediaClient(root: folder).run(input: input) { _ in received += 1 }
+        XCTAssertEqual(received, 2051)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("blocked").path))
+    }
+}
+
+extension MediaClientTests {
+    func testAckRequiresActualExit() throws {
+        let folder = try fixture("""
+        import os, time
+        input()
+        print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
+        input()
+        print('{"id":23,"result":true}', flush=True)
+        os.close(1)
+        time.sleep(4)
+        """)
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.close()
+        XCTAssertThrowsError(try MediaClient(root: folder).run(input: pipe.fileHandleForReading) { _ in })
+    }
+}
+
+extension MediaClientTests {
+    func testInvalidShutdownDoesNotReachEngine() throws {
+        for command in [#"{"id":-1,"method":"shutdown"}"#,
+                        #"{"id":3.0,"method":"shutdown"}"#,
+                        #"{"id":42,"method":"shutdown","params":null}"#] {
+            let folder = try fixture("""
+            input()
+            print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
+            input()
+            print('{"id":23,"result":true}')
+            """)
+            let pipe = Pipe()
+            try pipe.fileHandleForWriting.write(contentsOf: Data((command + "\n").utf8))
+            var replies = 0
+            XCTAssertThrowsError(try MediaClient(root: folder).run(input: pipe.fileHandleForReading) { _ in
+                replies += 1
+            })
+            XCTAssertEqual(replies, 1)
+        }
+    }
+
+    func testFinalRequestWithoutNewline() throws {
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.write(contentsOf: Data(#"{"id":72,"method":"shutdown"}"#.utf8))
+        try pipe.fileHandleForWriting.close()
+        var ids = [Int]()
+        try MediaClient(root: root).run(input: pipe.fileHandleForReading) { line in
+            let message = try JSONSerialization.jsonObject(with: line) as! NSDictionary
+            ids.append(message["id"] as! Int)
+        }
+        XCTAssertEqual(ids, [17, 72])
+    }
+}
