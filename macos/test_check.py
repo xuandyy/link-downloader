@@ -27,6 +27,7 @@ class CheckTest(unittest.TestCase):
             ('check', 'CheckTest.test_failure_and_mixed'),
             ('runner', 'RunnerTests.test_timeout_kills_stubborn_descendant_but_spares_sibling'),
             ('media_tools', 'MediaToolsTest.test_check_does_not_install'),
+            ('media_engine', 'MediaEngineTest.test_shutdown_without_eof'),
             ('extra', 'Example.test_new'),
         ):
             cls, method = case.split('.')
@@ -60,7 +61,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 5', result.stdout)
+        self.assertIn('Mac 通过 6', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -86,6 +87,12 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn('ImportError', result.stdout)
         self.assertNotIn('secret', result.stdout + result.stderr)
+
+    def test_missing_media_protocol_suite(self):
+        (self.root / "macos/test_media_engine.py").unlink()
+        result = self.check("", "mac")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("test_media_engine", result.stdout)
 
     def test_missing_mac_module_or_critical_method(self):
         path = self.root / 'macos/test_runner.py'
@@ -121,8 +128,8 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 5', result.stdout)
-        for name in ('bootstrap', 'check', 'media_tools', 'runner', 'extra'):
+        self.assertIn('Mac 通过 6', result.stdout)
+        for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'extra'):
             self.assertEqual(result.stdout.count('== Mac test_' + name + ' =='), 1)
         self.assertTrue(any('app_update' in line for line in self.calls()))
         tags = runpy.run_path(str(self.root / 'tools/release_check.py'))['TAGS']

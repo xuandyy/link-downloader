@@ -1,0 +1,10 @@
+{
+  "hello": {
+    "request": {"id": 17, "method": "hello", "params": {"major": 1}},
+    "reply": {"id": 17, "result": {"major": 1, "capabilities": []}}
+  },
+  "shutdown": {
+    "request": {"id": 23, "method": "shutdown", "params": {}},
+    "reply": {"id": 23, "result": true}
+  }
+}

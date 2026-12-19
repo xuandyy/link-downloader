@@ -2,9 +2,20 @@
 
 > **长期维护** · 这里写当前可用能力、运行方法和交接。不复制任务清单或会话日志。阶段变化或留下未完工作时替换交接。命令变化时同步改示例。
 
-## 当前交接 · Phase 0.5 已完成，准备 Phase 1
+## 当前交接 · Phase 1 媒体引擎集成
 
-从 `codex/macos` 接手。先读 [规则](../AGENTS.md)、[媒体引擎集成规格](specs/01-media-engine-integration.md) 和 [父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)，核对 [M01 握手与退出](https://github.com/xuandyy/link-downloader/issues/10) 的负责人和前置任务。仍无 Swift 工程和常驻媒体进程，不使用真实账号和 Cookie。
+从 `codex/macos` 接手。先读 [规则](../AGENTS.md)、[媒体引擎集成规格](specs/01-media-engine-integration.md) 和 [父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)，核对 [M02 Swift 客户端](https://github.com/xuandyy/link-downloader/issues/11) 和 [M03 匿名隔离](https://github.com/xuandyy/link-downloader/issues/12) 的负责人及前置任务。尚无 Swift 工程，不使用真实账号和 Cookie。
+
+[M01 引擎](media_engine.py) 仅支持握手与退出。由仓库根目录运行以下命令，预期按顺序收到[共享样例](media_protocol.json)中的两行回复。输入关闭也会正常退出。
+
+```sh
+.venv-macos/bin/python -I -S -B macos/media_engine.py <<'JSON'
+{"id":17,"method":"hello","params":{"major":1}}
+{"id":23,"method":"shutdown","params":{}}
+JSON
+```
+
+标准输入输出独占 UTF-8 逐行 JSON，诊断走标准错误。主版本为 1，空能力列表表示尚未接入媒体业务。当前用 `-I -S` 隔离 Python 环境并禁用第三方包加载。M03 接入核心时需重新评估启动参数。M04 前仅发送样例支持的请求，尚无版本拒绝和未知命令错误回复。单跑协议测试用 `.venv-macos/bin/python -B -m unittest macos.test_media_engine`。
 
 上游基线为 v2.9.2（`3347acc`）。[共享补丁清单](UPSTREAM.md#共享源码修改清单) 登记了 Darwin 防覆盖改名。Phase 1 接入时注意以下行为。
 
@@ -30,7 +41,7 @@ Apple Silicon 原生环境需要 Git、PATH 中的 python3、Python 3.13（含 v
 - **隔离** 每个克隆或工作树单独初始化，不复制虚拟环境。测试使用临时 HOME、APPDATA、TMPDIR 和离屏 Qt，清除代理变量并设置大小写 NO_PROXY 通配值，仅影响测试子进程。绕过代理不等于网络防火墙。Node.js 用于 test_v8_head，缺失属于环境异常。
 - **结果** 返回 0 表示通过，1 表示行为失败，2 表示环境或运行器异常（含混合故障），130 表示用户中断。每条命令单独管理进程组，超时或中断时先请求退出再强制清理。检查输出脱敏汇总、测试标识及耗时。上游关键用例依赖 VD-OK，平台跳过仅接受已知 Windows 原因。Mac 专项核对关键方法的实际成功记录，跳过即报错。
 
-## 当前验证基线
+## Phase 1 开发前验证基线
 
 2026-12-19，v2.9.2 合并提交 `69d076c`，Darwin 补丁 `477f28d`。Apple Silicon、Python 3.13.18、Go 1.27.5、Node.js 26.15.0、受管 FFmpeg/ffprobe 9.1。测试体系加固后在同一工作树复验。以下耗时为单次实测，快速与专项的用例在完整检查中只运行一次。
 
