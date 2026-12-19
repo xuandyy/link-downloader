@@ -20,8 +20,8 @@ M1–M3 是产品目标。旧 [Phase 1](https://github.com/xuandyy/link-download
 
 | 顺序 | 这一段做什么 | 何时停止或转入下一段 |
 |---|---|---|
-| [Phase 2A 模拟窗口](https://github.com/xuandyy/link-downloader/milestone/3) | 对照原作者两端走查交互，再用 SwiftUI 和必要的 AppKit 展示虚构解析结果、格式选择、进度与处理状态。 | 在同一窗口取消一项，另一项完成，能区分失败、带缺片提示的完成和结果未知。此时停止扩充界面，回到 R11。 |
-| Phase 1 引擎修复与重验 | 先修 Swift 常驻内存 R11，补对应的 R13 关键回归，再做简短集成评估。其余修复依真实前置推进。 | 按[现行决定](specs/01-file-safety-draft.md)解决阻塞，R14 集成、R15 独立重验。维护者许可后才能接入。 |
+| [Phase 2A 模拟窗口](https://github.com/xuandyy/link-downloader/milestone/3) | 对照原作者两端走查交互，再用 SwiftUI 和必要的 AppKit 展示虚构解析结果、格式选择、进度与处理状态。 | 在同一窗口取消一项，另一项完成，能区分失败、带缺片提示的完成和结果未知。模拟窗口已验收，保持模拟边界。 |
+| [Phase 1 引擎修复与重验](README.md#phase-1-引擎重验) | Swift CLI 驱动匿名引擎，验证常驻稳定性、通信与进程、下载及成品安全。 | 已按[冻结决定](specs/01-file-safety-draft.md)通过 R14 集成、R15 独立重验及维护者验收。真实接入另行授权。 |
 | Phase 2B 真实接入 | 窗口复用 Swift 媒体客户端，先在受控临时环境验证本地样本，再按授权验证实际场景。 | 选项、成品、取消、异常退出及断连结果与磁盘和进程实况一致。 |
 | Phase 2C 独立启动 | 从独立应用加载所需资源、解释器和工具，验证脱离开发工作目录后仍能运行。 | 维护者从 Finder 冷启动，走完 M1 下载流程。 |
 
