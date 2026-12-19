@@ -404,6 +404,8 @@ if '--package-path' in sys.argv:
         'LiveSessionTests.WindowIntegrationTests testRealSelectionAndPublication',
         'LiveSessionTests.WindowIntegrationTests testBothFormatsStayBound',
         'LiveSessionTests.WindowIntegrationTests testCancelWhilePeerDelivers',
+        'LiveSessionTests.WindowIntegrationTests testCancelFirstOfTwoActiveTransfers',
+        'LiveSessionTests.WindowIntegrationTests testCancelSecondOfTwoActiveTransfers',
         'LiveSessionTests.WindowIntegrationTests testDisconnectPreservesOnlyConfirmedOutcomes',
         'LiveSessionTests.WindowIntegrationTests testGapIsVisibleOnlyOnAffectedFile',
         'LiveSessionTests.WindowIntegrationTests testChangeDirectoryAndCopyWithoutReplacing',
