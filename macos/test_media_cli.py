@@ -75,3 +75,53 @@ class CLITest(unittest.TestCase):
         self.assertNotEqual(self.cli.wait(timeout=10), 0)
         self.assertIn(b'unknown_outcome', self.cli.stderr.read())
         self.assert_gone(pid)
+
+    def send(self, method, **params):
+        self.sequence = getattr(self, 'sequence', 100) + 1
+        request = dict(id=self.sequence, method=method, params=params)
+        self.cli.stdin.write(json.dumps(request).encode() + b'\n')
+        return self.sequence
+
+    def test_unsupported_link(self):
+        rid = self.send('parse', url='file:///fake')
+        self.assertEqual(self.receive(), {'id': rid, 'error': {'code': 'unsupported_url'}})
+
+    def samples(self):
+        from macos.media_samples import MediaSamples
+        return self.enterContext(MediaSamples())
+
+    def parse(self, url):
+        rid = self.send('parse', url=url)
+        self.assertEqual(self.receive(), {'id': rid, 'result': {'accepted': True}})
+        items = []
+        while True:
+            message = self.receive()
+            self.assertEqual(message['id'], rid)
+            if message['event'] == 'parse_end':
+                self.assertNotIn('code', message)
+                self.assertEqual(message['count'], len(items))
+                return items
+            self.assertEqual(message['event'], 'item')
+            self.assertTrue(message['formats'][0]['formatId'])
+            self.assertTrue(message['resultId'])
+            items.append(message)
+
+    def test_parse(self):
+        item, = self.parse(self.samples().url('clip.mp4'))
+        self.assertTrue(item['title'])
+
+    def test_multi_and_release(self):
+        first, second = self.parse(self.samples().url('multi.html'))
+        self.assertNotEqual(first['resultId'], second['resultId'])
+        rid = self.send('release', resultId=first['resultId'])
+        self.assertEqual(self.receive(), dict(id=rid, result=True))
+        rid = self.send('release', resultId=first['resultId'])
+        self.assertEqual(self.receive(), dict(id=rid, error=dict(code='invalid_selection')))
+
+    def test_empty_selection(self):
+        samples = self.samples()
+        (samples.root / 'empty.html').write_text('<title>No media</title>')
+        rid = self.send('parse', url=samples.url('empty.html'))
+        self.assertTrue(self.receive()['result']['accepted'])
+        end = self.receive()
+        self.assertEqual(end, dict(id=rid, event='parse_end', count=0, code='parse_failed'))

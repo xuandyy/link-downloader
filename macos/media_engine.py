@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import select
 import time
+from urllib.parse import urlsplit
 
 
 def write_frame(fd, message):
@@ -20,8 +21,20 @@ def write_frame(fd, message):
             continue
 
 
+def supported(url):
+    if not isinstance(url, str) or any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme in ('http', 'https') and bool(parts.hostname)
+                and parts.username is None and parts.port != 0)
+    except ValueError:
+        return False
+
+
 def serve(core, commands, replies):
     os.set_blocking(replies.fileno(), False)
+    from macos.media_core import MediaError
     ready = False
     while line := commands.readline(1_048_577):
         if len(line) > 1_048_576 or not line.endswith(b'\n'):
@@ -51,6 +64,30 @@ def serve(core, commands, replies):
             reply['result'] = True
         elif not ready:
             error = 'handshake_required'
+        elif method == 'release':
+            if not isinstance(params.get('resultId'), str):
+                error = 'invalid_request'
+            else:
+                try:
+                    core.release(params['resultId'])
+                    reply['result'] = True
+                except MediaError as exc:
+                    error = exc.code
+        elif method == 'parse':
+            url = params.get('url')
+            if not supported(url):
+                error = 'unsupported_url'
+            else:
+                write_frame(replies.fileno(), {'id': rid, 'result': {'accepted': True}})
+                reply.update(event='parse_end', count=0)
+                try:
+                    for item in core.parse(url):
+                        write_frame(replies.fileno(), dict(item, id=rid, event='item'))
+                        reply['count'] += 1
+                    if not reply['count']:
+                        reply['code'] = 'empty_result'
+                except MediaError as exc:
+                    reply['code'] = exc.code
         else:
             error = 'unknown_method'
         if error:

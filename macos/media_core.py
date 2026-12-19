@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import tempfile
+from uuid import uuid4
 
 
 TOOLS = Path(__file__).resolve().parents[1] / 'ffmpeg'
@@ -19,9 +20,10 @@ def _disabled(*args, **kwargs):
 
 class MediaCore:
     """One instance per dedicated interpreter. Never import app before isolation."""
-    capabilities = ['anonymous']
+    capabilities = ["anonymous", "parse", "release"]
 
     def __init__(self):
+        self.results = {}
         self.home = tempfile.TemporaryDirectory(prefix='link-anonymous-')
         home = self.home.name
         os.environ.clear()
@@ -54,3 +56,36 @@ class MediaCore:
 
     def close(self):
         self.home.cleanup()
+
+    def parse(self, url):
+        from app import core
+        # The GUI parser has no completion callback. Use the same synchronous
+        # extractor and quality builder so a playlist has exactly one end.
+        try:
+            options = core.base_options(self.settings, core._Logger())
+            options.update(playlistend=64, cachedir=False)
+            info = core.extract(options, url)
+        except Exception as exc:
+            raise MediaError('parse_failed') from exc
+        entries = info.get('entries') if info.get('_type') == 'playlist' else [info]
+        for item in (entries or [])[:64]:
+            if not item or item.get('is_live') or item.get('_type', 'video') != 'video':
+                continue
+            choices = [option for option in core.build_options(item, self.settings.codec_preference)
+                       if option.kind in ('video', 'audio') and not option.convert]
+            if not choices:
+                continue
+            title = item.get('title') or item.get('id') or 'Media'
+            video = core.ParsedVideo(url, item, title, core.platform_name(item),
+                                     item.get('duration') or 0, item.get('uploader') or '', choices)
+            result_id = uuid4().hex
+            formats = {uuid4().hex: option for option in choices}
+            if len(self.results) >= 64:
+                del self.results[next(iter(self.results))]
+            self.results[result_id] = video, formats
+            yield dict(resultId=result_id, title=title,
+                       formats=[dict(formatId=key, label=option.label) for key, option in formats.items()])
+
+    def release(self, result_id):
+        if self.results.pop(result_id, None) is None:
+            raise MediaError('invalid_selection')

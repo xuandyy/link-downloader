@@ -9,7 +9,7 @@ final class MediaClientTests: XCTestCase {
     func testRealHandshake() throws {
         let samples = try JSONSerialization.jsonObject(
             with: Data(contentsOf: root.appendingPathComponent("macos/media_protocol.json"))
-        ) as! [String: [String: NSDictionary]]
+        ) as! [String: [String: Any]]
         var replies = [NSDictionary]()
         let pipe = Pipe()
         try pipe.fileHandleForWriting.close()
@@ -18,8 +18,8 @@ final class MediaClientTests: XCTestCase {
         }
         XCTAssertEqual(replies.count, 2)
         guard replies.count == 2 else { return }
-        XCTAssertEqual(replies[0], samples["hello"]?["reply"])
-        XCTAssertEqual(replies[1], samples["shutdown"]?["reply"])
+        XCTAssertEqual(replies[0], samples["hello"]?["reply"] as? NSDictionary)
+        XCTAssertEqual(replies[1], samples["shutdown"]?["reply"] as? NSDictionary)
     }
 }
 
@@ -185,5 +185,29 @@ extension MediaClientTests {
             ids.append(message["id"] as! Int)
         }
         XCTAssertEqual(ids, [17, 72])
+    }
+}
+
+extension MediaClientTests {
+    func testParseEventsAndSelection() throws {
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/media_protocol.json"))
+        struct Sample: Decodable {
+            let reply: ParseEvent
+            let events: [ParseEvent]
+        }
+        struct Samples: Decodable { let parse: Sample }
+        let sample = try JSONDecoder().decode(Samples.self, from: data).parse
+        guard case .accepted(id: 101) = sample.reply,
+              sample.events.count == 2,
+              case .item(id: 101, let item) = sample.events[0],
+              case .finished(id: 101, count: 1, code: nil) = sample.events[1]
+        else { return XCTFail("Unexpected parse sequence") }
+        XCTAssertEqual(item.title, "Clip")
+        let format = try XCTUnwrap(item.formats.first)
+        XCTAssertEqual(format.label, "MP4")
+        let selection = try XCTUnwrap(item.select(formatId: format.formatId))
+        XCTAssertEqual(selection.resultId, "r1")
+        XCTAssertEqual(selection.formatId, "f1")
+        XCTAssertNil(item.select(formatId: "expired"))
     }
 }

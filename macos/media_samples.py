@@ -1,0 +1,53 @@
+"""Disposable loopback fixtures for the real media CLI."""
+from contextlib import ExitStack
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+
+FFMPEG = Path(__file__).resolve().parents[1] / 'ffmpeg/ffmpeg'
+
+
+class _Handler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        try:
+            super().do_GET()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # Probing clients may close after reading a prefix.
+
+
+class MediaSamples:
+    def __enter__(self):
+        with ExitStack() as stack:
+            self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            subprocess.run([
+                str(FFMPEG), '-nostdin', '-v', 'error',
+                '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12:duration=2',
+                '-f', 'lavfi', '-i', 'sine=duration=2',
+                '-c:v', 'libx264', '-c:a', 'aac', '-movflags', '+faststart', 'clip.mp4',
+            ], cwd=self.root, check=True, timeout=15)
+            shutil.copyfile(self.root / 'clip.mp4', self.root / 'other.mp4')
+            (self.root / 'multi.html').write_text(
+                '<title>Clips</title><video src="/clip.mp4"></video>'
+                '<video src="/other.mp4"></video>', encoding='utf-8')
+            handler = partial(_Handler, directory=str(self.root))
+            server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), handler))
+            self.port = server.server_port
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+            self.resources = stack.pop_all()
+        return self
+
+    def url(self, name):
+        return f'http://127.0.0.1:{self.port}/{name}'
+
+    def __exit__(self, *args):
+        self.resources.close()
