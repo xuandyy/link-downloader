@@ -53,7 +53,8 @@ class CheckTest(unittest.TestCase):
              'test_occupied_before_delivery test_replaced_merge_input '
              'test_replaced_before_network_retry test_no_unsafe_range_fallback '
              'test_directory_replaced_during_transfer test_changed_prefix_during_transfer'),
-            ('media_concurrency', 'ConcurrencyTest.test_cancel_after_real_mux_write '
+            ('media_concurrency', 'ConcurrencyTest.test_mux_output_cannot_be_reopened_for_writing '
+                                  'test_cancel_after_real_mux_write '
                                   'test_failed_task_does_not_stop_peer'),
             ('media_storage',
              'StorageTest.test_same_inode_edit_before_confirmation test_validation_only_inherits_read_access '
@@ -125,7 +126,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 104', result.stdout)
+        self.assertIn('Mac 通过 105', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -231,7 +232,7 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 104', result.stdout)
+        self.assertIn('Mac 通过 105', result.stdout)
         for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli',
                      'media_storage', 'media_transfer', 'media_selection', 'media_fragments', 'media_concurrency',
                      'media_validation', 'media_lifecycle', 'extra'):

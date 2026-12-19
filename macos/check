@@ -62,6 +62,7 @@ MAC_REQUIRED = {
         "CLITest.test_changed_prefix_during_transfer",
     ),
     "test_media_concurrency": (
+        "ConcurrencyTest.test_mux_output_cannot_be_reopened_for_writing",
         "ConcurrencyTest.test_cancel_after_real_mux_write",
         "ConcurrencyTest.test_failed_task_does_not_stop_peer",
     ),

@@ -117,7 +117,9 @@ class _OwnedFiles(TaskFiles):
                     raise MediaError('content_changed')
                 args.extend(['-protocol_whitelist', 'fd', '-fd', str(fd), '-i', 'fd:'])
                 handles.append(fd)
-            output = own(self.storage.create(target))
+            # Only the inherited handle may write before the muxer exits.
+            # No pathname writer can supply the bytes we are about to hash.
+            output = own(self.storage.create(target, 0o400))
             container = Path(target).suffix[1:].lower()
             fmt = {'m4a': 'ipod', 'mkv': 'matroska', 'ts': 'mpegts'}.get(container, container)
             args += [*maps, '-c', 'copy', '-strict', 'unofficial', '-f', fmt, '-fd', str(output), 'fd:']

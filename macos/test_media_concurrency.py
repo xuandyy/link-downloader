@@ -114,3 +114,56 @@ PY
         self.assertEqual(list(folder.iterdir()), [target])
         self.assertEqual(target.read_bytes(), (samples.root / 'slow.mp4').read_bytes())
         self.assertEqual(part.read_bytes(), b'personal')
+
+    def test_mux_output_cannot_be_reopened_for_writing(self):
+        """Hold the real muxer result before the wrapper hands it back."""
+        c = self.client
+        root = c.isolated_tools()
+        tools = root / 'ffmpeg'
+        (tools / 'ffprobe').symlink_to(test_media_cli.ROOT / 'ffmpeg/ffprobe')
+        for name in ('ffmpeg', 'ffprobe'):
+            (tools / (name + '.exe')).symlink_to(name)
+        marker = root / 'done'
+        gate = root / 'release'
+        binary = shlex.quote(str(test_media_cli.ROOT / 'ffmpeg/ffmpeg'))
+        wrapper = tools / 'ffmpeg'
+        wrapper.write_text(f"""#!/bin/sh
+case " $* " in
+  *" -i "*" -i "*)
+    {binary} "$@" || exit 1
+    echo ok > {shlex.quote(str(marker))}
+    for n in {{1..150}}; do
+        [ -e {shlex.quote(str(gate))} ] && exit 0
+        /bin/sleep 0.05
+    done
+    exit 1 ;;
+esac
+exec {binary} "$@"
+""")
+        wrapper.chmod(0o700)
+        c.start(root)
+        samples = c.samples()
+        item, = c.parse(samples.dash())
+        out = c.home / 'result'
+        out.mkdir()
+        task = c.download(item, out)
+        deadline = time.monotonic() + 8
+        while not marker.exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        output, = [p for p in c.staging.rglob('*.mp4') if '.f0.' not in p.name]
+        expected = output.read_bytes()
+        replacement = (samples.root / 'clip.mp4').read_bytes()
+        self.assertNotEqual(expected, replacement)
+        try:
+            with self.assertRaises(PermissionError):
+                output.write_bytes(replacement)
+        finally:
+            gate.touch()
+        while (last := c.receive())['status'] == 'progress':
+            self.assertEqual(last['taskId'], task)
+        self.assertEqual(last['taskId'], task)
+        self.assertEqual(last['status'], 'delivered')
+        self.assertEqual(Path(last['path']).read_bytes(), expected)
+        self.assertFalse(list(c.staging.iterdir()))
+        self.shutdown()
