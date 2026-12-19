@@ -48,7 +48,9 @@ def install(current):
                                        downloaded_bytes=done, total_bytes=total,
                                        elapsed=time.monotonic() - start), info)
 
-        with task.files.open_part(tmp, 'wb') as out, request() as first:
+        # A refused initial request can trigger upstream URL renewal. Do not
+        # reserve a part name until we actually have a response to write.
+        with request() as first, task.files.open_part(tmp, 'wb') as out:
             if first.status != 200 or first.headers.get('Content-Encoding', 'identity') != 'identity':
                 raise MediaError('invalid_response')
             total = int(first.headers.get('Content-Length') or 0)

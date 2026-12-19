@@ -18,6 +18,7 @@ def controlled_root(root: Path, settings: Path):
     (root / 'macos/media_engine.py').write_text(f"""
 import json, os, plistlib, socket, sys
 from pathlib import Path
+os.environ['TMPDIR'] = str(Path.cwd())
 sys.path.insert(0, {str(test_media_cli.ROOT)!r})
 from macos import media_engine, media_proxy
 
@@ -142,6 +143,7 @@ class NetworkTest(unittest.TestCase):
                             dict(SOCKSEnable=1), dict(HTTPEnable=1),
                             dict(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=self.first, HTTPUser=True),
                             dict(HTTPEnable=1, HTTPProxy='fake:fixture@127.0.0.1', HTTPPort=self.first),
+                            dict(HTTPEnable=1, HTTPProxy='::1%name:secret@host', HTTPPort=self.first),
                             dict(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=0)):
             with self.subTest(keys=list(unsupported)):
                 self.configure(**unsupported)
@@ -184,3 +186,116 @@ class NetworkTest(unittest.TestCase):
             for path in ('oversize', 'auth', 'blocked', 'wrong-format'):
                 self.assertIsNone(media_requests.fetch_cover(self.url(path)))
             self.assertFalse(any(row[1] == '/secret' for row in self.seen))
+
+    def transfer(self, item):
+        out = self.client.home / 'out'
+        out.mkdir(exist_ok=True)
+        task = self.client.download(item, out)
+        while True:
+            event = self.client.receive()
+            self.assertEqual(task, event['taskId'])
+            if event['status'] != 'progress':
+                return event
+
+    def test_download_failure(self):
+        item, = self.client.parse(self.url('movie.mp4'))
+        self.configure(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=self.second)
+        self.routes['/movie.mp4'] = lambda h: h.send_error(407)
+        event = self.transfer(item)
+        self.assertEqual(self.seen[-1][0], 'second')
+        self.assertEqual(event['status'], 'failed')
+        self.assertEqual(event['code'], 'proxy_unsupported')
+        self.configure(ProxyAutoDiscoveryEnable=1)
+        self.seen.clear()
+        self.assertEqual(self.transfer(item)['code'], 'proxy_unsupported')
+        self.assertFalse(self.seen)
+        self.assertFalse(list((self.client.home / 'out').iterdir()))
+
+    def test_download_snapshot(self):
+        samples = self.client.samples()
+        samples.url('slow.mp4')
+        movie = (samples.root / 'slow.mp4').read_bytes()
+        item, = self.client.parse(self.url('movie.mp4'))
+        self.assertEqual({source for source, *_ in self.seen}, {'first'})
+        self.configure(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=self.second)
+        self.seen.clear()
+
+        def movie_source(h):
+            headers = {'ETag': '"source"', 'Accept-Ranges': 'bytes'}
+            if span := h.headers.get('Range'):
+                lo, hi = map(int, span.removeprefix('bytes=').split('-'))
+                headers['Content-Range'] = f'bytes {lo}-{hi}/{len(movie)}'
+                h.respond(movie[lo:hi+1], 'video/mp4', 206, **headers)
+            else:
+                self.configure(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=self.first)
+                h.respond(movie, 'video/mp4', **headers)
+
+        self.routes['/movie.mp4'] = movie_source
+        event = self.transfer(item)
+        self.assertEqual(event['status'], 'delivered', event)
+        self.assertEqual(Path(event['path']).read_bytes(), movie)
+        self.assertTrue(any(span for source, path, span in self.seen))
+        self.assertEqual({source for source, *_ in self.seen}, {'second'})
+        self.client.parse(self.url('new.mp4'))
+        self.assertEqual(self.seen[-1][0], 'first')
+
+    def test_fragments(self):
+        import subprocess
+
+        root = self.client.home
+        subprocess.run([
+            test_media_cli.ROOT / 'ffmpeg/ffmpeg', '-nostdin', '-v', 'error',
+            '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=10:duration=6',
+            '-f', 'lavfi', '-i', 'sine=duration=6', '-c:v', 'libx264', '-g', '10',
+            '-c:a', 'aac', '-f', 'hls', '-hls_time', '1', '-hls_playlist_type', 'vod', 'sample.m3u8'
+        ], cwd=root, check=True, timeout=15)
+        for file in root.glob('sample*.ts'):
+            self.routes['/' + file.name] = lambda h, f=file: h.respond(f.read_bytes(), 'video/mp2t')
+        playlist = (root / 'sample.m3u8').read_bytes()
+        self.routes['/sample.m3u8'] = lambda h: h.respond(playlist, 'application/vnd.apple.mpegurl')
+        item, = self.client.parse(self.url('sample.m3u8'))
+        self.seen.clear()
+        self.routes['/sample2.ts'] = lambda h: h.send_error(407)
+        event = self.transfer(item)
+        self.assertEqual(event['status'], 'failed', event)
+        self.assertEqual(event['code'], 'proxy_unsupported')
+        self.assertNotIn('missingFragments', event)
+        self.assertFalse(list((root / 'out').iterdir()))
+        self.assertEqual({source for source, *_ in self.seen}, {'first'})
+
+        self.configure(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=self.second)
+        self.seen.clear()
+        def retry(h):
+            if sum(p == '/sample2.ts' for _, p, _ in self.seen) == 1:
+                self.configure(ProxyAutoConfigEnable=1)
+                h.send_error(404)
+            else:
+                h.respond((root / 'sample2.ts').read_bytes(), 'video/mp2t')
+
+        self.routes['/sample2.ts'] = retry
+        event = self.transfer(item)
+        self.assertEqual(event['status'], 'delivered', event)
+        self.assertNotIn('missingFragments', event)
+        self.assertTrue(Path(event['path']).is_file())
+        self.assertEqual({source for source, *_ in self.seen}, {'second'})
+        self.assertIn('/sample.m3u8', [p for _, p, _ in self.seen])
+        self.assertGreaterEqual(sum(p == '/sample2.ts' for _, p, _ in self.seen), 2)
+
+    def test_expired(self):
+        self.routes['/page.html'] = lambda h: h.respond(
+            b'<video src="/movie.mp4"></video>', 'text/html')
+        movie = (self.client.samples().root / 'clip.mp4').read_bytes()
+        self.routes['/movie.mp4'] = lambda h: h.respond(movie, 'video/mp4')
+        item, = self.client.parse(self.url('page.html'))
+        self.seen.clear()
+
+        def expired(h):
+            self.configure(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=self.second)
+            self.routes['/movie.mp4'] = lambda h: h.respond(movie, 'video/mp4')
+            h.send_error(403)
+
+        self.routes['/movie.mp4'] = expired
+        event = self.transfer(item)
+        self.assertIn('/page.html', [p for _, p, _ in self.seen], (event, self.seen))
+        self.assertEqual({source for source, *_ in self.seen}, {'first'})
+        self.assertEqual(event['status'], 'delivered', event)

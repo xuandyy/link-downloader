@@ -14,6 +14,7 @@ from app.task_files import TaskFiles
 from macos import media_fragments, media_transfer
 from macos.media_core import MediaError, TOOLS
 from macos.media_process import ManagedTool
+from macos.media_requests import Network
 from macos.media_storage import Storage
 from macos.media_validation import validate_media
 
@@ -203,6 +204,15 @@ class _Manager(core.DownloadManager):
 def _install_hooks():
     from yt_dlp.postprocessor import ffmpeg
     from yt_dlp.downloader.common import FileDownloader
+    base_options = core.base_options
+
+    def options(settings, logger):
+        opts = base_options(settings, logger)
+        if hasattr(settings, 'mac_network'):
+            opts['mac_network'] = settings.mac_network
+        return opts
+
+    core.base_options = options
     media_transfer.install(_current)
     media_fragments.install()
 
@@ -273,7 +283,13 @@ class Downloads:
         self.installed = False
         self.active = {}
         self.lock = threading.RLock()
-        self.manager = _Manager(lambda: settings, self._updated, lambda *args: None)
+        # Upstream captures the current settings before it launches an expired
+        # URL re-extraction on another thread. Keep the snapshot in that copy.
+        def current_settings():
+            task = getattr(_current, 'task', None)
+            return task.media_settings if task else settings
+
+        self.manager = _Manager(current_settings, self._updated, lambda *args: None)
 
     def start(self, video, option, directory, task_id, update):
         folder = Path(directory)
@@ -286,6 +302,8 @@ class Downloads:
         # Upstream can rewrite stream URLs on retry. A second download of the
         # same selection must never share mutable stream metadata with the first.
         task = core.DownloadTask(copy.deepcopy(video), option, str(folder))
+        task.media_settings = copy.copy(self.manager.get_settings())
+        task.network = task.media_settings.mac_network = Network()
         with self.lock:
             if len(self.active) >= 32:
                 raise MediaError('busy')
@@ -326,7 +344,7 @@ class Downloads:
                     if task.files.failure:
                         event.update(code=task.files.failure)
                 else:
-                    event.update(status='failed', code=task.files.failure or 'download_failed')
+                    event.update(status='failed', code=task.files.failure or task.network.failure or 'download_failed')
                 task.files.storage.close()
             update(event)
 
