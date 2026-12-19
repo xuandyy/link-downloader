@@ -1,0 +1,58 @@
+import Foundation
+
+extension MediaSelection {
+    public func downloadRequest(id: Int, directory: URL) throws -> Data {
+        guard directory.isFileURL else { throw ClientError.invalidMessage }
+        struct Request: Encodable {
+            let id: Int
+            let method = "download"
+            let params: [String: String]
+        }
+        let params = ["resultId": resultId, "formatId": formatId, "directory": directory.path]
+        return try JSONEncoder().encode(Request(id: id, params: params))
+    }
+}
+
+public enum DownloadEvent: Decodable {
+    case accepted(id: Int, taskId: String)
+    case rejected(id: Int, code: String)
+    case progress(taskId: String, progress: Double, post: Double?, postETA: Double?)
+    case delivered(taskId: String, path: String)
+    case failed(taskId: String, code: String?)
+    case cancelled(taskId: String, code: String?)
+
+    public init(from decoder: Decoder) throws {
+        enum Key: String, CodingKey {
+            case id, result, error, code, taskId, event, status, progress, post, path
+            case postETA = "post_eta"
+        }
+        let fields = try decoder.container(keyedBy: Key.self)
+        if !fields.contains(.event) {
+            let id = try fields.decode(Int.self, forKey: .id)
+            if fields.contains(.error) {
+                let error = try fields.nestedContainer(keyedBy: Key.self, forKey: .error)
+                self = .rejected(id: id, code: try error.decode(String.self, forKey: .code))
+            } else {
+                let result = try fields.nestedContainer(keyedBy: Key.self, forKey: .result)
+                self = .accepted(id: id, taskId: try result.decode(String.self, forKey: .taskId))
+            }
+            return
+        }
+        guard try fields.decode(String.self, forKey: .event) == "task" else { throw ClientError.invalidMessage }
+        let task = try fields.decode(String.self, forKey: .taskId)
+        switch try fields.decode(String.self, forKey: .status) {
+        case "progress":
+            self = .progress(taskId: task, progress: try fields.decode(Double.self, forKey: .progress),
+                             post: try fields.decodeIfPresent(Double.self, forKey: .post),
+                             postETA: try fields.decodeIfPresent(Double.self, forKey: .postETA))
+        case "delivered":
+            self = .delivered(taskId: task, path: try fields.decode(String.self, forKey: .path))
+        case "failed":
+            self = .failed(taskId: task, code: try fields.decodeIfPresent(String.self, forKey: .code))
+        case "cancelled":
+            self = .cancelled(taskId: task, code: try fields.decodeIfPresent(String.self, forKey: .code))
+        default:
+            throw ClientError.invalidMessage
+        }
+    }
+}

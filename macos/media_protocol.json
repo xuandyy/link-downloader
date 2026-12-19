@@ -1,7 +1,7 @@
 {
   "hello": {
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},
-    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "release"], "credentials": false}}
+    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "release", "download"], "credentials": false}}
   },
   "shutdown": {
     "request": {"id": 23, "method": "shutdown", "params": {}},
@@ -11,5 +11,10 @@
     "request": {"id": 101, "method": "parse", "params": {"url": "http://127.0.0.1/clip.mp4"}},
     "reply": {"id": 101, "result": {"accepted": true}},
     "events": [{"id": 101, "event": "item", "resultId": "r1", "title": "Clip", "formats": [{"formatId": "f1", "label": "MP4"}]}, {"id": 101, "event": "parse_end", "count": 1}]
+  },
+  "download": {
+    "request": {"id": 102, "method": "download", "params": {"resultId": "r1", "formatId": "f1", "directory": "/tmp/media"}},
+    "reply": {"id": 102, "result": {"taskId": "t1"}},
+    "events": [{"event": "task", "taskId": "t1", "status": "progress", "progress": 0.5, "post": null, "post_eta": null}, {"event": "task", "taskId": "t1", "status": "delivered", "path": "/tmp/media/clip.mp4"}]
   }
 }

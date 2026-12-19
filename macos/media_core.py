@@ -20,7 +20,7 @@ def _disabled(*args, **kwargs):
 
 class MediaCore:
     """One instance per dedicated interpreter. Never import app before isolation."""
-    capabilities = ["anonymous", "parse", "release"]
+    capabilities = ["anonymous", "parse", "release", "download"]
 
     def __init__(self):
         self.results = {}
@@ -54,7 +54,19 @@ class MediaCore:
                                         check_app_update=False, douyin_live=False,
                                         save_subs=False, embed_cover=False, cookie_browser='')
 
+        from macos.media_download import Downloads
+        self.downloads = Downloads(self.settings)
+
+    def download(self, result_id, format_id, directory, task_id, update):
+        try:
+            video, formats = self.results[result_id]
+            option = formats[format_id]
+        except KeyError:
+            raise MediaError("invalid_selection") from None
+        self.downloads.start(video, option, directory, task_id, update)
+
     def close(self):
+        self.downloads.close()
         self.home.cleanup()
 
     def parse(self, url):

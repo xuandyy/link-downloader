@@ -211,3 +211,34 @@ extension MediaClientTests {
         XCTAssertNil(item.select(formatId: "expired"))
     }
 }
+
+extension MediaClientTests {
+    func testDownloadFromSelection() throws {
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/media_protocol.json"))
+        let samples = try JSONSerialization.jsonObject(with: data) as! [String: [String: Any]]
+        let items = try XCTUnwrap(samples["parse"]?["events"] as? [NSDictionary])
+        let event = try JSONDecoder().decode(ParseEvent.self, from: JSONSerialization.data(withJSONObject: items[0]))
+        guard case .item(_, let item) = event else { return XCTFail("Expected an item") }
+        let selection = try XCTUnwrap(item.select(formatId: "f1"))
+        let request = try selection.downloadRequest(id: 102, directory: URL(fileURLWithPath: "/tmp/media"))
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: request) as? NSDictionary,
+                       samples["download"]?["request"] as? NSDictionary)
+    }
+}
+
+extension MediaClientTests {
+    func testDownloadSequence() throws {
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/media_protocol.json"))
+        struct Sample: Decodable {
+            let reply: DownloadEvent
+            let events: [DownloadEvent]
+        }
+        struct Samples: Decodable { let download: Sample }
+        let sample = try JSONDecoder().decode(Samples.self, from: data).download
+        guard case .accepted(id: 102, taskId: "t1") = sample.reply,
+              sample.events.count == 2,
+              case .progress("t1", 0.5, nil, nil) = sample.events[0],
+              case .delivered("t1", "/tmp/media/clip.mp4") = sample.events[1]
+        else { return XCTFail("Unexpected download sequence") }
+    }
+}

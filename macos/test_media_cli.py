@@ -125,3 +125,60 @@ class CLITest(unittest.TestCase):
         self.assertTrue(self.receive()['result']['accepted'])
         end = self.receive()
         self.assertEqual(end, dict(id=rid, event='parse_end', count=0, code='parse_failed'))
+
+    def download(self, item, directory):
+        rid = self.send('download', resultId=item['resultId'],
+                        formatId=item['formats'][0]['formatId'], directory=str(directory))
+        reply = self.receive()
+        self.assertEqual(reply['id'], rid)
+        self.assertIn('result', reply)
+        return reply['result']['taskId']
+
+    def completed(self, task):
+        seen = False
+        while True:
+            message = self.receive()
+            self.assertEqual(message['taskId'], task)
+            if message['status'] == 'progress':
+                self.assertGreaterEqual(message['progress'], 0)
+                self.assertLessEqual(message['progress'], 1)
+                seen = True
+                continue
+            self.assertEqual(message['status'], 'delivered', message)
+            self.assertTrue(seen)
+            return Path(message['path'])
+
+    def test_single_file(self):
+        import hashlib
+        samples = self.samples()
+        item, = self.parse(samples.url('clip.mp4'))
+        folder = self.home / '中文 目录'
+        folder.mkdir()
+        target = self.completed(self.download(item, folder))
+        self.assertEqual(target.parent, folder)
+        self.assertEqual(hashlib.sha256(target.read_bytes()).digest(),
+                         hashlib.sha256((samples.root / 'clip.mp4').read_bytes()).digest())
+        self.assertEqual(list(folder.iterdir()), [target])
+        subprocess.run([ROOT / 'ffmpeg/ffmpeg', '-v', 'error', '-xerror', '-nostdin',
+                        '-i', target, '-f', 'null', '-'], check=True, timeout=10)
+
+    def test_no_overwrite(self):
+        samples = self.samples()
+        item, = self.parse(samples.url('clip.mp4'))
+        original = self.completed(self.download(item, self.home))
+        original.write_bytes(b'personal')
+        second = self.completed(self.download(item, self.home))
+        self.assertEqual(original.read_bytes(), b'personal')
+        self.assertNotEqual(original, second)
+        self.assertEqual(second.read_bytes(), (samples.root / 'clip.mp4').read_bytes())
+
+    def test_unsafe_destination(self):
+        samples = self.samples()
+        item, = self.parse(samples.url('clip.mp4'))
+        folder = self.home / 'locked'
+        folder.mkdir(mode=0o500)
+        self.addCleanup(folder.chmod, 0o700)
+        rid = self.send('download', resultId=item['resultId'], formatId=item['formats'][0]['formatId'],
+                        directory=str(folder))
+        self.assertEqual(self.receive(), dict(id=rid, error=dict(code='unsafe_destination')))
+        self.assertFalse(list(folder.iterdir()))
