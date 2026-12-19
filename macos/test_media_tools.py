@@ -25,6 +25,9 @@ class MediaToolsTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("media_tools", self.script)
         self.media = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.media)
+        self.arch = b"Mach-O 64-bit executable arm64"
+        self.probe_version = self.media.VERSION
+        self.filters = b".. ass V->V\n.. subtitles V->V"
         self.enterContext(mock.patch("sys.stderr", new=io.StringIO()))
         self.enterContext(mock.patch("sys.stdout", new=io.StringIO()))
 
@@ -45,27 +48,56 @@ class MediaToolsTest(unittest.TestCase):
         user.write_bytes(b"original")
         alias = self.target / "ffmpeg.exe"
         alias.symlink_to("missing")
-        with mock.patch.object(self.media, "download", side_effect=AssertionError):
+        with mock.patch.object(subprocess, "run", side_effect=AssertionError):
             self.assertEqual(self.media.main([]), 2)
         self.assertEqual(user.read_bytes(), b"original")
         self.assertEqual(str(alias.readlink()), "missing")
 
     def test_bad_archive_does_not_install(self):
-        with mock.patch.object(self.media, "download", lambda name, path: path.write_bytes(b"bad")):
+        def corrupt(args, **kwargs):
+            self.assertEqual(Path(args[0]).name, "curl")
+            Path(args[args.index("--output") + 1]).write_bytes(b"bad")
+
+        with mock.patch.object(subprocess, "run", corrupt):
             self.assertEqual(self.media.main([]), 2)
             self.assertIn("SHA-256", sys.stderr.getvalue())
         self.assertFalse(self.target.exists())
 
+    def tools(self, args, **kwargs):
+        # Only the external programs are simulated. Exercise real installation,
+        # checksum verification and media capability checks through main().
+        name = Path(args[0]).name
+        if name == "file":
+            data = self.arch
+        elif "-version" in args:
+            version = self.probe_version if name == "ffprobe" else self.media.VERSION
+            data = f"{name} version {version}".encode()
+        elif "-filters" in args:
+            data = self.filters
+        elif name == "ffprobe":
+            data = b"h264"
+        elif "libx264" in args:
+            data = b""
+        elif "rawvideo" in args:
+            data = bytes([255]) * (320 * 180)
+        else:
+            self.fail("Unexpected external command " + name)
+        return subprocess.CompletedProcess(args, 0, stdout=data)
+
     def test_reject_missing_filter_wrong_architecture_and_mismatched_pair(self):
-        arm = b"Mach-O 64-bit executable arm64"
-        pair = [arm, b"ffmpeg version 9.1", arm, b"ffprobe version 9.1"]
-        for probe, reason in (([b"x86_64"], "arm64"),
-                              (pair[:3] + [b"ffprobe version 8.1"], "版本"),
-                              (pair + [b".. ass V->V"], "subtitles")):
-            with self.subTest(reason=reason), mock.patch.object(subprocess, "run") as run:
-                run.side_effect = [mock.Mock(stdout=data) for data in probe]
-                with self.assertRaisesRegex(ValueError, reason):
-                    self.media.validate(self.target, False)
+        self.target.mkdir()
+        for name in ("ffmpeg", "ffprobe"):
+            (self.target / name).touch()
+            (self.target / (name + ".exe")).symlink_to(name)
+        for attr, value, reason in (("arch", b"x86_64", "arm64"),
+                                    ("probe_version", "8.1", "版本"),
+                                    ("filters", b".. ass V->V", "subtitles")):
+            with self.subTest(reason=reason), mock.patch.object(self, attr, value), \
+                    mock.patch.object(subprocess, "run", self.tools):
+                sys.stderr.seek(0)
+                sys.stderr.truncate()
+                self.assertEqual(self.media.main(["--check"]), 2)
+                self.assertIn(reason, sys.stderr.getvalue())
 
     def test_install_reuse_verify_and_preserve_on_failure(self):
         for name in self.media.PINS:
@@ -75,22 +107,25 @@ class MediaToolsTest(unittest.TestCase):
             self.media.PINS[name] = (hashlib.sha256(path.read_bytes()).hexdigest(),
                                      hashlib.sha256(name.encode()).hexdigest())
 
-        def fake_download(name, path):
-            shutil.copyfile(self.root / (name + ".zip"), path)
+        def online(args, **kwargs):
+            if Path(args[0]).name != "curl":
+                return self.tools(args, **kwargs)
+            target = Path(args[args.index("--output") + 1])
+            shutil.copyfile(self.root / Path(args[-1]).name, target)
 
-        with mock.patch.object(self.media, "validate", return_value="9.1") as validate:
-            with mock.patch.object(self.media, "download", side_effect=fake_download) as download:
-                self.assertEqual(self.media.main([]), 0)
-                self.assertEqual(self.media.main([]), 0)
-                self.assertEqual(self.media.main(["--check"]), 0)
-                self.assertEqual(download.call_count, 2)
-                self.assertEqual(validate.call_count, 3)
-            for name in ("ffmpeg", "ffprobe"):
-                path = self.target / name
-                self.assertTrue(path.samefile(self.target / (name + ".exe")))
-            path.write_bytes(b"modified")
-            with mock.patch.object(self.media, "download", side_effect=AssertionError):
-                self.assertEqual(self.media.main([]), 2)
-                self.assertEqual(validate.call_count, 3)
-                self.assertEqual(path.read_bytes(), b"modified")
-                self.assertEqual((self.target / "ffmpeg").read_bytes(), b"ffmpeg")
+        with mock.patch.object(subprocess, "run", online):
+            self.assertEqual(self.media.main([]), 0)
+        # Reuse and check must work offline, without replacing installed files.
+        paths = [self.target / name for name in ("ffmpeg", "ffprobe")]
+        before = [p.stat().st_ino for p in paths]
+        with mock.patch.object(subprocess, "run", self.tools):
+            self.assertEqual(self.media.main([]), 0)
+            self.assertEqual(self.media.main(["--check"]), 0)
+        self.assertEqual([p.stat().st_ino for p in paths], before)
+        for path in paths:
+            self.assertTrue(path.samefile(path.with_suffix(".exe")))
+        paths[1].write_bytes(b"modified")
+        with mock.patch.object(subprocess, "run", side_effect=AssertionError):
+            self.assertEqual(self.media.main([]), 2)
+        self.assertEqual(paths[1].read_bytes(), b"modified")
+        self.assertEqual(paths[0].read_bytes(), b"ffmpeg")

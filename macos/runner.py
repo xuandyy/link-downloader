@@ -20,9 +20,9 @@ def _signal_group(pid, sig):
             time.sleep(.02)
 
 
-def _cleanup(proc):
+def _cleanup(proc, term_grace):
     # A leader may have exited while its descendants still own files or ports.
-    for sig, grace in ((signal.SIGTERM, 1), (signal.SIGKILL, 2)):
+    for sig, grace in ((signal.SIGTERM, term_grace), (signal.SIGKILL, 2)):
         if not _signal_group(proc.pid, sig):
             proc.wait()
             return
@@ -36,7 +36,7 @@ def _cleanup(proc):
     raise OSError('测试进程组未能在限时内退出')
 
 
-def run(args, *, env, cwd, timeout):
+def run(args, *, env, cwd, timeout, term_grace=1):
     """Capture merged text, waiting for group cleanup even on Ctrl+C or timeout."""
     interrupted = False
 
@@ -47,7 +47,10 @@ def run(args, *, env, cwd, timeout):
     # A file avoids waiting for EOF from inherited pipes after the leader exits.
     with tempfile.TemporaryFile(dir=env.get('TMPDIR')) as output:
         # Defer Ctrl+C during startup and cleanup, including repeated interrupts.
+        # A parent check terminates our group with SIGTERM. Our own command
+        # runs in a new session, so forward cleanup before leaving this one.
         previous = signal.signal(signal.SIGINT, interrupt)
+        previous_term = signal.signal(signal.SIGTERM, interrupt)
         try:
             proc = subprocess.Popen(args, cwd=cwd, env=env, start_new_session=True,
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
@@ -63,8 +66,9 @@ def run(args, *, env, cwd, timeout):
                         pass
                 timed_out = proc.returncode is None
             finally:
-                _cleanup(proc)
+                _cleanup(proc, term_grace)
         finally:
+            signal.signal(signal.SIGTERM, previous_term)
             signal.signal(signal.SIGINT, previous)
         if interrupted:
             raise KeyboardInterrupt

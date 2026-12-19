@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 from runner import run
@@ -21,12 +22,20 @@ CORE = [*REQUIRED["core_offline"],
         "PhoneOfflineTest.test_network_never_comes_back_then_retry",
         "PhoneOfflineTest.test_header_segment_is_not_repeated",
         "SeparateHlsAudioTest.test_merge", "YouTubeLoginTest.test_v8_head"]
+# Independent of discovery: missing modules or renamed safety cases must fail.
+MAC_REQUIRED = {
+    "test_bootstrap": ("BootstrapTest.test_failed_rebuild_restores_previous_environment",),
+    "test_check": ("CheckTest.test_failure_and_mixed",),
+    "test_media_tools": ("MediaToolsTest.test_check_does_not_install",),
+    "test_runner": ("RunnerTests.test_timeout_kills_stubborn_descendant_but_spares_sibling",),
+}
 WINDOWS = {"只有 Windows 电脑版有内置浏览器", "Windows 文件权限",
            "旧的 Windows 令牌是 DPAPI 密文", "只有 Windows 电脑版用"}
 
 
 class Report:
-    def __init__(self):
+    def __init__(self, timeout_cap):
+        self.timeout_cap = timeout_cap
         self.status = 0
         self.passed = self.failed = self.skipped = self.timeouts = 0
 
@@ -34,15 +43,20 @@ class Report:
         self.status = max(self.status, code)
         print("行为失败" if code == 1 else "环境或检查器异常", reason, flush=True)
 
-    def command(self, label, args, env, timeout=120, cwd=ROOT):
+    def command(self, label, args, env, timeout=120, cwd=ROOT, term_grace=1):
+        if self.timeout_cap is not None:
+            timeout = min(timeout, self.timeout_cap)
         print(f"\n== {label} ==", flush=True)
+        started = time.monotonic()
         try:
-            return run(args, env=env, cwd=cwd, timeout=timeout)
+            return run(args, env=env, cwd=cwd, timeout=timeout, term_grace=term_grace)
         except subprocess.TimeoutExpired:
             self.timeouts += 1
             self.issue(2, f"{label} 超时 ({timeout}s)")
         except OSError as error:
             self.issue(2, f"{label} 无法启动或回收 ({type(error).__name__})")
+        finally:
+            print(f"{label} 耗时 {time.monotonic() - started:.2f} 秒", flush=True)
 
     def prerequisite(self, label, args, env, remedy):
         result = self.command(label, args, env)
@@ -56,6 +70,23 @@ class Report:
                               timeout=480 if name == "core_offline" else 120)
         if result is None:
             return
+        self.unittest_result(label, result, required)
+
+    def mac_suites(self, env, quick):
+        found = {p.stem for p in (ROOT / "macos").glob("test_*.py")}
+        selected = {"test_media_tools"} if quick else found | MAC_REQUIRED.keys()
+        for name in sorted(selected):
+            label = "Mac " + name
+            if name not in found:
+                self.issue(2, f"{label} 缺少测试模块")
+                continue
+            # Allow a nested runner to finish its own TERM/KILL sequence first.
+            result = self.command(label, [str(PYTHON), "-B", "-m", "unittest", "discover",
+                                          "-s", "macos", "-p", name + ".py", "-v"], env, term_grace=4)
+            if result is not None:
+                self.unittest_result(label, result, MAC_REQUIRED.get(name, ()), mac=True)
+
+    def unittest_result(self, label, result, required, *, mac=False):
         output = result.stdout
         # Never replay arbitrary output (tracebacks, account data or URLs).
         summary = re.search(r"^Ran (\d+) tests? in [\d.]+s\s+^(OK|FAILED)(?: \(([^\n]*)\))?$",
@@ -88,11 +119,15 @@ class Report:
         if bool(result.returncode) != (summary[2] == "FAILED") or passed < 0:
             self.issue(2, f"{label} 汇总与退出状态不符")
         reasons = re.findall(r"\.\.\. skipped '([^'\n]+)'", output)
-        if skipped != len(reasons) or not set(reasons) <= WINDOWS:
+        if skipped != len(reasons) or not set(reasons) <= WINDOWS or (mac and skipped):
             self.issue(2, f"{label} 非预期跳过")
         elif skipped:
             print("平台跳过", "、".join(sorted(set(reasons))))
         success = set(re.findall(r"^VD-OK ([\w.]+)$", output, re.M))
+        if mac:
+            # Verbose unittest prints the method id, then an optional docstring and status.
+            success = set(re.findall(
+                r"^test_\w+ \((?:\w+\.)*(\w+\.test_\w+)\)(?:\n[^\n]*)? \.\.\. ok$", output, re.M))
         missing = set(required) - success - failures
         if missing:
             self.issue(2, "缺少成功标记 " + " ".join(sorted(missing)))
@@ -126,25 +161,35 @@ class Report:
 
 
 def main():
-    if sys.argv[1:] not in ([], ["full"]):
-        print("用法 ./macos/check [full]")
+    if sys.argv[1:] not in ([], ["mac"], ["full"]):
+        print("用法 ./macos/check [mac|full]")
         return 2
-    report = Report()
+    cap = os.environ.get("MAC_CHECK_TIMEOUT")
+    if cap is not None:
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", cap):
+            print("MAC_CHECK_TIMEOUT 需要 1 至 999999 的整数秒数")
+            return 2
+        cap = int(cap)
+    report = Report(cap)
+    mac = Report(cap)
     with tempfile.TemporaryDirectory(prefix="link-mac-") as tmp:
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("VD_", "PYTHON", "PAN_ENGINE_", "PANDL_TEST_"))
+               if k != "MAC_CHECK_TIMEOUT" and not k.startswith(("VD_", "PYTHON", "PAN_ENGINE_", "PANDL_TEST_"))
                and not k.lower().endswith("_proxy")}
         env.update(NO_PROXY="*", no_proxy="*", HOME=tmp, APPDATA=tmp, TMPDIR=tmp,
                    QT_QPA_PLATFORM="offscreen", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
                    PATH=str(PYTHON.parent) + os.pathsep + os.environ["PATH"])
-        full = bool(sys.argv[1:])
+        full = sys.argv[1:] == ["full"]
+        mac_only = sys.argv[1:] == ["mac"]
         verify = report.command("Python 3.13", [str(PYTHON), "-I", "-B", "macos/environment.py", "--verify"], env)
         if verify and not verify.returncode:
             python = [str(PYTHON), "-B"]
             report.prerequisite("pip", python + ["-m", "pip", "check"], env, "请运行 ./macos/bootstrap")
-            report.suite("consistency", env, REQUIRED["consistency"])
-            report.suite("kernel", env)
-            report.suite("audit_281", env)
+            if not mac_only:
+                report.suite("consistency", env, REQUIRED["consistency"])
+                report.suite("kernel", env)
+                report.suite("audit_281", env)
+            mac.mac_suites(env, quick=not (mac_only or full))
             if full:
                 report.suite("app_update", env)
                 report.prerequisite("Node.js", ["node", "--version"], env, "请检查 PATH 中的 node")
@@ -155,11 +200,15 @@ def main():
             report.issue(2, "请先运行 ./macos/bootstrap")
         if full:
             report.go(env)
-    print(f"Python 通过 {report.passed}，失败 {report.failed}，跳过 {report.skipped}；命令超时 {report.timeouts}")
-    return report.status
+    if not mac_only:
+        print(f"上游 Python 通过 {report.passed}，失败 {report.failed}，跳过 {report.skipped}")
+    print(f"Mac 通过 {mac.passed}，失败 {mac.failed}，跳过 {mac.skipped}")
+    print(f"命令超时 {report.timeouts + mac.timeouts}")
+    return max(report.status, mac.status)
 
 
 if __name__ == "__main__":
+    started = time.monotonic()
     try:
         sys.exit(main())
     except KeyboardInterrupt:
@@ -168,3 +217,5 @@ if __name__ == "__main__":
     except OSError as error:
         print("检查环境异常", type(error).__name__)
         sys.exit(2)
+    finally:
+        print(f"总耗时 {time.monotonic() - started:.2f} 秒")

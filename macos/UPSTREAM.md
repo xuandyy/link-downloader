@@ -72,7 +72,7 @@ git diff --cached --check
 git commit -m "Merge upstream $tag into the macOS development line"
 ```
 
-在临时分支重跑两档检查及 `.venv-macos/bin/python -B -m unittest discover -s macos`。普通改动沿用原环境，依赖变化时保留旧环境，用独立干净环境验证新组合。对比具体用例、关键成功标记、跳过原因及正式构建标签。记录实际联合结果、接口影响和未验证项，更新交接。确认无新增退化、没有未提交修改后再集成。
+在临时分支重跑快速和完整检查，核对 [Mac 测试](TESTING.md) 的独立汇总。普通改动沿用原环境，依赖变化时保留旧环境，用独立干净环境验证新组合。对比具体用例、关键成功标记、跳过原因及正式构建标签。记录实际联合结果、接口影响和未验证项，更新交接。确认无新增退化、没有未提交修改后再集成。
 
 ```sh
 git switch codex/macos &&

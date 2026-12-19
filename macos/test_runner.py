@@ -85,8 +85,7 @@ class RunnerTests(unittest.TestCase):
                 os.kill(pid, 0)
 
     def test_timeout_kills_stubborn_descendant_but_spares_sibling(self):
-        with subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(15)'],
-                              start_new_session=True) as sibling:
+        with subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(15)']) as sibling:
             try:
                 with self.assertRaises(subprocess.TimeoutExpired) as error:
                     self.execute(self.tree, timeout=1)
@@ -111,7 +110,7 @@ except KeyboardInterrupt:
     sys.exit(130)
 """
         args = [sys.executable, '-B', '-c', wrapper, self.cwd, *self.tree]
-        with subprocess.Popen(args, cwd=Path(__file__).parent, start_new_session=True) as controller:
+        with subprocess.Popen(args, cwd=Path(__file__).parent) as controller:
             try:
                 deadline = time.monotonic() + 4
                 while not (self.cwd / 'child').exists():
