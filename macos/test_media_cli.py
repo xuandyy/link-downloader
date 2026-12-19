@@ -530,3 +530,34 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         resume.touch()
         self.expect_ownership_failure(task)
         self.assertEqual(stream.stat().st_ino, identity)
+
+    def test_replaced_before_network_retry(self):
+        samples, _, folder, task = self.slow_download()
+        part, = folder.rglob('*.part')
+        foreign = self.home / 'private'
+        foreign.write_bytes(b'personal')
+        foreign.replace(part)
+        samples.short.set()
+        samples.release.set()
+        self.expect_ownership_failure(task)
+        self.assertEqual(part.read_bytes(), b'personal')
+
+    def test_no_unsafe_range_fallback(self):
+        samples = self.samples()
+        samples.url('slow.mp4')
+        (samples.root / 'slow.mp4').rename(samples.root / 'range.mp4')
+        item, = self.parse(samples.url('range.mp4'))
+        folder = self.home / 'range'
+        folder.mkdir()
+        task = self.download(item, folder)
+        if samples.blocked.wait(1):
+            part, = folder.rglob('*.part')
+            other = self.home / 'private'
+            other.write_bytes(b'personal')
+            other.replace(part)
+            samples.release.set()
+            self.expect_ownership_failure(task)
+            self.assertEqual(part.read_bytes(), b'personal')
+        else:
+            path = self.completed(task)
+            self.assertEqual(path.read_bytes(), (samples.root / 'range.mp4').read_bytes())

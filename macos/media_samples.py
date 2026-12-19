@@ -24,6 +24,9 @@ class _Handler(SimpleHTTPRequestHandler):
                 self.samples.started.set()
                 if not self.samples.release.wait(45):
                     return
+                if self.samples.short.is_set():
+                    self.samples.short.clear()
+                    return
             else:
                 self.samples.probed.set()
         super().copyfile(source, outputfile)
@@ -32,6 +35,9 @@ class _Handler(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == '/range.mp4' and self.headers.get('Range') == 'bytes=0-0':
+            self.samples.blocked.set()
+            self.samples.release.wait(15)
         if self.path == '/blocked':
             self.samples.blocked.set()
             self.samples.release.wait(30)
@@ -55,6 +61,7 @@ class MediaSamples:
             (self.root / 'multi.html').write_text(
                 '<title>Clips</title><video src="/clip.mp4"></video>'
                 '<video src="/other.mp4"></video>', encoding='utf-8')
+            self.short = threading.Event()
             self.blocked = threading.Event()
             self.probed = threading.Event()
             self.started = threading.Event()

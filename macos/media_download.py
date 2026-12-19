@@ -6,7 +6,7 @@ import threading
 import time
 import tempfile
 
-from app import core
+from app import core, fastdl
 from app.task_files import TaskFiles, signature
 from macos.media_core import MediaError
 
@@ -18,10 +18,35 @@ class _OwnedFiles(TaskFiles):
         self.opened_files = {}
         self.changed = False
 
-    def opened(self, path, stream):
-        stat = os.fstat(stream.fileno())
+    def open_part(self, path, mode):
+        # A retry may reopen the same name using wb. Verify the descriptor
+        # before truncating or appending, even if the path was swapped.
+        path = os.path.abspath(path)
         with self._lock:
-            self.opened_files[os.path.abspath(path)] = [stat.st_dev, stat.st_ino]
+            previous = self.opened_files.get(path)
+            flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            if previous is None:
+                flags |= os.O_CREAT | os.O_EXCL
+            if mode == 'ab':
+                flags |= os.O_APPEND
+            try:
+                fd = os.open(path, flags, 0o600)
+            except OSError:
+                self.changed = True
+                raise MediaError('ownership_changed') from None
+            try:
+                stat = os.fstat(fd)
+                identity = [stat.st_dev, stat.st_ino]
+                if (previous is not None and previous != identity) or not self._inside(path):
+                    self.changed = True
+                    raise MediaError('ownership_changed')
+                if mode == 'wb':
+                    os.ftruncate(fd, 0)
+                self.opened_files[path] = identity
+                return os.fdopen(fd, mode)
+            except BaseException:
+                os.close(fd)
+                raise
 
     def move_part(self, source, target):
         source, target = map(os.path.abspath, (source, target))
@@ -31,6 +56,9 @@ class _OwnedFiles(TaskFiles):
                     or not self._inside(source) or not self._inside(target)):
                 self.changed = True
                 raise MediaError('ownership_changed')
+            with open(source, 'rb') as stream:
+                if fastdl.is_page(stream.read(512)):
+                    raise MediaError('invalid_media')
             try:
                 os.link(source, target, follow_symlinks=False)
             except FileExistsError:
@@ -41,6 +69,14 @@ class _OwnedFiles(TaskFiles):
                 raise MediaError('ownership_changed')
             os.unlink(source)
             self.opened_files[target] = self.opened_files.pop(source)
+
+    def finished(self, path, *, changed=False):
+        if not changed:
+            stamp = signature(path)
+            if not stamp or self.opened_files.get(os.path.abspath(path)) != stamp[:2]:
+                self.changed = True
+                raise MediaError('ownership_changed')
+        super().finished(path, changed=changed)
 
     def remember(self, path):
         # Upstream collect() also finds sidecars by name. A matching name
@@ -60,6 +96,14 @@ _current = threading.local()
 
 
 class _Manager(core.DownloadManager):
+    def _build_opts(self, task, logger):
+        options = super()._build_opts(task, logger)
+        # FastHttpFD may remove files by name on Range fallback even with
+        # one connection when a partial exists. Keep the guarded HTTP path.
+        options.pop('vd_connections', None)
+        options['vd_cancel_http'] = options['vd_should_stop']
+        return options
+
     def _worker(self, task):
         _current.task = task
         try:
@@ -128,11 +172,10 @@ def _install_hooks():
     original_open = FileDownloader.sanitize_open
 
     def tracked_open(self, filename, open_mode):
-        stream, path = original_open(self, filename, open_mode)
         task = getattr(_current, 'task', None)
-        if task and path.endswith('.part') and ('a' in open_mode or 'w' in open_mode):
-            task.files.opened(path, stream)
-        return stream, path
+        if task and filename.endswith('.part') and open_mode in ('ab', 'wb'):
+            return task.files.open_part(filename, open_mode), filename
+        return original_open(self, filename, open_mode)
 
     original_rename = FileDownloader.try_rename
 
