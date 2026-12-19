@@ -2,6 +2,7 @@
 from contextlib import contextmanager, ExitStack
 import ctypes as c
 import fcntl
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -123,6 +124,12 @@ def _copy(src, dst):
     return digest.digest()
 
 
+def _destination_error(exc):
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return 'insufficient_space'
+    return 'unsafe_destination'
+
+
 class Storage:
     def __init__(self, directory, scratch_parent=None):
         self.destination = Path(directory)
@@ -139,9 +146,9 @@ class Storage:
                 with self._serialized():
                     self.work = self._own(_private_folder(self.folder))
                     self._location()
-        except (OSError, MediaError):
+        except (OSError, MediaError) as exc:
             self.close()
-            raise MediaError('unsafe_destination') from None
+            raise MediaError(_destination_error(exc)) from None
 
     def _own(self, fd):
         self.resources.callback(os.close, fd)
@@ -255,7 +262,7 @@ class Storage:
                         return result
                     raise MediaError('unsafe_destination')
         except OSError as exc:
-            code = 'unknown_outcome' if self.attempted else 'unsafe_destination'
+            code = 'unknown_outcome' if self.attempted else _destination_error(exc)
             raise MediaError(code) from exc
 
     def confirm(self):

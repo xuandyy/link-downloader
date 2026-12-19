@@ -1,6 +1,4 @@
 """Serve disposable, distinguishable videos for live-window checks on loopback."""
-from contextlib import ExitStack
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -30,7 +28,7 @@ def prepare(samples):
 
 
 def main():
-    with MediaSamples() as samples, ExitStack() as stack:
+    with MediaSamples() as samples:
         prepare(samples)
         if len(sys.argv) == 2:
             from macos.test_media_network import controlled_root

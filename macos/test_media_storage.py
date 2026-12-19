@@ -169,3 +169,10 @@ with st._freeze(fd):
         self.store.publish(self.part, 'file.mp4', validate)
         self.store.confirm()
         self.assertTrue(self.store.cleanup())
+
+    def test_no_space_before_publication(self):
+        with patch.object(media_storage, '_copy', side_effect=OSError(errno.ENOSPC, 'no space')):
+            with self.assertRaisesRegex(MediaError, 'insufficient_space'):
+                self.store.publish(self.part, 'file.mp4', lambda fd: None)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(self.part.read_bytes(), b'original')

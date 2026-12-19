@@ -139,13 +139,14 @@ class _OwnedFiles(TaskFiles):
             self.storage.check(target, output)
             self.record(target, _digest(output))
 
-    def publish(self, task, original, notify):
+    def publish(self, task, original, notify=None):
         path = Path(task.filepath)
         tracks = _tracks(task)
 
         def validate(fd):
             task.verifying = True
-            notify(task)
+            if notify:
+                notify(task)
             validate_media(fd, container=path.suffix[1:], tracks=tracks,
                            sha256=self.digests[str(source)].hex(),
                            duration=media_fragments.duration(task) or None,
