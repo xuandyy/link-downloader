@@ -271,3 +271,67 @@ extension WindowSessionTests {
         XCTAssertEqual(s.activeCount, 0)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testRetryRestoresOriginalSelectionOnlyForConfirmedFailure() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        send(event='task', taskId=tid, status='failed',
+             code='network_failed' if number == 1 else 'unknown_outcome')
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let first = try XCTUnwrap(s.cards.first)
+        let original = s.directory
+        s.download(first)
+        try await waitFor { s.activeCount == 0 }
+        let failed = try XCTUnwrap(s.tasks.first)
+        XCTAssertTrue(failed.canRetry)
+        s.select(first, formatID: "a")
+        s.changeDirectory(original.deletingLastPathComponent())
+        s.retry(failed)
+        s.retry(failed)
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.map(\.formatID), ["v", "v"])
+        XCTAssertEqual(s.tasks.first?.directory, original)
+        XCTAssertEqual(s.tasks.first?.status, .unknown)
+        XCTAssertFalse(s.tasks.contains(where: \.canRetry))
+        s.retry(failed)
+        s.retry(s.tasks[0])
+        XCTAssertEqual(s.tasks.count, 2)
+    }
+}
+
+extension WindowSessionTests {
+    @MainActor
+    func testBatchPartialRejectionDoesNotResubmitOrFollowNewCards() async throws {
+        let s = try await session("""
+        if number == 1:
+            send(id=id, result=dict(taskId=tid))
+            send(event='task', taskId=tid, status='failed', code='network_failed')
+        else:
+            send(id=id, error=dict(code='busy'))
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.input = "http://127.0.0.1/B"
+        s.parse()
+        s.downloadAll()
+        XCTAssertEqual(s.activeCount, 2)
+        try await waitFor { !s.parsing && s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.map(\.title), ["A1", "A0"])
+        XCTAssertEqual(s.cards.count, 4)
+        XCTAssertEqual(s.batch?.accepted, 1)
+        XCTAssertEqual(s.batch?.rejected, 1)
+        XCTAssertFalse(s.batchSummary.isEmpty)
+        s.downloadAll()
+        XCTAssertEqual(s.batch?.skipped, 2)
+        s.clear()
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.count, 4)
+        XCTAssertEqual(s.batch?.rejected, 2)
+    }
+}

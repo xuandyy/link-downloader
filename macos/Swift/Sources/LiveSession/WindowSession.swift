@@ -43,7 +43,8 @@ public final class WindowSession: ObservableObject {
     @Published public internal(set) var disconnected = false
     @Published public internal(set) var parsing = false
     @Published public internal(set) var notice = ""
-    @Published public internal(set) var batchSummary = ""
+    @Published public internal(set) var batch: DownloadBatch?
+    public var batchSummary: String { batch?.summary ?? "" }
     @Published public internal(set) var cards: [ResultCard] = []
     @Published public internal(set) var tasks: [DownloadTask] = []
     @Published public internal(set) var focusCard: UUID?
@@ -100,6 +101,7 @@ public final class WindowSession: ObservableObject {
         parseID = nil
         resolveID = nil
         duplicate = nil
+        batch?.disconnect()
         requestIDToTask.removeAll()
         engineTasks.removeAll()
         cancellations.removeAll()
@@ -266,6 +268,8 @@ public final class WindowSession: ObservableObject {
         case "empty", "empty_result": notice = "没有可下载的格式，请换一个链接。"
         case "timeout": notice = "解析超时，请检查网络后重试。"
         case "busy": notice = "引擎忙，请稍后重试。"
+        case "proxy_failed", "proxy_unsupported", "network_failed", "site_restricted":
+            notice = advice(code ?? "")
         default: notice = "解析失败，请检查链接是否支持匿名访问。"
         }
     }
