@@ -80,3 +80,137 @@ final class WindowIntegrationTests: XCTestCase {
         XCTAssertFalse(s.notice.isEmpty)
     }
 }
+
+extension WindowIntegrationTests {
+    private func tracks(_ task: DownloadTask) throws -> [String] {
+        let probe = Process(), out = Pipe()
+        probe.executableURL = root.appendingPathComponent("ffmpeg/ffprobe")
+        probe.standardOutput = out
+        probe.arguments = ["-v", "error", "-of", "csv=p=0", "-show_entries", "stream=codec_type",
+                           try XCTUnwrap(task.path)]
+        try probe.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        probe.waitUntilExit()
+        XCTAssertEqual(probe.terminationStatus, 0)
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init).sorted()
+    }
+
+    @MainActor
+    func testBothFormatsStayBound() async throws {
+        let s = try await launch()
+        let first = try await parse("manifest.mpd", in: s)
+        let audio = try XCTUnwrap(first.item.formats.first { $0.kind == "audio" })
+        s.download(first)
+        s.download(first)
+        s.select(first, formatID: audio.formatId)
+        s.download(try XCTUnwrap(s.cards.first))
+        XCTAssertEqual(s.tasks.count, 2)
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(try tracks(XCTUnwrap(s.tasks.first { $0.formatID == first.formatID })), ["audio", "video"])
+        XCTAssertEqual(try tracks(XCTUnwrap(s.tasks.first { $0.formatID == audio.formatId })), ["audio"])
+    }
+
+    @MainActor
+    func testGapIsVisibleOnlyOnAffectedFile() async throws {
+        let s = try await launch()
+        let first = try await parse("sample.m3u8", in: s)
+        s.download(first)
+        try await waitFor { s.activeCount == 0 }
+        let partial = try XCTUnwrap(s.tasks.first)
+        XCTAssertEqual(partial.status, .incomplete, partial.message)
+        XCTAssertTrue(partial.message.contains("1"))
+        XCTAssertEqual(try tracks(partial), ["audio", "video"])
+        try FileManager.default.moveItem(at: samples.appendingPathComponent("withheld.ts"),
+                                        to: samples.appendingPathComponent("sample2.ts"))
+        s.clear()
+        let second = try await parse("sample.m3u8", in: s)
+        s.download(second)
+        try await waitFor { s.activeCount == 0 }
+        let fixed = try XCTUnwrap(s.tasks.first)
+        XCTAssertEqual(fixed.status, .delivered, fixed.message)
+        XCTAssertNotEqual(partial.path, fixed.path)
+        XCTAssertEqual(s.tasks.last?.status, .incomplete)
+    }
+
+    @MainActor
+    func testCancelWhilePeerDelivers() async throws {
+        let s = try await launch()
+        let slow = try await parse("slow.mp4", in: s)
+        s.download(slow)
+        try await waitFor { (s.tasks.first?.downloaded ?? 0) > 0 }
+        let held = try XCTUnwrap(s.tasks.first)
+        let other = try await parse("other.mp4", in: s)
+        s.download(other)
+        s.cancel(held)
+        try await waitFor { s.tasks.first?.status == .delivered }
+        try control.fileHandleForWriting.write(contentsOf: Data("release\n".utf8))
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.last?.status, .cancelled)
+        let path = try XCTUnwrap(s.tasks.first?.path)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)),
+                       try Data(contentsOf: samples.appendingPathComponent("other.mp4")))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: s.directory.path).count, 1)
+    }
+}
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testDisconnectPreservesOnlyConfirmedOutcomes() async throws {
+        let s = try await launch()
+        let first = try await parse("clip.mp4", in: s)
+        s.download(first)
+        try await waitFor { s.tasks.first?.status == .delivered }
+        let saved = try XCTUnwrap(s.tasks.first?.path)
+        let other = try await parse("slow.mp4", in: s)
+        s.download(other)
+        try await waitFor { (s.tasks.first?.downloaded ?? 0) > 0 }
+        // Only the disposable launcher's child can have written this private marker.
+        let pid = try XCTUnwrap(Int32(String(contentsOf: work.appendingPathComponent("engine/engine.pid"),
+                                             encoding: .utf8)))
+        guard pid > 1 else { throw CancellationError() }
+        XCTAssertEqual(kill(pid, SIGKILL), 0)
+        try await waitFor { s.disconnected }
+        XCTAssertEqual(s.tasks.first?.status, .unknown)
+        XCTAssertEqual(s.tasks.last?.status, .delivered)
+        XCTAssertFalse(s.tasks[0].canRetry)
+        s.start()
+        try await waitFor { s.ready }
+        XCTAssertTrue(s.cards.allSatisfy(\.expired))
+        _ = try await parse("other.mp4", in: s)
+        XCTAssertEqual(s.tasks.count, 2)
+        XCTAssertEqual(s.activeCount, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: s.directory.path).count, 1)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: saved)),
+                       try Data(contentsOf: samples.appendingPathComponent("clip.mp4")))
+    }
+
+    @MainActor
+    func testChangeDirectoryAndCopyWithoutReplacing() async throws {
+        let s = try await launch()
+        let original = s.directory
+        let other = work.appendingPathComponent("视频 目录")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        let held = try await parse("slow.mp4", in: s)
+        s.download(held)
+        try await waitFor { (s.tasks.first?.downloaded ?? 0) > 0 }
+        s.changeDirectory(other)
+        let next = try await parse("other.mp4", in: s)
+        s.download(next)
+        try control.fileHandleForWriting.write(contentsOf: Data("release\n".utf8))
+        try await waitFor { s.activeCount == 0 }
+        let first = try XCTUnwrap(s.tasks.first)
+        let oldPath = URL(fileURLWithPath: try XCTUnwrap(s.tasks.last?.path))
+        XCTAssertEqual(oldPath.deletingLastPathComponent().path, original.path)
+        XCTAssertEqual(try Data(contentsOf: oldPath), try Data(contentsOf: samples.appendingPathComponent("slow.mp4")))
+        s.download(next)
+        XCTAssertEqual(s.duplicate?.id, first.id)
+        s.anotherCopy()
+        try await waitFor { s.activeCount == 0 }
+        let copies = try FileManager.default.contentsOfDirectory(at: other, includingPropertiesForKeys: nil)
+        XCTAssertEqual(copies.count, 2)
+        XCTAssertNotEqual(s.tasks.first?.path, first.path)
+        for file in copies {
+            XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: samples.appendingPathComponent("other.mp4")))
+        }
+    }
+}

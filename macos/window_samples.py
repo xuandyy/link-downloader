@@ -22,6 +22,13 @@ def prepare(samples):
     subprocess.run([
         FFMPEG, '-nostdin', '-v', 'error', '-i', 'clip.mp4', '-frames:v', '1', 'poster.png',
     ], check=True, cwd=root, timeout=15)
+    subprocess.run([
+        FFMPEG, '-nostdin', '-v', 'error',
+        '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=10:duration=6',
+        '-f', 'lavfi', '-i', 'sine=duration=6', '-c:v', 'libx264', '-g', '10',
+        '-c:a', 'aac', '-f', 'hls', '-hls_time', '1', '-hls_playlist_type', 'vod', 'sample.m3u8',
+    ], cwd=root, check=True, timeout=15)
+    (root / 'sample2.ts').rename(root / 'withheld.ts')
     (root / 'multi.html').write_text(
         '<title>Two films</title><video poster="/poster.png" src="/clip.mp4"></video>'
         '<video src="/other.mp4"></video>')
@@ -39,7 +46,7 @@ def main():
             (work / 'port.tmp').write_text(str(samples.port))
             (work / 'port.tmp').rename(work / 'port')
         else:
-            for page in ['multi.html', 'manifest.mpd', 'slow.mp4']:
+            for page in ['multi.html', 'manifest.mpd', 'slow.mp4', 'sample.m3u8']:
                 print(samples.url(page), flush=True)
             print('输入 release 继续慢速样本，输入 quit 停止服务。', flush=True)
         for line in sys.stdin:
