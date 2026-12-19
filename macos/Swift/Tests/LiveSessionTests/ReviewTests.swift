@@ -85,3 +85,30 @@ extension WindowSessionTests {
         XCTAssertEqual(s.tasks.filter(\.active).map(\.id), [active.id])
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testSecondBatchTapPreservesFirstPendingResults() async throws {
+        let s = try await session("""
+        if number == 1:
+            active.add(tid)
+            send(id=id, result=dict(taskId=tid))
+        else:
+            send(id=id, error=dict(code='busy'))
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        // No main-actor suspension between taps, so both requests still await replies.
+        s.downloadAll()
+        s.downloadAll()
+        try await waitFor { !s.tasks.contains(where: { $0.status == .submitting }) }
+        XCTAssertEqual(s.tasks.count, 2)
+        XCTAssertEqual(s.batch?.accepted, 1)
+        XCTAssertEqual(s.batch?.rejected, 1)
+        XCTAssertEqual(s.batch?.skipped, 0)
+        s.downloadAll()
+        XCTAssertEqual(s.batch?.skipped, 2)
+        XCTAssertEqual(s.tasks.count, 2)
+    }
+}
