@@ -59,6 +59,9 @@ class MediaCore:
         self.lock = threading.Lock()
         self.home = tempfile.TemporaryDirectory(prefix='link-anonymous-')
         home = self.home.name
+        # The offline harness may only narrow access. It cannot supply a proxy
+        # or authorize a non-loopback connection.
+        loopback_only = os.environ.get('VD_MEDIA_LOOPBACK_ONLY') == '1'
         os.environ.clear()
         os.environ.update(HOME=home, APPDATA=home, TMPDIR=home, NO_PROXY='*',
                           PATH=str(TOOLS), LANG='en_US.UTF-8')
@@ -80,6 +83,7 @@ class MediaCore:
 
         from app import core, config
         from macos import media_requests
+        media_requests.Network.loopback_only = loopback_only
         media_requests.install(core.yt())
         core.folder_cookies = lambda: []
         core.browser_mode_cookies = _disabled

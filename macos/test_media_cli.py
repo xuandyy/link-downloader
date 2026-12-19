@@ -21,11 +21,11 @@ class CLITest(unittest.TestCase):
     def staging(self):
         return self.home / '.vd-media'
 
-    def start(self, root=ROOT):
+    def start(self, root=ROOT, *, loopback_only=True):
         self.cli = self.enterContext(subprocess.Popen(
             [CLI], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=root, env=dict(HOME=str(self.home), APPDATA=str(self.home), TMPDIR=str(self.home),
-                               NO_PROXY='*'), bufsize=0))
+                               NO_PROXY='*', VD_MEDIA_LOOPBACK_ONLY='1' if loopback_only else '0'), bufsize=0))
         self.addCleanup(self.cli.kill)
         self.buffer = bytearray()
         self.assertEqual(self.receive()['result']['major'], 1)

@@ -56,7 +56,7 @@ class NetworkTest(unittest.TestCase):
         self.second = self.listen('second')
         self.configure(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=self.first)
         self.addCleanup(self.assertFalse, self.sensitive)
-        self.client.start(controlled_root(home / 'cli', self.settings))
+        self.client.start(controlled_root(home / 'cli', self.settings), loopback_only=False)
 
     def configure(self, **settings):
         self.settings.write_text(json.dumps(settings))
@@ -299,3 +299,14 @@ class NetworkTest(unittest.TestCase):
         self.assertIn('/page.html', [p for _, p, _ in self.seen], (event, self.seen))
         self.assertEqual({source for source, *_ in self.seen}, {'first'})
         self.assertEqual(event['status'], 'delivered', event)
+
+    def test_offline(self):
+        client = self.client
+        client.send('shutdown')
+        self.assertTrue(client.receive()['result'])
+        self.assertEqual(client.cli.wait(timeout=5), 0)
+        client.start(controlled_root(client.home / 'restricted', self.settings))
+        self.refused(self.url('blocked.mp4'), 'proxy_unsupported')
+        self.assertFalse(self.seen)
+        client.parse(self.url('ok.mp4', '127.0.0.1'))
+        self.assertEqual({source for source, *_ in self.seen}, {'direct'})
