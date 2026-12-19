@@ -48,7 +48,8 @@ public struct MediaClient {
         let fd = writer.fileDescriptor
         guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw ClientError.disconnected }
         var pending = Data()
-        while true {
+
+        func pollOnce() throws {
             var sources = [output, diagnostics, input].map {
                 pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0)
             }
@@ -56,7 +57,7 @@ public struct MediaClient {
             if !ready || shutdownID != nil || !pending.isEmpty { sources[2].fd = -1 }
             sources.append(pollfd(fd: pending.isEmpty ? -1 : fd, events: Int16(POLLOUT), revents: 0))
             let count = poll(&sources, 4, ready && shutdownID == nil ? -1 : 10000)
-            if count < 0 && errno == EINTR { continue }
+            if count < 0 && errno == EINTR { return }
             guard count > 0 else { throw ClientError.disconnected }
             if sources[1].revents != 0 {
                 // Never forward raw engine diagnostics to callers.
@@ -90,7 +91,10 @@ public struct MediaClient {
             }
             if sources[3].revents != 0 {
                 let wrote = pending.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-                if wrote > 0 {
+                if wrote == pending.count {
+                    // removeFirst advances a Data slice, keeping its prefix alive.
+                    pending = Data()
+                } else if wrote > 0 {
                     pending.removeFirst(wrote)
                 } else if errno != EAGAIN && errno != EINTR {
                     throw ClientError.disconnected
@@ -99,7 +103,7 @@ public struct MediaClient {
             if sources[2].revents != 0 {
                 var bytes = [UInt8](repeating: 0, count: 16384)
                 let size = read(input.fileDescriptor, &bytes, bytes.count)
-                if size < 0 && errno == EINTR { continue }
+                if size < 0 && errno == EINTR { return }
                 guard size >= 0 else { throw ClientError.disconnected }
                 let chunk = Data(bytes.prefix(size))
                 let lines = chunk.isEmpty && requests.isEmpty
@@ -122,6 +126,12 @@ public struct MediaClient {
                     }
                 }
             }
+        }
+
+        // This synchronous session has no run loop to drain Foundation's
+        // temporary read buffers and decoded objects between messages.
+        while !cleanExit {
+            try autoreleasepool(invoking: pollOnce)
         }
     }
 

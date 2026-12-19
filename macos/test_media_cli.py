@@ -62,6 +62,25 @@ class CLITest(unittest.TestCase):
         self.assertNotEqual(self.cli.wait(timeout=5), 0)
         self.assertIn(b'unknown_outcome', self.cli.stderr.read())
 
+    def test_resident_session(self):
+        # Consume each response before sending the next. Any sustained growth
+        # after warm-up cannot be explained by a backlog at the reader.
+        rss = []
+        for _ in range(5):
+            for _ in range(1000):
+                rid = self.send('hello', major=1, extra='x' * 2048)
+                message = self.receive()
+                self.assertEqual(message['id'], rid)
+                self.assertEqual(message['result']['major'], 1)
+            rss.append(int(subprocess.check_output(
+                ['/bin/ps', '-o', 'rss=', '-p', str(self.cli.pid)], timeout=3)))
+        stop = self.send('shutdown')
+        self.assertEqual(self.receive(), dict(id=stop, result=True))
+        self.assertEqual(self.cli.wait(timeout=5), 0)
+        # KiB per 1,000 round trips. Allow allocator noise, catch a retained
+        # read buffer per response without prescribing a machine's peak RSS.
+        self.assertLess(rss[-1] - rss[0], 4 * 1024, rss)
+
     def test_cli_reader_stops(self):
         pid = self.engine_pid()
         fd = self.cli.stdin.fileno()

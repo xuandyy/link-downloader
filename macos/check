@@ -26,6 +26,7 @@ CORE = [*REQUIRED["core_offline"],
 MAC_REQUIRED = {
     "test_media_cli": (
         "CLITest.test_kill_client", "CLITest.test_single_file", "CLITest.test_merge",
+        "CLITest.test_resident_session",
         "CLITest.test_cancel_replaced_part", "CLITest.test_parallel_same_name",
         "CLITest.test_disconnect_while_merging", "CLITest.test_replaced_merge_input",
     ),
