@@ -2,19 +2,39 @@
 
 ## 当前交接
 
-**Phase 1 复验未通过，只有 Phase 2A 纯模拟窗口可以提前安排。** 维护者已通过[一分钟走查](https://github.com/xuandyy/link-downloader/issues/21)，新 Agent 已完成[独立接手验证](https://github.com/xuandyy/link-downloader/issues/22)。交接文档的集成与验收记录见这两项任务。
+**Phase 2A 已验收，停止扩展模拟窗口。Phase 1 复验未通过，尚未获准接入真实下载。**
+
+**维护者现在只需决定何时启动下一批。** 无需重验窗口或自行运行测试。准备继续时，可直接使用[下一批的授权示例和验收方法](#维护者下一步)。想看这次验收了什么，见[窗口验收记录](specs/02a-window.md#验收记录)。
 
 | 关心的问题 | 当前结论 |
 |---|---|
-| 已完成什么 | Phase 0 和 0.5 的开发基础已完成。Swift CLI 能驱动 Python 生成本地样本，后续独审发现误删、错发等问题。|
-| 下一步做什么 | 等维护者授权后，先走查 [03 模拟窗口设计](https://github.com/xuandyy/link-downloader/issues/23)。设计走查不依赖治理任务关闭。|
-| 何时回到修复 | [模拟窗口](https://github.com/xuandyy/link-downloader/milestone/3)能取消一项、完成另一项并展示失败、缺片和未知时就停。先修 Swift 常驻内存 R11，它不依赖文件方案。|
+| 已完成什么 | Phase 0 和 0.5 开发基础、[Phase 2A 模拟窗口](https://github.com/xuandyy/link-downloader/milestone/3)已验收。窗口可演示单项、双项取消和不同结局，不生成文件。|
+| 引擎现状 | Swift CLI 曾驱动 Python 生成本地样本，后续独审发现误删、错发等问题。模拟窗口独立于媒体引擎。|
+| 下一步做什么 | 等维护者授权返回 Phase 1，先修 Swift 常驻内存 R11，补对应的 R13 关键回归，再做简短集成评估。R11 不依赖文件方案。|
 | 什么挡住真实下载 | R03 缺安全回收和稳定交付两项证据。2B 接入前须解决 F01–F10 和 F13（P0）共 11 项阻塞，按原 95 条要求完成候选集成与独立重验，再由维护者许可。|
 | 离个人日用还差什么 | 先接通真实引擎并从 Finder 独立启动（M1），再补任务恢复、历史、设置、登录、字幕和百度、夸克网盘（M2）。|
 
 [产品路线图](ROADMAP.md) · [治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20) · [引擎现行决定](specs/01-file-safety-draft.md) · [Phase 1 任务](https://github.com/xuandyy/link-downloader/milestone/2) · [协作规则](../AGENTS.md) · [测试](TESTING.md) · [上游](UPSTREAM.md)
 
-从 `codex/macos` 接手，先核对本次授权和目标 Issue。以上是推荐顺序，真实依赖看 GitHub。阶段变化时更新本节。旧[冻结规格](specs/01-media-engine-integration.md)与[父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)保留原验收条款，后续决定只在明确调整的范围内优先。
+从 `codex/macos` 接手，先核对本次授权和目标 Issue。以上是推荐顺序，真实依赖看 GitHub。旧[冻结规格](specs/01-media-engine-integration.md)与[父任务 #2](https://github.com/xuandyy/link-downloader/issues/2)保留原验收条款，后续决定只在明确调整的范围内优先。
+
+## 维护者下一步
+
+**为什么先修 R11？** 媒体客户端会连续处理多项任务。要先确认 Swift 进程长时间运行后，内存占用能稳定下来。这项修复不需要等待文件安全方案。R11 是[引擎修复清单](specs/01-file-safety-draft.md#真实接入的条件)里的任务编号，对应 W1 常驻稳定性。GitHub 的 [#11](https://github.com/xuandyy/link-downloader/issues/11) 是早期的 M02，不能按数字直接对应。
+
+**授权示例**（由维护者发出后生效）
+
+> 同意返回 Phase 1。请领队完成 R11 常驻内存修复和配套 R13 关键回归，做简短集成评估，交付修复前后对照和复验方法后停止。暂不接入真实下载，不提交、推送或更新 GitHub。
+
+**收到交付后看三件事。** 按[治理规格的 W1 要求](https://github.com/xuandyy/link-downloader/issues/20)核对结果，由领队提供证据。
+
+1. 同样的长会话下，修复前的问题能否复现，修复后内存是否趋于稳定，文件描述符是否持续增加？
+2. 关键消息和任务终态有没有丢失，处理速度有何变化，配套测试是否真的执行并通过？
+3. 还有哪些风险、未验项和回退办法？据此决定是否接受本批、授权集成或要求补证。单批通过不放行 Phase 2B。
+
+## 重看 Phase 2A 模拟窗口
+
+在仓库根目录运行 `swift run --package-path macos/Swift demo-window`，按[冻结规格和体验步骤](specs/02a-window.md)复走。只需 SwiftPM 和 macOS 系统框架。启动后使用内置样例，关闭后不保留任务。
 
 ## 媒体客户端工程验证
 
@@ -57,6 +77,16 @@ Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需�
 - **结果** 返回 0 表示通过，1 表示行为失败，2 表示环境或运行器异常（含混合故障），130 表示用户中断。每条命令单独管理进程组，超时或中断时先请求退出再强制清理。检查输出脱敏汇总、测试标识及耗时。上游关键用例依赖 VD-OK，平台跳过仅接受已知 Windows 原因。Mac 专项核对关键方法的实际成功记录，跳过即报错。
 
 ## 当前验证基线
+
+### Phase 2A 模拟窗口
+
+2026-12-20，维护者通过同一版原生窗口验收。双任务可任选一项取消，另一项继续处理并完成。失败、缺片、补齐与结果未知各有明确提示。[验收记录](specs/02a-window.md#验收记录)区分窗口实测、展示状态测试和引擎验证。
+
+本机快速检查 168 项、模拟窗口单独运行的 9 项 XCTest 均通过。`./macos/check full` 首轮返回 1。Swift 21 项（含窗口 9 项）、Mac Python 73 项、上游 Python 674 项通过，7 项 Windows 专用跳过，无命令超时。Go vet 通过，Go 测试 14 个包通过，[TestRateLimit](../pan/internal/engine/download_test.go) 失败。
+
+保持正式构建标签单跑该用例 3 次均通过，随后单跑 `internal/engine` 包通过，重跑检查器的整个 Go 组也通过（vet 和 15 个包）。未改动 Go 代码或断言。首轮只记录了测试名，原因未确定，不能认定与历史上未记录名称的失败相同。若再现，由集成负责人保留脱敏的首轮失败断言和耗时。
+
+### Phase 1 早期验收
 
 > **历史记录** · 以下结果来自早期验收，供冻结规格追溯。后续独审推翻了当时的阶段通过结论。[当前交接](#当前交接)说明还要补哪些验证。
 

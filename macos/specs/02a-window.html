@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>模拟模式 · 链接解析下载器</title>
+<style>
+  :root { color-scheme: light dark }
+  body { margin: 0; background: light-dark(#e8edf3, #151619); padding: clamp(8px, 4vw, 60px) 8px }
+</style>
+</head>
+<body>
+<!-- walkthrough -->
+<div id="mac23" lang="zh-CN">
+<style>
+#mac23 {
+  --paper: light-dark(#fff, #252629);
+  --bar: light-dark(#f6f6f7, #303135);
+  --ink: light-dark(#1b1d23,#f8f9fa);
+  --sub: light-dark(#60636d,#b8bcc5);
+  --line: light-dark(#dedfe3,#45464a);
+  --blue: light-dark(#0066d6,#77baff);
+  --track: light-dark(#e8eaed,#414247);
+  --amber: light-dark(#955007,#ffba62);
+  --green: light-dark(#167246,#5bd694);
+  --red: light-dark(#bb3037,#ff8b87);
+  font: 14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  max-width: 892px;
+  margin: auto;
+  padding: 5px 3px 10px;
+  container-type: inline-size;
+}
+#mac23 * { box-sizing:border-box }
+#mac23 [hidden] { display:none !important }
+#mac23 .window {
+  background:var(--paper); border-radius:15px; overflow:hidden;
+  border:1px solid light-dark(#0003,#fff3); box-shadow:0 4px 12px #00000010,0 1px 3px #0001;
+}
+#mac23 .titlebar, #mac23 .bottom {
+  display:flex; align-items:center; gap:12px; padding:13px 21px; background:var(--bar);
+}
+#mac23 .titlebar { border-bottom:1px solid var(--line); font-weight:600; font-size:13px }
+#mac23 .lights { display:flex; gap:8px; margin-right:7px }
+#mac23 .lights i { width:12px; height:12px; border-radius:50%; box-shadow: inset 0 0 0 1px #0002 }
+#mac23 .demo {
+  display:inline-flex; align-items:center; gap:5px; font-size:12px; padding:3px 9px;
+  color:var(--amber); border-radius:6px; background:light-dark(#ffedcb,#503718);
+}
+#mac23 .content { padding:0 27px }
+#mac23 .heading, #mac23 .row, #mac23 .lead, #mac23 .controls, #mac23 .options {
+  display:flex; align-items:center; gap:12px;
+}
+#mac23 .heading { padding:24px 0 14px; flex-wrap:wrap; gap:6px 14px }
+#mac23 h2, #mac23 h3 { margin:0; color:var(--ink); font:inherit; font-weight:600 }
+#mac23 h2 { font-size:22px; letter-spacing:.01em; margin-right:auto }
+#mac23 h3 { font-size:16px; line-height:1.4 }
+#mac23 .note { color:var(--sub); font-size:13px }
+#mac23 .row { gap:20px; padding:20px 0; border-top:1px solid var(--line); min-height:146px }
+#mac23 .cover { position:relative; flex:0 0 23%; max-width:186px; overflow:hidden; border-radius:9px }
+#mac23 .cover svg { display:block; width:100%; height:auto }
+#mac23 .duration {
+  position:absolute; right:6px; bottom:6px; border-radius:4px; padding:1px 5px;
+  background:#10161ec9; color:white; font-size:11px; font-weight:500;
+}
+#mac23 .info { flex:1; min-width:0; display:grid; gap:6px }
+#mac23 .lead { justify-content:space-between; flex-wrap:wrap; gap:4px 12px }
+#mac23 .detail { font-size:13px; color:var(--sub); overflow-wrap:anywhere }
+#mac23 button, #mac23 select {
+  appearance:none; font:inherit; font-size:13px; line-height:1.3; color:var(--ink);
+  border:1px solid light-dark(#0002,#ffffff24); border-radius:7px;
+  padding:7px 14px; background:light-dark(white,#48494d);
+  box-shadow:0 1px 2px #0001; min-height:32px; margin:0;
+}
+#mac23 button:hover, #mac23 select:hover { filter:brightness(.95) }
+#mac23 button:active { filter:brightness(.88) }
+#mac23 .main { background:linear-gradient(#057cff,#0065db); color:#fff; font-weight:500 }
+#mac23 button:disabled { opacity:.45; filter:none }
+#mac23 .pick { display:flex; align-items:center; gap:10px; white-space:nowrap }
+#mac23 .menu { position:relative }
+#mac23 select { font-weight:500; padding:6px 33px 6px 11px; width:170px }
+#mac23 .menu svg { position:absolute; right:8px; top:50%; transform:translateY(-50%); pointer-events:none }
+#mac23 .bottom { border-top:1px solid var(--line); min-height:62px; justify-content:space-between; flex-wrap:wrap; gap:8px }
+#mac23 .bottom .note { display:flex; align-items:center; gap:7px }
+#mac23 .state { font-size:13px; font-weight:600; color:var(--tone); display:flex; gap:5px; align-items:center }
+#mac23 .track { height:5px; border-radius:5px; margin:3px 0; background:var(--track); overflow:hidden }
+#mac23 .fill { height:100%; background:var(--tone); border-radius:inherit }
+#mac23 .controls { padding:16px 4px 0; justify-content:space-between; flex-wrap:wrap; gap:10px }
+#mac23 .options { flex-wrap:wrap; gap:6px }
+#mac23 .options button { padding:6px 12px }
+#mac23 .options [aria-pressed=true] { background:var(--ink); color:var(--paper) }
+#mac23 .controls .again { background:transparent; color:var(--blue); box-shadow:none; border:0; padding:6px 2px; display:flex; align-items:center; gap:5px }
+#mac23 .controls .hint { flex:1; min-width:140px }
+#mac23 .controls strong { font-weight:600; font-size:13px }
+@container (max-width:650px) {
+  #mac23 .content { padding:0 17px }
+  #mac23 .row { display:grid; grid-template-columns:105px 1fr; gap:9px 14px; min-height:125px }
+  #mac23 .cover { align-self:start }
+  #mac23 .pick, #mac23 .cancel { grid-column:2; justify-self:start }
+  #mac23 .heading { padding:16px 0 11px }
+  #mac23 h2 { font-size:19px }
+  #mac23 .titlebar, #mac23 .bottom { padding:12px 16px }
+}
+@container (max-width:430px) {
+  #mac23 .row { grid-template-columns:82px 1fr; padding:16px 0; gap:10px }
+  #mac23 .duration { font-size:10px; bottom:3px; right:3px }
+  #mac23 .lights { display:none }
+  #mac23 .titlebar { justify-content:space-between }
+  #mac23 .pick, #mac23 .cancel { grid-column:1/-1; justify-self:end }
+  #mac23 h3 { font-size:15px }
+  #mac23 .heading .note { width:100%; font-size:12px }
+  #mac23 .info { gap:4px }
+  #mac23 .bottom { align-items:stretch }
+  #mac23 .main { width:100% }
+  #mac23 .controls { padding:12px 0 0 }
+  #mac23 .options { width:100%; display:grid; grid-template-columns:1fr 1fr }
+}
+@media (pointer:coarse) {
+  #mac23 select, #mac23 button { min-height:44px }
+  #mac23 select { font-size:16px; width:190px }
+}
+</style>
+<section class="window" aria-label="链接解析下载器模拟窗口">
+  <div class="titlebar">
+    <span aria-hidden="true" class="lights"><i style="background:#ff6058"></i><i style="background:#ffbd2e"></i><i style="background:#28c840"></i></span>
+    链接解析下载器
+    <span class="demo"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1" y="2" width="14" height="10" rx="2"/><path d="M5 15h6M8 12v3"/><path d="M6.5 5v4l3-2Z" fill="currentColor"/></svg> 模拟模式</span>
+  </div>
+  <div class="content">
+    <div class="heading"><h2>解析结果</h2><span class="note">虚构样例 · 不联网，不会生成文件</span></div>
+    <article class="row">
+      <div class="cover">
+        <svg viewBox="0 0 320 180" aria-hidden="true">
+          <defs>
+            <linearGradient id="bay23" x2="0" y2="1"><stop stop-color="#e57868"/><stop offset="1" stop-color="#ffe6ac"/></linearGradient>
+            <linearGradient id="sea23" x2="0" y2="1"><stop stop-color="#77abb6"/><stop offset="1" stop-color="#164566"/></linearGradient>
+          </defs>
+          <path fill="url(#bay23)" d="M0 0h320v180H0z"/>
+          <circle cx="220" cy="75" r="32" fill="#fff1b4"/>
+          <path fill="#fff1c4" opacity=".6" d="M0 35h57l34 5H0zm210 15 38-4h72v5zm-57-19 22-3h59l-10 3z"/>
+          <path fill="#c5847a" d="M0 63q41 5 90 28l59 10 41 13H0zm320 17-57 15-7 6-39 9h103"/>
+          <path fill="#90687b" d="M0 74l60 1 91 35H0zm320 18-40 6-23 12h63"/>
+          <path fill="url(#sea23)" d="M0 108h320v72H0z"/>
+          <path stroke="#ffd399" stroke-width="3" d="M167 110h93m-70 5h38m-29 6h48m-30-6h27m-48 12h31m-8 7h20m-35 6h20m-4 8h9"/>
+          <path fill="#283c52" d="M0 88l40-4 15 10 38 3 30 16 9 14 36 14H0z"/>
+          <path fill="#efebd7" d="M60 98l6-50h14l7 53z"/>
+          <path fill="#bd4943" d="M65 56h16l1 11H64zm-2 24h21l1 10H62z"/>
+          <path fill="#283448" d="M61 48h24v4H61zm3-2V35l9-7 9 7v11zM42 89h19v8H42z"/>
+          <path fill="#ffdc85" d="M67 37h12v8H67z"/>
+          <path stroke="#fff3e3" opacity=".75" stroke-width="2" d="M40 144h136m-57 5h34m-21 11h50m-28-36h29m70 7h49m-23-14h39"/>
+          <path fill="#162a40" d="M0 123l34 7 26 22 30 2 54 26H0zm320 22-30 7-17 16-38 12h85z"/>
+          <path d="M128 57q6-2 10 4 6-6 12-6m11-13q4 0 7 4 5-6 10-5" stroke="#59465a" stroke-width="2" fill="none"/>
+        </svg>
+        <span class="duration">04:18</span>
+      </div>
+      <div class="info"><div class="lead"><h3>落日海岸与白灯塔</h3><span class="state"></span></div><div class="meta note"></div><div class="track" hidden><div class="fill"></div></div><div class="detail"></div></div>
+    </article>
+    <article class="row">
+      <div class="cover">
+        <svg viewBox="0 0 320 180" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky23" x2="0" y2="1"><stop stop-color="#6397c7"/><stop offset="1" stop-color="#e6f0ed"/></linearGradient>
+            <linearGradient id="lake23" x2="0" y2="1"><stop stop-color="#84c6c8"/><stop offset="1" stop-color="#205975"/></linearGradient>
+            <path id="fir23" d="M0 0l-5 19h2l-6 14h4l-7 15h10v9h4v-9h10L5 33h4L3 19h2Z"/>
+          </defs>
+          <path fill="url(#sky23)" d="M0 0h320v180H0z"/>
+          <path fill="#fff" opacity=".55" d="M0 24h31l33 6 46 1 9 4H0zm173 17 41-5 59-2 15-6h32v14z"/>
+          <path fill="#698fb2" d="M0 70l45-19 24 21 32-29 14 9 23-19 19 19 29-37 55 52 19-10 60 26v44H0z"/>
+          <path fill="#f5fbff" d="M50 87l51-44 14 9 23-19 19 19 29-37 55 52 19-10 42 20-43-10-18 11-33-30-8 7-14-26-23 40-7-8-27 25 11-32-13 9-6-3-18 22 1-24z"/>
+          <path fill="#34597a" d="M0 48l51 14 29 31 64 16 26 20H0zm320 12-28 6-56 28-82 25h166z"/>
+          <path fill="url(#lake23)" d="M0 116h320v64H0z"/>
+          <path fill="#b6dedf" d="M90 116h148l-35 7-8 11-10-3-8 13-10-20z"/>
+          <path fill="#25555e" d="M0 76l73 25 12 7 68 10L0 132zm320-4-42 22-58 14-20 9h120"/>
+          <path stroke="#cef1e7" stroke-width="2" opacity=".8" d="M72 131h52m2-9h69m-88 21h47m4 11h20m-51 8h65m-7-25h36m-14-11h42"/>
+          <g fill="#123c48"><use href="#fir23" x="35" y="62"/><use href="#fir23" x="57" y="70"/><use href="#fir23" x="267" y="59"/><use href="#fir23" x="290" y="46"/></g>
+          <g fill="#102f40"><path d="M0 113l46 25 12 14 53 28H0zm320 1-51 23-24 23-72 20h147z"/><use href="#fir23" transform="translate(16 35) scale(2.2)"/><use href="#fir23" x="62" y="104"/><use href="#fir23" transform="translate(304 22) scale(2.5)"/><use href="#fir23" transform="translate(268 74) scale(1.6)"/><use href="#fir23" x="245" y="103"/></g>
+        </svg>
+        <span class="duration">08:36</span>
+      </div>
+      <div class="info"><div class="lead"><h3>雪山倒映在湖面</h3><span class="state"></span></div><div class="meta note"></div><div class="track" hidden><div class="fill"></div></div><div class="detail"></div></div>
+    </article>
+  </div>
+  <div class="bottom">
+    <span class="note" aria-live="polite" id="summary23"></span>
+    <button class="main" id="begin23">开始两项模拟下载</button>
+  </div>
+</section>
+<div class="controls" aria-label="走查控制">
+  <strong>设计走查</strong>
+  <span class="note hint" aria-live="polite"></span>
+  <div class="options" role="group" aria-label="不同结局的独立样例" hidden></div>
+  <button class="again" hidden><svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" fill="none" aria-hidden="true"><path d="M2 3v4h4M2 7a6 6 0 1 1 1.1 4.6"/></svg>重新走查</button>
+  <button class="main" id="advance23" hidden></button>
+</div>
+<template>
+  <label class="pick"><span class="note">格式</span><span class="menu">
+    <select autocomplete="off">
+      <option value="">选择格式</option>
+      <option>1080p · H.264</option>
+      <option>720p · H.264</option>
+      <option>仅音频 · M4A</option>
+    </select>
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="m4 5 3-3 3 3m-6 4 3 3 3-3"/></svg>
+  </span></label>
+  <button class="cancel">取消</button>
+</template>
+<script>
+(() => {
+  const root = document.getElementById('mac23');
+  const find = selector => root.querySelector(selector);
+  const rows = [...root.querySelectorAll('.row')];
+  const begin = find('#begin23'), advance = find('#advance23'), again = find('.again');
+  const options = find('.options');
+  const outcomes = [
+    ['完整', '模拟完成', '全部内容已通过模拟核对，未生成文件。', 'green', '✓'],
+    ['失败', '模拟失败', '处理时发现数据损坏，无法交付。', 'red', '×'],
+    ['缺片', '模拟完成 · 内容不完整', '已跳过 2 个中间片段，约缺少 8 秒。', 'amber', '△'],
+    ['未知', '结果未知', '确认前连接中断。请先核对结果，不要重复下载。', 'sub', '?']
+  ];
+  const sizes = [['','128 MB','76 MB','6 MB'],['','256 MB','149 MB','12 MB']];
+  // Each click selects one fixed illustration in the walkthrough.
+  let scene = 'choose', stopped = -1, example = 0;
+  rows.forEach((row, i) => {
+    row.append(find('template').content.cloneNode(true));
+    const name = row.querySelector('h3').textContent;
+    const picker = row.querySelector('select');
+    picker.setAttribute('aria-label', name + '的格式');
+    picker.onchange = draw;
+    const cancel = row.querySelector('.cancel');
+    cancel.setAttribute('aria-label', '取消' + name);
+    cancel.onclick = () => {
+      stopped = i;
+      scene = 'stopping';
+      draw();
+      advance.focus({preventScroll:true});
+    };
+  });
+  outcomes.forEach(([label], i) => {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.onclick = () => { example = i; draw(); };
+    options.append(button);
+  });
+  const menus = rows.map(row => row.querySelector('select'));
+  function drawRow(row, i) {
+    const picker = menus[i], audio = picker.selectedIndex === 3;
+    const size = sizes[i][picker.selectedIndex];
+    row.querySelector('.pick').hidden = scene !== 'choose';
+    row.querySelector('.cancel').hidden = scene !== 'both';
+    row.querySelector('.meta').textContent = scene === 'choose'
+      ? (size ? (audio ? '仅声音' : '视频与音频') + ' · 约 ' + size : '尚未选择格式')
+      : picker.value + ' · ' + size;
+    let status = '', detail = '', tone = 'blue', icon = '', percent = null;
+    if (scene === 'both' || (scene === 'stopping' && i !== stopped)) {
+      percent = scene === 'both' ? [36,58][i] : [64,83][i];
+      status = '下载中 ' + percent + '%';
+      detail = i === 0 ? '模拟速度 3.2 MB/s' : '模拟速度 4.8 MB/s';
+    } else if (i === stopped) {
+      tone = 'sub';
+      if (scene === 'stopping') {
+        status = '取消中…';
+        detail = '已请求取消，等待任务停止。';
+      } else {
+        status = '已取消';
+        detail = '任务已停止。';
+      }
+    } else if (scene === 'processing') {
+      status = '处理中 43%';
+      detail = '下载 100% · ' + (audio ? '整理音轨' : '合并音视频') + ' · 还要约 12 秒';
+      percent = 43;
+    } else if (scene === 'result') {
+      [,status,detail,tone,icon] = outcomes[example];
+    }
+    row.style.setProperty('--tone','var(--' + tone + ')');
+    const state = row.querySelector('.state');
+    state.hidden = !status;
+    state.textContent = icon ? icon + '  ' + status : status;
+    row.querySelector('.track').hidden = percent === null;
+    row.querySelector('.fill').style.width = (percent || 0) + '%';
+    const explanation = row.querySelector('.detail');
+    explanation.hidden = !detail;
+    explanation.textContent = detail;
+  }
+  function draw() {
+    const start = scene === 'choose', end = scene === 'result';
+    const count = menus.filter(m => m.value).length;
+    const text = {
+      choose:[count + ' / 2 项已选格式','可分别切换格式，再一起开始。'],
+      both:['2 项下载中','选择任意一项取消。'],
+      stopping:['1 项取消中，另 1 项继续下载','当前画面停在发出请求之后。'],
+      processing:['1 项已取消，另 1 项正在处理','下载已到 100%，仍在等待处理结果。'],
+      result:['1 项已取消，另 1 项' + outcomes[example][1],'']
+    }[scene];
+    find('h2').textContent = start ? '解析结果' : '下载任务';
+    rows.forEach(drawRow);
+    find('#summary23').textContent = text[0];
+    find('.hint').textContent = text[1];
+    find('.hint').hidden = end;
+    find('.controls strong').textContent = end ? '切换结局示例' : '设计走查';
+    begin.hidden = !start;
+    begin.disabled = count !== 2;
+    advance.hidden = !['stopping','processing'].includes(scene);
+    advance.textContent = scene === 'stopping' ? '下一步' : '查看模拟结果';
+    again.hidden = start;
+    options.hidden = !end;
+    [...options.children].forEach((button,i) => button.setAttribute('aria-pressed',String(example === i)));
+  }
+  function restart() {
+    scene = 'choose';
+    stopped = -1;
+    example = 0;
+    menus.forEach((m,i) => m.selectedIndex = i + 1);
+    draw();
+  }
+  begin.onclick = () => { scene = 'both'; draw(); find('.cancel').focus({preventScroll:true}); };
+  advance.onclick = () => {
+    scene = scene === 'stopping' ? 'processing' : 'result';
+    draw();
+    if (scene === 'result') options.firstElementChild.focus({preventScroll:true});
+  };
+  again.onclick = () => { restart(); menus[0].focus({preventScroll:true}); };
+  restart();
+})();
+</script>
+</div>
+<!-- end walkthrough -->
+</body>
+</html>

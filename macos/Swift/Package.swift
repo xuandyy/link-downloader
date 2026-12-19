@@ -6,11 +6,14 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "MediaClient", targets: ["MediaClient"]),
-        .executable(name: "media-cli", targets: ["MediaCLI"])
+        .executable(name: "media-cli", targets: ["MediaCLI"]),
+        .executable(name: "demo-window", targets: ["DemoWindow"])
     ],
     targets: [
         .target(name: "MediaClient"),
         .executableTarget(name: "MediaCLI", dependencies: ["MediaClient"]),
-        .testTarget(name: "MediaClientTests", dependencies: ["MediaClient"])
+        .testTarget(name: "MediaClientTests", dependencies: ["MediaClient"]),
+        .executableTarget(name: "DemoWindow"),
+        .testTarget(name: "DemoWindowTests", dependencies: ["DemoWindow"])
     ]
 )
