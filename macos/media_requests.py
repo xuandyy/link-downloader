@@ -16,6 +16,7 @@ def public_http(url):
 def install(runtime):
     # Install only on the process-local upstream adapter. A check at extract_info
     # misses basic auth synthesized by yt-dlp and redirects followed by requests.
+    from requests.cookies import RequestsCookieJar
     from yt_dlp.networking._requests import RequestsRH
     from yt_dlp.networking.exceptions import RequestError
 
@@ -23,11 +24,30 @@ def install(runtime):
         def _create_instance(self, *args, **kwargs):
             session = super()._create_instance(*args, **kwargs)
             send = session.send
+            sessions = {}
+
+            def origin(url):
+                addr = urlsplit(url)
+                return addr.scheme, addr.hostname, addr.port
+
+            def remember(response, **kwargs):
+                # Only accept temporary playback cookies set by this origin in
+                # this extractor session. Never import persisted credentials.
+                if response.cookies:
+                    jar = sessions.setdefault(origin(response.url), RequestsCookieJar())
+                    jar.update(response.cookies)
+
+            session.hooks['response'].append(remember)
 
             def checked(request, **options):
                 if (not public_http(request.url)
                         or 'Authorization' in request.headers or 'Proxy-Authorization' in request.headers):
                     raise RequestError('Anonymous HTTP required')
+                # The extractor can also serialize cookies into format metadata
+                # and replay them in a later download session.
+                request.headers.pop('Cookie', None)
+                if jar := sessions.get(origin(request.url)):
+                    request.prepare_cookies(jar.copy())
                 return send(request, **options)
 
             session.send = checked

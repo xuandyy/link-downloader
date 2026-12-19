@@ -71,7 +71,8 @@ class TransferTest(unittest.TestCase):
         if mode in ('short', 'changed'):
             self.assertEqual(last['status'], 'failed')
             self.assertFalse(list(folder.glob('*.mp4')))
-            self.assertTrue(any(p.is_file() for p in folder.rglob('*')))
+            self.assertTrue(any(p.stat().st_size for p in client.staging.rglob('*.part')))
+            self.assertFalse(list(folder.iterdir()))
         else:
             self.assertEqual(last['status'], 'delivered', last)
             path, = folder.iterdir()

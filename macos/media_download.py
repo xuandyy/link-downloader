@@ -1,103 +1,173 @@
 """Translate upstream task ownership and worker completion to protocol events."""
+from contextlib import ExitStack
 import copy
+import hashlib
 import os
 from pathlib import Path
+import subprocess
 import threading
 import time
-import tempfile
+from uuid import uuid4
 
-from app import core, fastdl
-from app.task_files import TaskFiles, signature
-from macos.media_core import MediaError
+from app import core
+from app.task_files import TaskFiles
+from macos import media_fragments, media_transfer
+from macos.media_core import MediaError, TOOLS
+from macos.media_storage import Storage
+from macos.media_validation import validate_media
+
+
+def _digest(fd):
+    h = hashlib.sha256()
+    offset = 0
+    while data := os.pread(fd, 1024 * 1024, offset):
+        h.update(data)
+        offset += len(data)
+    return h.digest()
+
+
+def _tracks(task):
+    if task.option.kind == 'audio':
+        return ('audio',)
+    if len(task.option.streams) > 1:
+        return ('video', 'audio')
+    info = task.video.info
+    selected = next((f for f in info.get('formats', []) if f.get('format_id') == task.option.format), info)
+    audio = selected.get('acodec')
+    if audio == 'none':
+        return ('video',)
+    return ('video', 'audio' if audio else 'audio?')
 
 
 class _OwnedFiles(TaskFiles):
-    """Do not adopt a replacement when upstream collects files after cancellation."""
     def __init__(self, directory):
         super().__init__(directory)
-        self.opened_files = {}
-        self.changed = False
+        self.storage = Storage(directory)
+        self.digests = {}
+        self.failure = None
+        self.merged = False
+        self.cleaned = False
+
+    def watch(self, ydl, task):
+        # Keep the original naming policy. Only the final basename crosses
+        # from the private workspace to the selected directory.
+        output = ydl.get_output_path
+
+        def path(dir_type='', filename=None):
+            dest = output(dir_type, filename)
+            if filename and dir_type in ('', 'default', 'temp'):
+                return str(self.storage.folder / Path(dest).name)
+            return dest
+        ydl.get_output_path = path
+        return True
+
+    def collect(self):
+        # Ownership starts at exclusive creation, never at a directory scan.
+        pass
 
     def open_part(self, path, mode):
-        # A retry may reopen the same name using wb. Verify the descriptor
-        # before truncating or appending, even if the path was swapped.
-        path = os.path.abspath(path)
-        with self._lock:
-            previous = self.opened_files.get(path)
-            flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-            if previous is None:
-                flags |= os.O_CREAT | os.O_EXCL
-            if mode == 'ab':
-                flags |= os.O_APPEND
-            try:
-                fd = os.open(path, flags, 0o600)
-            except OSError:
-                self.changed = True
-                raise MediaError('ownership_changed') from None
-            try:
-                stat = os.fstat(fd)
-                identity = [stat.st_dev, stat.st_ino]
-                if (previous is not None and previous != identity) or not self._inside(path):
-                    self.changed = True
-                    raise MediaError('ownership_changed')
-                if mode == 'wb':
-                    os.ftruncate(fd, 0)
-                self.opened_files[path] = identity
-                return os.fdopen(fd, mode)
-            except BaseException:
-                os.close(fd)
-                raise
+        try:
+            return os.fdopen(self.storage.create(path), mode)
+        except MediaError as exc:
+            self.failure = exc.code
+            raise
 
     def verify_part(self, path, fd):
-        stamp = signature(path)
-        opened = os.fstat(fd)
-        if (not stamp or stamp[:2] != [opened.st_dev, opened.st_ino] or opened.st_nlink != 1
-                or self.opened_files.get(os.path.abspath(path)) != stamp[:2] or not self._inside(path)):
-            self.changed = True
-            raise MediaError('ownership_changed')
+        try:
+            self.storage.check(path, fd)
+        except MediaError as exc:
+            self.failure = exc.code
+            raise
+
+    def record(self, path, digest):
+        self.digests[str(path)] = digest
 
     def move_part(self, source, target):
-        source, target = map(os.path.abspath, (source, target))
-        with self._lock:
-            stamp = signature(source)
-            if (not stamp or self.opened_files.get(source) != stamp[:2]
-                    or not self._inside(source) or not self._inside(target)):
-                self.changed = True
-                raise MediaError('ownership_changed')
-            with open(source, 'rb') as stream:
-                if fastdl.is_page(stream.read(512)):
-                    raise MediaError('invalid_media')
-            try:
-                os.link(source, target, follow_symlinks=False)
-            except FileExistsError:
-                self.changed = True
-                raise MediaError('ownership_changed') from None
-            if signature(target) != stamp or signature(source) != stamp:
-                self.changed = True
-                raise MediaError('ownership_changed')
-            os.unlink(source)
-            self.opened_files[target] = self.opened_files.pop(source)
+        try:
+            actual = self.storage.transfer(source, target)
+            if self.digests.get(str(source)) != actual:
+                raise MediaError('content_changed')
+            self.record(target, actual)
+        except MediaError as exc:
+            self.failure = exc.code
+            raise
 
     def finished(self, path, *, changed=False):
-        if not changed:
-            stamp = signature(path)
-            if not stamp or self.opened_files.get(os.path.abspath(path)) != stamp[:2]:
-                self.changed = True
+        try:
+            self.storage.check(path)
+            if str(path) not in self.digests:
                 raise MediaError('ownership_changed')
-        super().finished(path, changed=changed)
+        except MediaError as exc:
+            self.failure = exc.code
+            raise
 
-    def remember(self, path):
-        # Upstream collect() also finds sidecars by name. A matching name
-        # alone is never evidence that this task created the file.
-        with self._lock:
-            stamp = signature(path)
-            if not stamp:
-                return
-            if self.opened_files.get(path) != stamp[:2]:
-                self.changed = True
-                return
-            if self._inside(path):
-                self._files[path] = stamp
+    def mux(self, task, inputs, target, maps):
+        # Pass already opened descriptors to FFmpeg. fd: supports seeking
+        # for MP4 headers and cannot choose or overwrite another file.
+        with ExitStack() as stack:
+            def own(fd):
+                stack.callback(os.close, fd)
+                return fd
+            handles = []
+            args = [TOOLS / 'ffmpeg', '-nostdin', '-v', 'error']
+            for path in inputs:
+                fd = own(self.storage.open(path))
+                if _digest(fd) != self.digests[str(path)]:
+                    raise MediaError('content_changed')
+                args.extend(['-protocol_whitelist', 'fd', '-fd', str(fd), '-i', 'fd:'])
+                handles.append(fd)
+            output = own(self.storage.create(target))
+            container = Path(target).suffix[1:].lower()
+            fmt = {'m4a': 'ipod', 'mkv': 'matroska', 'ts': 'mpegts'}.get(container, container)
+            args += [*maps, '-c', 'copy', '-strict', 'unofficial', '-f', fmt, '-fd', str(output), 'fd:']
+            with subprocess.Popen(args, pass_fds=(*handles, output), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                task.media_process = proc
+                try:
+                    _stop_tool(task)
+                    if proc.wait():
+                        raise MediaError('merge_failed')
+                finally:
+                    task.media_process = None
+            for path, fd in zip(inputs, handles):
+                self.storage.check(path, fd)
+                if _digest(fd) != self.digests[str(path)]:
+                    raise MediaError('content_changed')
+            self.storage.check(target, output)
+            self.record(target, _digest(output))
+
+    def publish(self, task, original):
+        path = Path(task.filepath)
+        tracks = _tracks(task)
+        summary = media_fragments.summary(task)
+
+        def validate(fd):
+            validate_media(fd, container=path.suffix[1:], tracks=tracks,
+                           sha256=self.digests[str(source)].hex(),
+                           duration=media_fragments.duration(task) or None,
+                           missing_seconds=summary.get('missingSeconds', 0), cancelled=lambda: bool(task._stop))
+            if task._stop:
+                raise core.yt().DownloadCancelled()
+
+        try:
+            source = path
+            if not self.merged and getattr(task, 'needs_remux', False):
+                source = self.storage.folder / (uuid4().hex + path.suffix)
+                self.mux(task, [path], source, ['-map', '0:a:0'] if tracks == ('audio',)
+                         else ['-map', '0:v:0', '-map', '0:a:0?'])
+            result = self.storage.publish(source, path.name, validate)
+            task.filepath = task._expected_name = str(result)
+            self.storage.confirm()
+            self.cleanup()
+        except MediaError as exc:
+            self.failure = exc.code
+            raise
+
+    def cleanup(self, old=None):
+        if not old and not self.cleaned:
+            self.cleaned = True
+            if not self.storage.cleanup():
+                self.failure = 'ownership_changed'
 
 
 _current = threading.local()
@@ -106,11 +176,15 @@ _current = threading.local()
 class _Manager(core.DownloadManager):
     def _build_opts(self, task, logger):
         options = super()._build_opts(task, logger)
-        # FastHttpFD may remove files by name on Range fallback even with
-        # one connection when a partial exists. Keep the guarded HTTP path.
         options['mac_connections'] = options.pop('vd_connections', 1)
         options['vd_cancel_http'] = options['vd_should_stop']
+        # Stream-copy fixes are done by mux() with registered descriptors.
+        options.update(media_fragments.options(task), fixup='never', updatetime=False)
         return options
+
+    def _complete_local(self, task, logger):
+        # This anonymous profile has no external captions, artwork or conversions.
+        task.files.publish(task, task.filepath)
 
     def _worker(self, task):
         _current.task = task
@@ -121,83 +195,41 @@ class _Manager(core.DownloadManager):
 
 
 def _install_hooks():
-    """Bind yt-dlp operations to the current upstream worker, only in this interpreter."""
     from yt_dlp.postprocessor import ffmpeg
-    from macos import media_transfer
+    from yt_dlp.downloader.common import FileDownloader
     media_transfer.install(_current)
-
-    merge = ffmpeg.FFmpegMergerPP.run
+    media_fragments.install()
 
     def guarded_merge(self, info):
-        task = getattr(_current, 'task', None)
-        if not task:
-            return merge(self, info)
-        files = task.files
-        target = Path(info['filepath'])
-        inputs = {path: signature(path) for path in info['__files_to_merge']}
-        for path, stamp in inputs.items():
-            if not stamp or files.opened_files.get(os.path.abspath(path)) != stamp[:2]:
-                files.changed = True
-                raise MediaError('ownership_changed')
-        # Let yt-dlp perform its normal mux in a fresh directory. Its final
-        # rename would otherwise replace an occupied staging name on Darwin.
-        private = Path(tempfile.mkdtemp(prefix='.merge-', dir=target.parent))
-        output = private / target.name
+        task = _current.task
+        maps = []
+        for i, fmt in enumerate(info['requested_formats']):
+            for kind in ('v', 'a'):
+                if fmt.get(kind + 'codec') != 'none':
+                    maps += ['-map', f'{i}:{kind}:0']
         try:
-            merge(self, dict(info, filepath=str(output)))
-            if any(signature(path) != stamp for path, stamp in inputs.items()):
-                files.changed = True
-                raise MediaError('ownership_changed')
-            stamp = signature(output)
-            if not stamp:
-                raise MediaError('merge_failed')
-            try:
-                os.link(output, target, follow_symlinks=False)
-            except FileExistsError:
-                files.changed = True
-                raise MediaError('ownership_changed') from None
-            files.opened_files[str(target)] = stamp[:2]
-            if signature(output) == stamp:
-                output.unlink()
-        finally:
-            try:
-                private.rmdir()
-            except OSError:
-                pass  # Never recursively delete an interrupted merge.
-        # TaskFiles cleans the original streams after checking their identity.
+            task.files.mux(task, info['__files_to_merge'], info['filepath'], maps)
+            task.files.merged = True
+        except MediaError as exc:
+            task.files.failure = exc.code
+            raise
         return [], info
 
     ffmpeg.FFmpegMergerPP.run = guarded_merge
-
-    class ManagedProcess(ffmpeg.Popen):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            task = getattr(_current, 'task', None)
-            if task:
-                task.media_process = self
-                if task._stop:
-                    self.kill()
-
-    from yt_dlp.downloader.common import FileDownloader
     original_open = FileDownloader.sanitize_open
 
     def tracked_open(self, filename, open_mode):
         task = getattr(_current, 'task', None)
         if task and filename.endswith('.part') and open_mode in ('ab', 'wb'):
+            task.needs_remux = True
             return task.files.open_part(filename, open_mode), filename
         return original_open(self, filename, open_mode)
 
-    original_rename = FileDownloader.try_rename
-
     def tracked_rename(self, source, target):
-        task = getattr(_current, 'task', None)
-        if task and source.endswith('.part') and source != target:
-            return task.files.move_part(source, target)
-        return original_rename(self, source, target)
+        _current.task.files.move_part(source, target)
 
     FileDownloader.try_rename = tracked_rename
     FileDownloader.sanitize_open = tracked_open
-    ffmpeg.Popen = ManagedProcess
 
 
 def _stop_tool(task):
@@ -220,10 +252,11 @@ class Downloads:
         # Upstream can rewrite stream URLs on retry. A second download of the
         # same selection must never share mutable stream metadata with the first.
         task = core.DownloadTask(copy.deepcopy(video), option, str(folder))
-        task.files = _OwnedFiles(str(folder))
         with self.lock:
             if len(self.active) >= 32:
                 raise MediaError('busy')
+            task.files = _OwnedFiles(str(folder))
+            task.out_dir = str(task.files.storage.folder)
             self.active[task] = task_id, update
         if not self.installed:
             _install_hooks()
@@ -242,14 +275,25 @@ class Downloads:
             if task.status in (core.DONE, core.FAILED, core.CANCELED, core.EXISTS) and task._settled.is_set():
                 self.manager.remove(task)
                 del self.active[task]
-                if task.status == core.CANCELED:
+                if task.files.storage.attempted:
+                    try:
+                        task.files.storage.confirm()
+                    except MediaError:
+                        task.files.failure = 'unknown_outcome'
+                if task.files.failure == 'unknown_outcome':
+                    event.update(status='failed', code='unknown_outcome')
+                elif task.status == core.CANCELED:
                     event.update(status="cancelled")
-                    if task.files.changed:
-                        event.update(code="ownership_changed")
+                    task.files.cleanup()
+                    if task.files.failure == 'ownership_changed':
+                        event.update(code='ownership_changed')
                 elif task.status == core.DONE and task.outputs:
-                    event.update(status='delivered', path=task.filepath)
+                    event.update(status='delivered', path=task.filepath, **media_fragments.summary(task))
+                    if task.files.failure:
+                        event.update(code=task.files.failure)
                 else:
-                    event.update(status='failed', code='ownership_changed' if task.files.changed else 'download_failed')
+                    event.update(status='failed', code=task.files.failure or 'download_failed')
+                task.files.storage.close()
             update(event)
 
     def cancel(self, task_id):

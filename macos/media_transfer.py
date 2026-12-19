@@ -23,8 +23,12 @@ def install(current):
     def download(fd, filename, info):
         task = getattr(current, 'task', None)
         connections = fd.params.get('mac_connections', 1)
-        if task is None or not fastfd.eligible(info, dict(fd.params, vd_connections=connections)):
+        if task is None:
             return original(fd, filename, info)
+        if info.get('request_data') is not None or info.get('fragments'):
+            raise MediaError('unsupported_transport')
+        if not fastfd.eligible(info, dict(fd.params, vd_connections=connections)):
+            connections = 1
         headers = {k: v for k, v in info.get('http_headers', {}).items()
                    if k.lower() not in ('range', 'if-range', 'accept-encoding')}
         headers['Accept-Encoding'] = 'identity'
@@ -106,8 +110,9 @@ def install(current):
                 with ThreadPoolExecutor(max_workers=count) as pool:
                     regions.extend(pool.map(fetch, zip(edges, edges[1:])))
             check_owner()
-            if not done or done != (total or done) or os.fstat(handle).st_size != done:
+            if not done or (total and done != total) or os.fstat(handle).st_size != done:
                 raise MediaError('incomplete_media')
+            whole = hashlib.sha256()
             cursor = 0
             for lo, end, expected in regions:
                 if lo != cursor:
@@ -117,10 +122,12 @@ def install(current):
                     data = os.pread(handle, min(end - cursor, BLOCK), cursor)
                     if not data:
                         raise MediaError('short_read')
+                    whole.update(data)
                     actual.update(data)
                     cursor += len(data)
                 if actual.digest() != expected:
                     raise MediaError('content_changed')
+        task.files.record(tmp, whole.digest())
         task.files.move_part(tmp, filename)
         report(0, 'finished')
         return True

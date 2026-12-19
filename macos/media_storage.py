@@ -1,0 +1,285 @@
+"""Darwin task storage. Names in the user's destination are never removed."""
+from contextlib import contextmanager, ExitStack
+import ctypes as c
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import stat
+import tempfile
+import threading
+from uuid import uuid4
+
+from macos.media_core import MediaError
+
+# Darwin sys/{acl,fcntl,stat}. Only our own staging directories carry this ACL.
+# Denying add_file/add_subdirectory closes the final check/unlink window. Moves
+# out are still possible, so a missing name must always fail closed.
+_lib = c.CDLL(None, use_errno=True)
+_ptr = c.c_void_p
+for _function in ('filesec_init', 'acl_from_text', 'acl_get_fd', 'acl_to_text'):
+    getattr(_lib, _function).restype = _ptr
+_GROUP = b'!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:::deny:'
+_MARK = _GROUP + b'writeextattr\n'
+_LOCK = _GROUP + b'writeextattr,write,append\n'
+_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_guard = threading.RLock()
+
+
+def _result(value):
+    if value != 0:
+        raise OSError(c.get_errno(), 'Darwin file operation failed')
+
+
+def _exclusive(src_fd, src, dst_fd, dst):
+    # RENAME_EXCL from <stdio.h>
+    _result(_lib.renameatx_np(src_fd, os.fsencode(src), dst_fd, os.fsencode(dst), 4))
+
+
+@contextmanager
+def _acl(value):
+    pointer = _ptr(value)
+    if not pointer:
+        raise MediaError('unsafe_destination')
+    try:
+        yield pointer
+    finally:
+        _lib.acl_free(pointer)
+
+
+def _text(acl):
+    with _acl(_lib.acl_to_text(acl, None)) as data:
+        return c.string_at(data)
+
+
+def _private_folder(path, *, reuse=False):
+    # Install the marker at creation, never adopt an unmarked existing folder.
+    with _acl(_lib.acl_from_text(_MARK)) as marker:
+        spec = _ptr(_lib.filesec_init())
+        if not spec:
+            raise MediaError('unsafe_destination')
+        try:
+            _result(_lib.filesec_set_property(spec, 4, c.byref(c.c_uint16(0o700))))
+            _result(_lib.filesec_set_property(spec, 5, c.byref(marker)))
+            try:
+                _result(_lib.mkdirx_np(os.fsencode(path), spec))
+            except FileExistsError:
+                if not reuse:
+                    raise
+        finally:
+            _lib.filesec_free(spec)
+        fd = os.open(path, _DIRECTORY)
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                raise MediaError('unsafe_destination')
+            # Serialize with other engines before inspecting the transient ACL.
+            # A crash releases flock, so only the exact interrupted marker may
+            # be restored. Leave any unknown directory untouched.
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with _acl(_lib.acl_get_fd(fd)) as actual, _acl(_lib.acl_from_text(_LOCK)) as locked:
+                if reuse and _text(actual) == _text(locked):
+                    _result(_lib.acl_set_fd(fd, marker))
+                elif _text(actual) != _text(marker):
+                    raise MediaError('unsafe_destination')
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+
+@contextmanager
+def _freeze(fd):
+    with _acl(_lib.acl_get_fd(fd)) as previous, _acl(_lib.acl_from_text(_LOCK)) as locked:
+        with _acl(_lib.acl_from_text(_MARK)) as marker:
+            if _text(previous) != _text(marker):
+                raise MediaError('ownership_changed')
+        _result(_lib.acl_set_fd(fd, locked))
+        try:
+            yield
+        finally:
+            _result(_lib.acl_set_fd(fd, previous))
+
+
+def _identity(s):
+    return s.st_dev, s.st_ino, s.st_birthtime
+
+
+def _same(path, fd):
+    try:
+        return os.path.samestat(os.stat(path), os.fstat(fd))
+    except OSError:
+        return False
+
+
+def _copy(src, dst):
+    digest = hashlib.sha256()
+    while block := os.read(src, 1024 * 1024):
+        if os.write(dst, block) != len(block):
+            raise MediaError('short_write')
+        digest.update(block)
+    os.lseek(dst, 0, os.SEEK_SET)
+    return digest.digest()
+
+
+class Storage:
+    def __init__(self, directory, scratch_parent=None):
+        self.destination = Path(directory)
+        root = Path(scratch_parent or tempfile.gettempdir()) / '.vd-media'
+        self.folder = root / uuid4().hex
+        self.files = {}
+        self.resources = ExitStack()
+        self.attempted = False
+        self.published = None
+        try:
+            self.dest = self._own(os.open(directory, os.O_DIRECTORY | os.O_RDONLY))
+            with _guard:
+                self.root = self._own(_private_folder(root, reuse=True))
+                with self._serialized():
+                    self.work = self._own(_private_folder(self.folder))
+                    self._location()
+        except (OSError, MediaError):
+            self.close()
+            raise MediaError('unsafe_destination') from None
+
+    def _own(self, fd):
+        self.resources.callback(os.close, fd)
+        return fd
+
+    @contextmanager
+    def _serialized(self):
+        with _guard:
+            fcntl.flock(self.root, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(self.root, fcntl.LOCK_UN)
+
+    def _location(self):
+        if not _same(self.folder.parent, self.root) or not _same(self.folder, self.work):
+            raise MediaError('ownership_changed')
+
+    def _name(self, path):
+        self._location()
+        if Path(path).parent != self.folder or Path(path).name in ('', '..', '.'):
+            raise MediaError('ownership_changed')
+        return Path(path).name
+
+    def create(self, path, mode=0o600):
+        name = self._name(path)
+        if name in self.files:
+            raise MediaError('ownership_changed')
+        try:
+            fd = os.open(name, os.O_EXCL | os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                         mode, dir_fd=self.work)
+        except FileExistsError:
+            raise MediaError('ownership_changed') from None
+        self.files[name] = _identity(os.fstat(fd))
+        return fd
+
+    def check(self, path, fd=None):
+        name = self._name(path)
+        try:
+            st = os.stat(name, dir_fd=self.work, follow_symlinks=False)
+        except OSError:
+            raise MediaError('ownership_changed') from None
+        if (st.st_nlink != 1 or self.files.get(name) != _identity(st)
+                or (fd is not None and not os.path.samestat(st, os.fstat(fd)))):
+            raise MediaError('ownership_changed')
+        return st
+
+    def open(self, path):
+        name = self._name(path)
+        self.check(path)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.work)
+        try:
+            self.check(path, fd)
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def transfer(self, source, target):
+        # Keep the original for recovery until the task settles. Never unlink
+        # an unchecked source in order to turn a .part into a stream.
+        with os.fdopen(self.open(source), 'rb') as src, os.fdopen(self.create(target), 'wb') as dst:
+            digest = _copy(src.fileno(), dst.fileno())
+            self.check(source, src.fileno())
+            self.check(target, dst.fileno())
+            return digest
+
+    def publish(self, path, name, validate):
+        if self.attempted:
+            raise MediaError('unknown_outcome')
+        if not name or name in ('.', '..') or Path(name).name != name:
+            raise MediaError('unsafe_destination')
+        candidate = self.folder / (uuid4().hex + '.ready')
+        try:
+            with os.fdopen(self.create(candidate, 0o400), 'w+b') as copy:
+                fd = copy.fileno()
+                with os.fdopen(self.open(path), 'rb') as src:
+                    _copy(src.fileno(), fd)
+                validate(fd)
+                with _freeze(self.work):
+                    stem, ext = os.path.splitext(name)
+                    for n in range(1, 10001):
+                        target = name if n == 1 else f'{stem} ({n}){ext}'
+                        self.check(candidate, fd)
+                        self.check(path)
+                        if not _same(self.destination, self.dest):
+                            raise MediaError('unsafe_destination')
+                        try:
+                            _exclusive(self.work, candidate.name, self.dest, target)
+                        except FileExistsError:
+                            continue
+                        self.attempted = True
+                        del self.files[candidate.name]
+                        result = self.destination / target
+                        os.fchmod(fd, 0o600)
+                        if (not _same(self.destination, self.dest)
+                                or not os.path.samestat(os.stat(target, dir_fd=self.dest,
+                                                              follow_symlinks=False), os.fstat(fd))):
+                            raise MediaError('unknown_outcome')
+                        self.published = (target, self._own(os.dup(fd)), os.fstat(fd))
+                        return result
+                    raise MediaError('unsafe_destination')
+        except OSError as exc:
+            code = 'unknown_outcome' if self.attempted else 'unsafe_destination'
+            raise MediaError(code) from exc
+
+    def confirm(self):
+        if self.published:
+            name, fd, expected = self.published
+            try:
+                st = os.stat(name, dir_fd=self.dest, follow_symlinks=False)
+                if (_same(self.destination, self.dest) and os.path.samestat(st, os.fstat(fd))
+                        and st.st_size == expected.st_size and st.st_mtime_ns == expected.st_mtime_ns
+                        and st.st_ctime_ns == expected.st_ctime_ns and st.st_nlink == 1):
+                    return
+            except OSError:
+                pass
+        raise MediaError('unknown_outcome')
+
+    def cleanup(self):
+        try:
+            self._location()
+            with _freeze(self.work):
+                for name in list(self.files):
+                    try:
+                        self.check(self.folder / name)
+                        os.unlink(name, dir_fd=self.work)
+                        del self.files[name]
+                    except (MediaError, OSError):
+                        continue
+                if self.files or os.listdir(self.work):
+                    return False
+            with self._serialized(), _freeze(self.root):
+                self._location()
+                os.rmdir(self.folder.name, dir_fd=self.root)
+            return True
+        except (MediaError, OSError):
+            return False
+
+    def close(self):
+        self.resources.close()
