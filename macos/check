@@ -24,6 +24,7 @@ CORE = [*REQUIRED["core_offline"],
         "SeparateHlsAudioTest.test_merge", "YouTubeLoginTest.test_v8_head"]
 # Independent of discovery: missing modules or renamed safety cases must fail.
 MAC_REQUIRED = {
+    "test_media_cli": ("CLITest.test_kill_client",),
     "test_anonymous": ("AnonymousTest.test_no_legacy_access",),
     "test_media_engine": ("MediaEngineTest.test_shutdown_without_eof",),
     "test_bootstrap": ("BootstrapTest.test_failed_rebuild_restores_previous_environment",),
@@ -137,6 +138,8 @@ class Report:
             print(f"关键用例成功 {len(success.intersection(required))}/{len(required)}")
 
     def swift(self, env):
+        self.prerequisite("Swift CLI", ["swift", "build", "--product", "media-cli",
+                                        "--package-path", "macos/Swift"], env, "请检查 SwiftPM")
         result = self.command("Swift", ["swift", "test", "--package-path", "macos/Swift",
                                         "--disable-swift-testing"], env, timeout=240)
         if result is None:
@@ -148,7 +151,8 @@ class Report:
         print(f"Swift 共 {len(cases)} 项，失败 {failures}")
         if failures:
             self.issue(1, "Swift 测试失败")
-        elif result.returncode or 'testRealHandshake' not in names:
+        elif result.returncode or not {'testRealHandshake', 'testFragmentAndMultipleLines',
+                                        'testKilledEngineAndExplicitRestart'} <= names:
             self.issue(2, "Swift 构建失败或缺少握手成功证据")
         if any(status == 'skipped' for _, status in cases):
             self.issue(2, "Swift 非预期跳过")

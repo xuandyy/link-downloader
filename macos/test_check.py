@@ -29,6 +29,7 @@ class CheckTest(unittest.TestCase):
             ('media_tools', 'MediaToolsTest.test_check_does_not_install'),
             ('media_engine', 'MediaEngineTest.test_shutdown_without_eof'),
             ('anonymous', 'AnonymousTest.test_no_legacy_access'),
+            ('media_cli', 'CLITest.test_kill_client'),
             ('extra', 'Example.test_new'),
         ):
             cls, method = case.split('.')
@@ -62,7 +63,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 7', result.stdout)
+        self.assertIn('Mac 通过 8', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -123,7 +124,7 @@ class CheckTest(unittest.TestCase):
     def test_swift_suite_runs_once_and_reports_failure(self):
         result = self.check('swift-fail', 'mac')
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertEqual(sum('--package-path' in line for line in self.calls()), 1)
+        self.assertEqual(sum(line.startswith('swift test ') for line in self.calls()), 1)
         self.assertIn('Swift', result.stdout)
         self.assertNotIn('secret', result.stdout)
 
@@ -139,7 +140,7 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 7', result.stdout)
+        self.assertIn('Mac 通过 8', result.stdout)
         for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'extra'):
             self.assertEqual(result.stdout.count('== Mac test_' + name + ' =='), 1)
         self.assertTrue(any('app_update' in line for line in self.calls()))
@@ -266,13 +267,16 @@ mode = os.environ['SCENARIO']
 if mode == 'node' and sys.argv[1:] == ['--version']:
     sys.exit(1)
 if '--package-path' in sys.argv:
+    if 'build' in sys.argv:
+        sys.exit()
     if mode == 'swift-empty':
         sys.exit()
     if mode == 'swift-fail':
         print("Test Case '-[MediaClientTests.MediaClientTests testRealHandshake]' failed (0.082 seconds).")
         print("secret")
         sys.exit(1)
-    print("Test Case '-[MediaClientTests.MediaClientTests testRealHandshake]' passed (0.082 seconds).")
+    for name in ('testRealHandshake', 'testFragmentAndMultipleLines', 'testKilledEngineAndExplicitRestart'):
+        print(f"Test Case '-[MediaClientTests.MediaClientTests {name}]' passed (0.082 seconds).")
     sys.exit()
 if sys.argv[1] in ('vet', 'test'):
     if mode == 'go-mixed' and sys.argv[1] == 'test':

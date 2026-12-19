@@ -58,3 +58,30 @@ class MediaEngineTest(unittest.TestCase):
         self.assertTrue(err)
         self.assertNotIn(b'fake-token', err)
         self.assertNotIn(str(HERE).encode(), err)
+
+    def test_incompatible_handshake(self):
+        out, err = self.process.communicate(
+            b'{"id":1,"method":"hello","params":{"major":2}}\n', timeout=5)
+        self.assertEqual(json.loads(out), {'id': 1, 'error': {'code': 'incompatible_version'}})
+
+    def test_request_errors_are_correlated(self):
+        self.exchange('hello')
+        out, err = self.process.communicate(
+            b'{"id":9,"method":"future"}\n{"id":10}\n{"method":"shutdown"}\n'
+            b'{"id":11,"method":"shutdown","optional":true}\n', timeout=5)
+        self.assertEqual([json.loads(line) for line in out.splitlines()], [
+            {'id': 9, 'error': {'code': 'unknown_method'}},
+            {'id': 10, 'error': {'code': 'invalid_request'}},
+            {'id': None, 'error': {'code': 'invalid_request'}},
+            {'id': 11, 'result': True}])
+
+    def test_stalled_reader_disconnects(self):
+        self.exchange('hello')
+        os.set_blocking(self.process.stdin.fileno(), False)
+        data = b'{"id":42,"method":"hello","params":{"major":1}}\n' * 20000
+        while data and select.select([], [self.process.stdin], [], 1)[1]:
+            try:
+                data = data[os.write(self.process.stdin.fileno(), data):]
+            except BrokenPipeError:
+                break
+        self.assertNotEqual(self.process.wait(timeout=6), 0)
