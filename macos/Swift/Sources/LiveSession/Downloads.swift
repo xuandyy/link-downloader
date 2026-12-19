@@ -109,18 +109,32 @@ extension WindowSession {
         submit(card, to: directory)
     }
 
-    func submit(_ card: ResultCard, to folder: URL) {
+    public func retry(_ task: DownloadTask, directory: URL? = nil) {
+        guard ready, let i = tasks.firstIndex(where: { $0.id == task.id && $0.canRetry }) else { return }
+        guard var card = cards.first(where: { $0.id == task.cardID && !$0.expired }) else {
+            notice = advice("invalid_selection")
+            return
+        }
+        card.formatID = task.formatID
+        let folder = directory ?? task.directory
+        guard latest(card)?.id == task.id, prepare(folder) else { return }
+        if submit(card, to: folder) != nil { tasks[i + 1].canRetry = false }
+    }
+
+    @discardableResult
+    func submit(_ card: ResultCard, to folder: URL) -> Int? {
         let id = nextID()
         guard let format = card.item.formats.first(where: { $0.formatId == card.formatID }),
               let selection = card.item.select(formatId: card.formatID),
               send(try? selection.downloadRequest(id: id, directory: folder)) else {
             notice = "未能提交，请重新解析后再试。"
-            return
+            return nil
         }
         let task = DownloadTask(cardID: card.id, title: card.item.title, formatID: card.formatID,
                                 label: format.label, directory: folder)
         tasks.insert(task, at: 0)
         requestIDToTask[id] = task.id
+        return id
     }
 
     func receiveDownload(_ data: Data) {
@@ -130,6 +144,7 @@ extension WindowSession {
         case let .accepted(id, taskID):
             guard let key = requestIDToTask.removeValue(forKey: id),
                   let i = tasks.firstIndex(where: { $0.id == key }) else { return }
+            batch?.resolve(id, rejection: nil)
             engineTasks[taskID] = key
             tasks[i].status = .accepted
         case let .rejected(id, code):
@@ -175,10 +190,11 @@ extension WindowSession {
         case let .failed(taskID, code), let .cancelled(taskID, code):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
-            if code == "unknown_outcome" || code == "ownership_changed" { tasks[i].status = .unknown }
-            else if case .cancelled = event { tasks[i].status = .cancelled }
-            else { tasks[i].status = .failed }
-            if let code { tasks[i].message = advice(code) }
+            if case .cancelled = event, code == nil {
+                tasks[i].status = .cancelled
+            } else {
+                failure(i, code ?? "download_failed", rejected: false)
+            }
         }
     }
 
@@ -190,12 +206,30 @@ extension WindowSession {
     private func rejected(_ id: Int, _ code: String) {
         guard let key = requestIDToTask.removeValue(forKey: id),
               let i = tasks.firstIndex(where: { $0.id == key }) else { return }
-        tasks[i].status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
-        tasks[i].message = "未受理。" + advice(code)
+        batch?.resolve(id, rejection: advice(code))
+        failure(i, code, rejected: true)
+    }
+
+    private func failure(_ i: Int, _ code: String, rejected: Bool) {
+        var task = tasks[i]
+        task.status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
+        task.message = (rejected ? "未受理。" : "") + advice(code)
+        task.canRetry = task.status == .failed && code != "interrupted" && code != "invalid_selection"
+        if code == "invalid_selection", let index = cards.firstIndex(where: { $0.id == task.cardID }) {
+            cards[index].expired = true
+        }
+        tasks[i] = task
     }
 
     func advice(_ code: String) -> String {
         switch code {
+        case "invalid_selection": return "选择已失效，请重新解析，确认格式后再下载。"
+        case "proxy_failed": return "代理连接失败，请检查系统代理是否可用。"
+        case "proxy_unsupported": return "暂不支持当前代理，请检查系统的 HTTP 和 HTTPS 代理配置。"
+        case "network_failed": return "网络请求失败，请检查连接后重试。"
+        case "site_restricted": return "网站限制访问或要求登录，请改用允许匿名访问的链接。"
+        case "invalid_media", "incomplete_media", "content_changed":
+            return "媒体不完整或未通过核验，请检查来源后重新解析。"
         case "unknown_outcome": return "结果未知，请先核对保存目录和保留材料，勿重复下载。"
         case "ownership_changed": return "文件归属有变化，请核对实际位置和保留材料。"
         case "interrupted": return "任务已中断，无法自动恢复，请核对保存目录。"
