@@ -144,6 +144,29 @@ MediaCore.__init__ = wrapped
         rid = c.send('resolve', text='分享https://first.invalid/x以及https://second.invalid/y两个视频')
         self.assertEqual(c.receive(), dict(id=rid, error=dict(code='multiple_links')))
 
+    def test_punctuation_separates_links_but_not_nested_parameters(self):
+        c = self.client
+        first = 'https://first.invalid/video'
+        second = 'https://second.invalid/watch?token=example'
+        for separator in (',', ';', '，', '；', '、'):
+            with self.subTest(separator=separator):
+                rid = c.send('resolve', text='分享 ' + first + separator + second)
+                self.assertEqual(c.receive(), dict(id=rid, error=dict(code='multiple_links')))
+                rid = c.send('resolve', text=first + separator + first)
+                self.assertEqual(c.receive(), dict(id=rid, result=dict(url=first)))
+        nested = first + '?list=a,b;c&next=' + second
+        rid = c.send('resolve', text='分享 ' + nested)
+        self.assertEqual(c.receive(), dict(id=rid, result=dict(url=nested)))
+
+    def test_share_preserves_unicode_paths(self):
+        c = self.client
+        link = 'https://first.invalid/音乐.mp4'
+        target = 'https://first.invalid/%E9%9F%B3%E4%B9%90.mp4'
+        for text in ('分享 ' + link + ' 请看', link + '。', '【' + link + '】', link + ';' + link):
+            with self.subTest(text=text):
+                rid = c.send('resolve', text=text)
+                self.assertEqual(c.receive(), dict(id=rid, result=dict(url=target)))
+
     def test_directory_replaced_before_acceptance(self):
         c = self.client
         item, = c.parse(c.samples().url('clip.mp4'))

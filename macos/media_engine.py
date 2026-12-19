@@ -103,11 +103,11 @@ def resolve(text):
         except (ValueError, UnicodeError):
             raise MediaError('unsupported_url') from None
 
-    # A standalone Unicode URL may be encoded as a whole. For share text,
-    # preserve upstream boundaries (in particular Chinese words between URLs).
-    standalone = re.fullmatch(r'(?i)https?://[^\s，。！？、；“”‘’〈〉《》【】（）<>"]+', text.strip())
-    if standalone and len(re.findall(r'(?i)https?://', text)) == 1:
-        text = ascii_url(standalone)
+    # Separate adjacent share links before quoting their Unicode paths. Keep
+    # nested values (?next=https://...) inside the original query. Upstream
+    # still handles trailing punctuation, balanced parentheses, BVs and dedup.
+    text = re.sub(r'(?i)(?<!=)(?=https?://)', ' ', text)
+    text = re.sub(r'(?i)https?://[^\s，。！？、；“”‘’〈〉《》【】（）<>"]+', ascii_url, text)
     urls = extract_urls(text)
     if not urls:
         raise MediaError('unsupported_url' if ':' in text else 'no_link')
