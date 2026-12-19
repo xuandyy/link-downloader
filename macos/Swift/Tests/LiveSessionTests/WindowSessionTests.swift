@@ -30,11 +30,15 @@ final class WindowSessionTests: XCTestCase {
                 send(id=id, result=dict(url=p['text'].strip()))
             elif method == 'release':
                 send(id=id, result=True)
+            elif method == 'cover':
+                send(id=id, result=dict(accepted=True))
+                send(id=id, event='cover', resultId=p['resultId'],
+                     data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
             elif method == 'parse':
                 send(id=id, result=dict(accepted=True))
                 for k in range(2):
                     send(id=id, event='item', title=p['url'].split('/')[-1] + str(k),
-                         resultId=f'r{id}-{k}', formats=[dict(formatId=f, label=f) for f in ('v', 'a')])
+                         resultId=f'r{id}-{k}', hasCover=k == 1, formats=[dict(formatId=f, label=f) for f in ('v', 'a')])
                 send(id=id, event='parse_end', count=2)
             else:
                 number += 1
@@ -134,5 +138,17 @@ extension WindowSessionTests {
         try await waitFor { !s.parsing }
         XCTAssertTrue(s.cards.isEmpty)
         XCTAssertFalse(s.canDownload(first))
+    }
+}
+
+extension WindowSessionTests {
+    @MainActor
+    func testCoverMatchesOnlyItsCard() async throws {
+        let s = try await session()
+        s.input = "http://127.0.0.1/C"
+        s.parse()
+        try await waitFor { s.cards.last?.cover != nil && !s.parsing }
+        XCTAssertNil(s.cards.first?.cover)
+        XCTAssertEqual(s.cards.last?.item.title, "C1")
     }
 }

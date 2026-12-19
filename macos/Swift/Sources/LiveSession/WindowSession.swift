@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import ImageIO
 import MediaClient
 
 public struct ResultCard: Identifiable {
@@ -66,6 +67,7 @@ public final class WindowSession: ObservableObject {
     private var sequence = 100
     private var resolveID: Int?
     private var discarded = false
+    private var covers: [Int: UUID] = [:]
     private var retained: [UUID] = []
     private var parseID: Int?
     private var source = ""
@@ -152,6 +154,7 @@ public final class WindowSession: ObservableObject {
         for card in cards where !card.expired { _ = request("release", ["resultId": card.item.resultId]) }
         discarded = parsing
         retained.removeAll()
+        covers.removeAll()
         cards.removeAll()
         duplicate = nil
         focusCard = nil
@@ -184,7 +187,16 @@ public final class WindowSession: ObservableObject {
     private func receive(_ data: Data) {
         guard let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let id = frame["id"] as? Int
-        if frame["event"] as? String == "task" || id.flatMap({ requestIDToTask[$0] }) != nil {
+        if let id, let card = covers[id] {
+            if frame["event"] as? String == "cover" || frame["error"] != nil {
+                covers[id] = nil
+                guard let i = cards.firstIndex(where: { $0.id == card && !$0.expired }),
+                      frame["resultId"] as? String == cards[i].item.resultId,
+                      let payload = frame["data"] as? String, let bytes = Data(base64Encoded: payload),
+                      bytes.count <= 512 * 1024 else { return }
+                loadCover(bytes, for: card)
+            }
+        } else if frame["event"] as? String == "task" || id.flatMap({ requestIDToTask[$0] }) != nil {
             receiveDownload(data)
         } else if let id, id == resolveID {
             resolved(frame)
@@ -203,16 +215,43 @@ public final class WindowSession: ObservableObject {
                 // The engine evicts the oldest result when its 64 slots are full.
                 if retained.count == 64 {
                     let old = retained.removeFirst()
-                    if let i = cards.firstIndex(where: { $0.id == old }) { cards[i].expired = true }
+                    if let i = cards.firstIndex(where: { $0.id == old }) {
+                        cards[i].expired = true
+                        cards[i].cover = nil
+                    }
                 }
                 retained.append(card.id)
                 cards.insert(card, at: inserted)
+                if item.hasCover == true, let id = request("cover", ["resultId": item.resultId]) {
+                    covers[id] = card.id
+                }
                 if inserted == 0 { focusCard = card.id }
                 inserted += 1
             case let .finished(_, count, code):
                 finishParsing(code: code ?? (count == 0 ? "empty" : nil))
             case let .rejected(_, code):
                 finishParsing(code: code)
+            }
+        }
+    }
+
+    private let images = DispatchQueue(label: "LiveSession.covers", qos: .utility)
+
+    private func loadCover(_ bytes: Data, for card: UUID) {
+        images.async { [weak self] in
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                             kCGImageSourceThumbnailMaxPixelSize: 400,
+                                             kCGImageSourceCreateThumbnailWithTransform: true]
+            let jpeg = NSMutableData()
+            guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                  let output = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else { return }
+            CGImageDestinationAddImage(output, image, nil)
+            guard CGImageDestinationFinalize(output) else { return }
+            let thumbnail = jpeg as Data
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let i = self.cards.firstIndex(where: { $0.id == card && !$0.expired }) else { return }
+                self.cards[i].cover = thumbnail
             }
         }
     }
