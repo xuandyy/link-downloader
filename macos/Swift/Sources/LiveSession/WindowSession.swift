@@ -99,6 +99,20 @@ public final class WindowSession: ObservableObject {
         parsing = false
         parseID = nil
         resolveID = nil
+        duplicate = nil
+        requestIDToTask.removeAll()
+        engineTasks.removeAll()
+        cancellations.removeAll()
+        covers.removeAll()
+        retained.removeAll()
+        for i in cards.indices {
+            cards[i].expired = true
+            cards[i].cover = nil
+        }
+        for i in tasks.indices where tasks[i].active {
+            tasks[i].status = .unknown
+            tasks[i].message = advice("unknown_outcome")
+        }
         disconnected = closing.isEmpty
         if disconnected { notice = "媒体引擎已断开，请检查环境后重启引擎。" }
         let callbacks = closing

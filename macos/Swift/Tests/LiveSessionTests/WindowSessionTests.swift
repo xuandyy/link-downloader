@@ -212,3 +212,62 @@ extension WindowSessionTests {
         XCTAssertEqual(s.tasks.map(\.status), [.delivered, .cancelled])
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testDuplicateNeedsConfirmationAfterChangingDirectory() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        path = pathlib.Path(p['directory']) / ('copy ' + tid + '.mp4')
+        path.write_bytes(b'file')
+        send(event='task', taskId=tid, status='delivered', path=str(path))
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let first = try XCTUnwrap(s.cards.first)
+        let original = s.directory
+        s.download(first)
+        let other = original.appendingPathComponent("中文 路径")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        s.changeDirectory(other)
+        try await waitFor { s.activeCount == 0 }
+        s.download(first)
+        XCTAssertEqual(s.duplicate?.id, s.tasks.first?.id)
+        s.duplicate = nil
+        XCTAssertEqual(s.tasks.count, 1)
+        s.download(first)
+        s.anotherCopy()
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.map(\.directory.path), [other.path, original.path])
+        XCTAssertNil(s.duplicate)
+    }
+}
+
+extension WindowSessionTests {
+    @MainActor
+    func testKilledEngineKeepsConfirmedTasksWithoutReplay() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        if number == 1:
+            send(event='task', taskId=tid, status='delivered', path='/sample.mp4')
+        else:
+            os._exit(1)
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.download(try XCTUnwrap(s.cards.first))
+        s.download(try XCTUnwrap(s.cards.last))
+        try await waitFor { s.disconnected }
+        XCTAssertEqual(s.tasks.map(\.status), [.unknown, .delivered])
+        XCTAssertTrue(s.cards.allSatisfy(\.expired))
+        s.start()
+        try await waitFor { s.ready }
+        s.reparse(s.cards[0])
+        try await waitFor { !s.parsing }
+        XCTAssertEqual(s.cards.filter { !$0.expired }.count, 2)
+        XCTAssertEqual(s.tasks.map(\.status), [.unknown, .delivered])
+        XCTAssertEqual(s.activeCount, 0)
+    }
+}
