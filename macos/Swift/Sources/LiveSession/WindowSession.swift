@@ -1,6 +1,5 @@
 import Foundation
 import Combine
-import ImageIO
 import MediaClient
 
 public struct ResultCard: Identifiable {
@@ -51,6 +50,7 @@ public final class WindowSession: ObservableObject {
     public var activeCount: Int { tasks.filter(\.active).count }
 
     var requestIDToTask: [Int: UUID] = [:]
+    var cancellations: [Int: (UUID, DownloadStatus)] = [:]
     var engineTasks: [String: UUID] = [:]
     var defaultFolder: URL?
     let root: URL
@@ -187,14 +187,19 @@ public final class WindowSession: ObservableObject {
     private func receive(_ data: Data) {
         guard let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let id = frame["id"] as? Int
-        if let id, let card = covers[id] {
+        if let id, let (task, previous) = cancellations.removeValue(forKey: id) {
+            if frame["error"] != nil, let i = tasks.firstIndex(where: { $0.id == task && $0.status == .cancelling }) {
+                tasks[i].status = previous
+                notice = "取消未受理，请等待任务结果。"
+            }
+        } else if let id, let card = covers[id] {
             if frame["event"] as? String == "cover" || frame["error"] != nil {
                 covers[id] = nil
                 guard let i = cards.firstIndex(where: { $0.id == card && !$0.expired }),
                       frame["resultId"] as? String == cards[i].item.resultId,
                       let payload = frame["data"] as? String, let bytes = Data(base64Encoded: payload),
                       bytes.count <= 512 * 1024 else { return }
-                loadCover(bytes, for: card)
+                cards[i].cover = bytes
             }
         } else if frame["event"] as? String == "task" || id.flatMap({ requestIDToTask[$0] }) != nil {
             receiveDownload(data)
@@ -231,27 +236,6 @@ public final class WindowSession: ObservableObject {
                 finishParsing(code: code ?? (count == 0 ? "empty" : nil))
             case let .rejected(_, code):
                 finishParsing(code: code)
-            }
-        }
-    }
-
-    private let images = DispatchQueue(label: "LiveSession.covers", qos: .utility)
-
-    private func loadCover(_ bytes: Data, for card: UUID) {
-        images.async { [weak self] in
-            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                             kCGImageSourceThumbnailMaxPixelSize: 400,
-                                             kCGImageSourceCreateThumbnailWithTransform: true]
-            let jpeg = NSMutableData()
-            guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-                  let output = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else { return }
-            CGImageDestinationAddImage(output, image, nil)
-            guard CGImageDestinationFinalize(output) else { return }
-            let thumbnail = jpeg as Data
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let i = self.cards.firstIndex(where: { $0.id == card && !$0.expired }) else { return }
-                self.cards[i].cover = thumbnail
             }
         }
     }

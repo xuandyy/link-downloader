@@ -19,6 +19,12 @@ struct FileIdentity: Equatable {
     }
 }
 
+private struct Metrics: Decodable {
+    var downloaded, total: Int64?
+    var speed, eta: Double?
+    var stage, code: String?
+}
+
 extension WindowSession {
     func prepare(_ url: URL) -> Bool {
         if defaultFolder == url {
@@ -60,8 +66,22 @@ extension WindowSession {
         }
     }
 
+    public func cancel(_ task: DownloadTask) {
+        guard let i = tasks.firstIndex(where: { $0.id == task.id && $0.canCancel }),
+              let engineID = engineTasks.first(where: { $0.value == task.id })?.key,
+              let requestID = request("cancel", ["taskId": engineID]) else { return }
+        cancellations[requestID] = (task.id, tasks[i].status)
+        tasks[i].status = .cancelling
+    }
+
+    func latest(_ card: ResultCard) -> DownloadTask? {
+        tasks.first { $0.cardID == card.id && $0.formatID == card.formatID }
+    }
+
     public func canDownload(_ card: ResultCard) -> Bool {
-        ready && !card.expired && cards.contains(where: { $0.id == card.id })
+        guard ready, cards.contains(where: { $0.id == card.id && !$0.expired }) else { return false }
+        guard let last = latest(card) else { return true }
+        return !last.active && last.status != .unknown && last.status != .failed
     }
 
     public func download(_ card: ResultCard) {
@@ -85,6 +105,7 @@ extension WindowSession {
 
     func receiveDownload(_ data: Data) {
         guard let event = try? JSONDecoder().decode(DownloadEvent.self, from: data) else { return }
+        let details = try? JSONDecoder().decode(Metrics.self, from: data)
         switch event {
         case let .accepted(id, taskID):
             guard let key = requestIDToTask.removeValue(forKey: id),
@@ -97,19 +118,40 @@ extension WindowSession {
             rejected(id, "missing_tool")
         case let .progress(taskID, progress, post, eta):
             guard let i = index(taskID) else { return }
-            tasks[i].progress = progress
-            tasks[i].post = post
-            tasks[i].postETA = eta
-            tasks[i].status = progress >= 1 || post != nil ? .processing : .downloading
+            var task = tasks[i]
+            task.progress = (0...1).contains(progress) ? progress : nil
+            task.post = post.flatMap { (0...1).contains($0) ? $0 : nil }
+            task.postETA = eta
+            task.stage = details?.stage
+            task.speed = details?.speed
+            task.eta = details?.eta
+            task.downloaded = details?.downloaded
+            task.total = details?.total
+            switch task.stage {
+            case "queued": task.status = .accepted
+            case "merging", "processing", "verifying": task.status = .processing
+            default: task.status = progress >= 1 || post != nil ? .processing : .downloading
+            }
+            if tasks[i].status == .cancelling { task.status = .cancelling }
+            tasks[i] = task
         case let .delivered(taskID, path), let .deliveredWithGaps(taskID, path, _, _):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
             let file = URL(fileURLWithPath: path)
-            tasks[i].status = .delivered
-            tasks[i].path = path
-            if file.deletingLastPathComponent().path == tasks[i].directory.path {
-                tasks[i].receipt = FileIdentity(file)
+            var task = tasks[i]
+            task.status = .delivered
+            task.path = path
+            if file.deletingLastPathComponent().path == task.directory.path {
+                task.receipt = FileIdentity(file)
             }
+            if case let .deliveredWithGaps(_, _, count, seconds) = event {
+                task.status = .incomplete
+                task.message = "内容不完整，跳过 \(count) 片"
+                if let seconds { task.message += "，约 \(seconds) 秒" }
+                task.message += "。"
+            }
+            if details?.code != nil { task.message += "成品已交付，清理异常，请核对保留材料。" }
+            tasks[i] = task
         case let .failed(taskID, code), let .cancelled(taskID, code):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
@@ -133,6 +175,7 @@ extension WindowSession {
 
     func advice(_ code: String) -> String {
         switch code {
+        case "merge_failed": return "合并失败，请检查媒体工具和可用空间。"
         case "missing_tool": return "缺少媒体工具，请检查 FFmpeg 和 ffprobe。"
         case "unsafe_destination": return "保存目录不可用，请另选可写目录。"
         case "cross_device": return "无法安全跨卷交付，请选择本机同卷目录。"
