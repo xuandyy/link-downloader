@@ -24,7 +24,9 @@ from macos import media_engine, media_proxy
 
 lookup = socket.getaddrinfo
 def local(host, *args, **kwargs):
-    if host not in ('localhost', '127.0.0.1') and not host.endswith('.invalid'):
+    if kwargs.get('flags', 0) & socket.AI_NUMERICHOST:
+        return lookup(host, *args, **kwargs)
+    if host not in ('localhost', '127.0.0.1', '127.1', '2130706433', '0x7f000001', '0177.0.0.1') and not host.endswith('.invalid'):
         raise socket.gaierror()
     return lookup('127.0.0.1', *args, **kwargs)
 socket.getaddrinfo = local
@@ -341,4 +343,33 @@ class NetworkTest(unittest.TestCase):
         self.routes['/page.html'] = lambda h: h.respond(
             b'<title>One</title><video src="/two.mp4"></video>', 'text/html')
         self.assertEqual(self.transfer(item)['code'], 'invalid_selection')
+        self.assertFalse(list((self.client.home / 'out').iterdir()))
+
+    def test_numeric_loopback(self):
+        for host in ('127.1', '2130706433', '0x7f000001'):
+            self.client.parse(self.url('local.mp4', host))
+        self.assertEqual({source for source, *_ in self.seen}, {'direct'})
+        self.client.parse(self.url('external.mp4', '0177.0.0.1'))
+        self.assertEqual(self.seen[-1][0], 'first')
+
+    def test_latest_failure(self):
+        self.routes['/page.html'] = lambda h: h.respond(
+            b'<video src="/movie.mp4"></video>', 'text/html')
+        item, = self.client.parse(self.url('page.html'))
+        self.routes['/movie.mp4'] = lambda h: h.send_error(403)
+        self.routes['/page.html'] = lambda h: h.connection.close()
+        self.assertEqual(self.transfer(item)['code'], 'proxy_failed')
+        self.assertFalse(list((self.client.home / 'out').iterdir()))
+
+    def test_proxy_disconnect(self):
+        item, = self.client.parse(self.url('movie.mp4'))
+
+        def short(h):
+            h.send_response(200)
+            h.send_header('Content-Length', '200')
+            h.end_headers()
+            h.wfile.write(b'abcd')
+
+        self.routes['/movie.mp4'] = short
+        self.assertEqual(self.transfer(item)['code'], 'proxy_failed')
         self.assertFalse(list((self.client.home / 'out').iterdir()))

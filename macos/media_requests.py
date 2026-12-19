@@ -1,6 +1,7 @@
 """Keep nested media, manifests and redirect hops on the anonymous HTTP path."""
 from ipaddress import ip_address
 import re
+import socket
 import time
 from urllib.parse import urljoin, urlsplit
 
@@ -12,9 +13,12 @@ def _loopback(host):
     if host == 'localhost':
         return True
     try:
-        address = ip_address(host)
+        # Darwin accepts abbreviated or integer IPv4 forms. Use the same
+        # numeric parser as connect(), never DNS or inet_aton's octal rules.
+        numeric = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+        address = ip_address(numeric[0][4][0])
         return (getattr(address, 'ipv4_mapped', None) or address).is_loopback
-    except ValueError:
+    except (socket.gaierror, ValueError):
         return False
 
 
@@ -76,9 +80,26 @@ def install(runtime):
     from requests.cookies import RequestsCookieJar
     from requests.exceptions import RequestException
     from yt_dlp.networking._requests import RequestsRH
-    from yt_dlp.networking.exceptions import RequestError
+    from yt_dlp.networking.exceptions import RequestError, TransportError
 
     class AnonymousRH(RequestsRH):
+        def _send(self, request):
+            response = super()._send(request)
+            read = response.read
+            network = self.network
+
+            def read_body(*args, **kwargs):
+                # Success headers can precede a dropped stream. Attribute it
+                # to the final hop rather than a previous URL's expired token.
+                try:
+                    return read(*args, **kwargs)
+                except TransportError:
+                    network.failure = 'proxy_failed' if network.proxies(response.url) else 'network_failed'
+                    raise
+
+            response.read = read_body
+            return response
+
         def _create_instance(self, *args, **kwargs):
             session = super()._create_instance(*args, **kwargs)
             send = session.send
@@ -121,8 +142,9 @@ def install(runtime):
                     raise RequestError('Unsupported proxy configuration') from None
                 try:
                     return send(request, **options)
-                except RequestException:
-                    if not self.network.failure:
+                except RequestException as exc:
+                    # A redirect's exception also unwinds through its parent.
+                    if exc.request is None or exc.request is request:
                         self.network.failure = 'proxy_failed' if options['proxies'] else 'network_failed'
                     raise
 
