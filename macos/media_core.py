@@ -49,6 +49,8 @@ class MediaCore:
             raise MediaError('unsafe_environment')
 
         from app import core, config
+        from macos import media_requests
+        media_requests.install(core.yt())
         core.folder_cookies = lambda: []
         core.browser_mode_cookies = _disabled
         core.site_logged_in = core.site_cookies_fresh = lambda *a, **kw: False
@@ -100,6 +102,8 @@ class MediaCore:
         for item in (entries or [])[:64]:
             if not item or item.get('is_live') or item.get('_type', 'video') != 'video':
                 continue
+            # As in the desktop Parser, discard the extractor’s default selection.
+            item = core.yt().YoutubeDL.sanitize_info(item, True)
             choices = [option for option in core.build_options(item, self.settings.codec_preference)
                        if option.kind in ('video', 'audio') and not option.convert]
             if not choices:

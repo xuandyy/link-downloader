@@ -24,7 +24,7 @@ class _OwnedFiles(TaskFiles):
         path = os.path.abspath(path)
         with self._lock:
             previous = self.opened_files.get(path)
-            flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
             if previous is None:
                 flags |= os.O_CREAT | os.O_EXCL
             if mode == 'ab':
@@ -47,6 +47,14 @@ class _OwnedFiles(TaskFiles):
             except BaseException:
                 os.close(fd)
                 raise
+
+    def verify_part(self, path, fd):
+        stamp = signature(path)
+        opened = os.fstat(fd)
+        if (not stamp or stamp[:2] != [opened.st_dev, opened.st_ino] or opened.st_nlink != 1
+                or self.opened_files.get(os.path.abspath(path)) != stamp[:2] or not self._inside(path)):
+            self.changed = True
+            raise MediaError('ownership_changed')
 
     def move_part(self, source, target):
         source, target = map(os.path.abspath, (source, target))
@@ -100,7 +108,7 @@ class _Manager(core.DownloadManager):
         options = super()._build_opts(task, logger)
         # FastHttpFD may remove files by name on Range fallback even with
         # one connection when a partial exists. Keep the guarded HTTP path.
-        options.pop('vd_connections', None)
+        options['mac_connections'] = options.pop('vd_connections', 1)
         options['vd_cancel_http'] = options['vd_should_stop']
         return options
 
@@ -115,6 +123,8 @@ class _Manager(core.DownloadManager):
 def _install_hooks():
     """Bind yt-dlp operations to the current upstream worker, only in this interpreter."""
     from yt_dlp.postprocessor import ffmpeg
+    from macos import media_transfer
+    media_transfer.install(_current)
 
     merge = ffmpeg.FFmpegMergerPP.run
 
