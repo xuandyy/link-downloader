@@ -47,6 +47,8 @@ class Network:
                 or type(port) is not int or not 1 <= port <= 65535):
             raise ValueError
         if ':' in host:
+            if '%' in host or host.startswith('[') != host.endswith(']'):
+                raise ValueError
             host = f'[{ip_address(host.removeprefix("[").removesuffix("]"))}]'
         elif not re.fullmatch(r'[a-zA-Z0-9_-]+(?:[.][a-zA-Z0-9_-]+)*[.]?', host):
             raise ValueError
@@ -129,7 +131,7 @@ def install(runtime):
         def build_request_director(self, handlers, preferences=None):
             # Do not silently fall back to a transport without per-hop checks.
             director = super().build_request_director([AnonymousRH])
-            director.handlers[AnonymousRH.RH_KEY].network = self.params.get('mac_network') or Network()
+            director.handlers[AnonymousRH.RH_KEY].network = self.params['mac_network']
             return director
 
     runtime.YoutubeDL = AnonymousDL
