@@ -65,7 +65,8 @@ extension SiteAccountTests {
     func testExitRevokesImmediatelyRejectsDelayedVerificationAndRetriesAfterRestart() async throws {
         let db = FixtureVault()
         let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
         let revoked = OSAllocatedUnfairLock(initialState: [UUID]())
         let notify = expectation(description: "verification in flight")
