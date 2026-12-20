@@ -337,3 +337,40 @@ extension MediaClientTests {
         XCTAssertThrowsError(try event(#""missingSeconds":3"#))
     }
 }
+
+extension MediaClientTests {
+    func testPausedMustBeNegotiatedAndAdvanceVersion() throws {
+        for negotiated in [false, true] {
+            let folder = try fixture("""
+            import json
+            input()
+            print('{"id":17,"result":{"major":1,"capabilities":["jobsV1"],"credentials":false}}', flush=True)
+            if \(negotiated ? "True" : "False"):
+                input()
+                print('{"id":18,"result":{"version":1,"naming":"quality"}}', flush=True)
+            input()
+            print('{"id":99,"result":{"taskId":"a","jobId":"b","version":1}}')
+            for version in (1, 2):
+                print(json.dumps(dict(event="task", status="paused", taskId="a", jobId="b", version=version)), flush=True)
+            input()
+            print('{"id":23,"result":true}')
+            """)
+            let pipe = Pipe()
+            if negotiated {
+                try pipe.fileHandleForWriting.write(contentsOf: Data("{\"id\":18,\"method\":\"openLibrary\"}\n".utf8))
+            }
+            try pipe.fileHandleForWriting.write(contentsOf: Data("{\"id\":99,\"method\":\"download\"}\n".utf8))
+            try pipe.fileHandleForWriting.close()
+            var versions = [Int]()
+            func run() throws {
+                try MediaClient(root: folder, library: folder.appendingPathComponent("library"))
+                    .run(input: pipe.fileHandleForReading) { data in
+                        let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                        if let version = frame?["version"] as? Int { versions.append(version) }
+                    }
+            }
+            if negotiated { try run() } else { XCTAssertThrowsError(try run()) }
+            XCTAssertEqual(versions, negotiated ? [2] : [])
+        }
+    }
+}

@@ -298,8 +298,12 @@ public struct MediaClient {
                     guard current.valid else { throw ClientError.invalidMessage }
                     guard let previous = attempts[current.taskId], previous.jobId == current.jobId,
                           previous.version <= current.version else { discard = true; return }
-                    if case .progress = event { attempts[current.taskId] = current }
-                    else { attempts.removeValue(forKey: current.taskId) }
+                    if case .progress = event {
+                        attempts[current.taskId] = current
+                    } else {
+                        guard current.version > previous.version else { discard = true; return }
+                        attempts.removeValue(forKey: current.taskId)
+                    }
                 }
                 switch event {
                 case .paused(let task):
