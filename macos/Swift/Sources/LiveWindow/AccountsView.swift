@@ -21,7 +21,7 @@ private extension AccountStatus {
         case .expired: return "登录已失效"
         case .unavailable: return "暂不可用，请稍后复查"
         case .clearFailed: return "本机有残留，已停用"
-        @unknown default: return "无法记录撤销，重启前请重试清除"
+        case .clearUnrecorded: return "无法记录撤销，重启前请重试清除"
         }
     }
 }
@@ -36,6 +36,8 @@ struct AccountsView: View {
     @State private var message = ""
     @State private var busy = false
     @State private var reset = false
+    @State private var preview: CookiePreview?
+    @State private var selected = Set<AccountSite>()
     @State private var code: LoginCode?
     @State private var website: AccountSite?
     private var accounts: SiteAccounts { session.accounts }
@@ -46,18 +48,24 @@ struct AccountsView: View {
                 Label("网站账号", systemImage: "person.crop.circle").font(.title2.bold())
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Button("完成") { dismiss() }.disabled(busy || code != nil)
+                Button("完成") { dismiss() }.disabled(busy || code != nil || preview != nil)
             }
             if let code {
                 CodeView(code: code) { endCode() }
             } else {
-                content.disabled(busy)
+                if let preview { importPreview(preview).disabled(busy) }
+                else { content.disabled(busy) }
             }
             if !message.isEmpty { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
         .padding(24).frame(width: 520)
         .task { await refresh() }
-        .onDisappear { code?.cancel(); phrase = ""; confirmation = "" }
+        .onDisappear {
+            code?.cancel()
+            phrase = ""
+            confirmation = ""
+            if let preview { Task { await accounts.cancel(preview) } }
+        }
         .sheet(isPresented: Binding(get: { website != nil }, set: { if !$0 { website = nil } })) {
             if let website {
                 SiteLoginView(accounts: accounts, site: website) { change in
@@ -88,6 +96,7 @@ struct AccountsView: View {
             }
             Divider()
             HStack {
+                Button("导入 Cookie 文件…", action: chooseFile)
                 Button("锁定账号") { perform { await accounts.lock() } }
                 Spacer()
                 Button("清除全部登录…", role: .destructive) { reset = true }
@@ -121,13 +130,14 @@ struct AccountsView: View {
 
     private func row(_ site: AccountSite) -> some View {
         let status = session.accountStates[site] ?? .signedOut
+        let retry = status == .clearFailed || status == .clearUnrecorded
         return HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text(site.title).font(.headline)
                 Text(status.label).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            if status != .signedOut && status != .clearFailed {
+            if status != .signedOut && !retry {
                 Button("复查") {
                     perform {
                         let checked = await accounts.recheck(site)
@@ -135,7 +145,7 @@ struct AccountsView: View {
                     }
                 }
             }
-            if status != .clearFailed {
+            if !retry {
                 if site == .bilibili {
                     Button("扫码登录") {
                         message = ""
@@ -148,13 +158,83 @@ struct AccountsView: View {
                 }
             }
             if status != .signedOut {
-                Button(status == .clearFailed ? "重试清除" : "退出并清除") {
+                Button(retry ? "重试清除" : "退出并清除") {
                     perform {
                         let result = await accounts.logout(site)
+                        if result == .clearUnrecorded {
+                            message = "本次已停用，但无法记住撤销。重启后原登录可能恢复，请先恢复写入权限并重试清除。"
+                            return
+                        }
                         message = result == .signedOut ? "已清除本站本机登录。其他设备不受影响。" :
                             "本机清除未完成。请检查目录和可用空间，并在重启前重试。"
                     }
                 }
+            }
+        }
+    }
+
+    private func chooseFile() {
+        perform {
+            guard await accounts.lockState == .unlocked else { throw VaultAccessError.unavailable }
+            let panel = NSOpenPanel()
+            panel.title = "选择自行导出的 Netscape 格式 Cookie 文件"
+            panel.prompt = "预览"
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = false
+            panel.resolvesAliases = false
+            guard await panel.begin() == .OK, let file = panel.url else { return }
+            do {
+                selected.removeAll()
+                preview = try await accounts.preview(file: file)
+            } catch CookieImportError.noUsableAccounts {
+                message = "没有可用的本站登录。请检查文件中的站点和登录有效期。"
+            } catch CookieImportError.malformed {
+                message = "无法识别文件格式，请选择 UTF-8 编码的 Netscape cookies.txt。"
+            } catch { message = "无法读取文件，请确认已解锁且文件可用。" }
+        }
+    }
+
+    private func importPreview(_ list: CookiePreview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("选择要导入的站点").font(.headline)
+            Text("只更新勾选的站点，保留原文件。日期来自文件，实际权限以网站为准。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(list.sites, id: \.self) { site in
+                Toggle(isOn: Binding(get: { selected.contains(site) }, set: { enabled in
+                    if enabled { selected.insert(site) } else { selected.remove(site) }
+                })) {
+                    HStack {
+                        Text(site.title)
+                        Spacer()
+                        Text(list.expires[site].map { "有效期至 " + $0.formatted() } ?? "未注明有效期")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            HStack {
+                Button("取消") {
+                    perform {
+                        await accounts.cancel(list)
+                        preview = nil
+                        message = "已取消，原文件和登录未更改。"
+                    }
+                }
+                Spacer()
+                Button("确认导入") {
+                    perform {
+                        let changes = await accounts.confirm(list, sites: selected)
+                        message = list.sites.compactMap { site -> String? in
+                            guard let result = changes[site] else { return nil }
+                            switch result {
+                            case .saved: return site.title + "已保存"
+                            case .invalid: return site.title + "登录无效，未更新"
+                            case .stale: return site.title + "操作已过期，未更新"
+                            case .unavailable: return site.title + "验证或写入失败，未更新"
+                            }
+                        }.joined(separator: "。")
+                        preview = nil
+                    }
+                }.disabled(selected.isEmpty)
             }
         }
     }
