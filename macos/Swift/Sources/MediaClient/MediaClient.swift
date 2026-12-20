@@ -13,7 +13,7 @@ public struct MediaClient {
         let engine = Process()
         let commands = Pipe(), replies = Pipe(), errors = Pipe()
         engine.executableURL = root.appendingPathComponent(".venv-macos/bin/python")
-        engine.arguments = ["-I", "-B", root.appendingPathComponent("macos/media_engine.py").path]
+        engine.arguments = ["-I", "-B", root.appendingPathComponent("macos/engine/media_engine.py").path]
         engine.currentDirectoryURL = root
         engine.standardInput = commands
         engine.standardOutput = replies

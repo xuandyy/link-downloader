@@ -8,7 +8,7 @@ final class MediaClientTests: XCTestCase {
 
     func testRealHandshake() throws {
         let samples = try JSONSerialization.jsonObject(
-            with: Data(contentsOf: root.appendingPathComponent("macos/media_protocol.json"))
+            with: Data(contentsOf: root.appendingPathComponent("macos/tests/media_protocol.json"))
         ) as! [String: [String: Any]]
         var replies = [NSDictionary]()
         let pipe = Pipe()
@@ -55,11 +55,11 @@ extension MediaClientTests {
     private func fixture(_ script: String) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let fm = FileManager.default
-        try fm.createDirectory(at: folder.appendingPathComponent("macos"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: folder.appendingPathComponent("macos/engine"), withIntermediateDirectories: true)
         addTeardownBlock { try fm.removeItem(at: folder) }
         try fm.createSymbolicLink(at: folder.appendingPathComponent(".venv-macos"),
                                   withDestinationURL: root.appendingPathComponent(".venv-macos"))
-        try script.write(to: folder.appendingPathComponent("macos/media_engine.py"),
+        try script.write(to: folder.appendingPathComponent("macos/engine/media_engine.py"),
                          atomically: true, encoding: .utf8)
         return folder
     }
@@ -222,7 +222,7 @@ extension MediaClientTests {
 
 extension MediaClientTests {
     func testParseEventsAndSelection() throws {
-        let data = try Data(contentsOf: root.appendingPathComponent("macos/media_protocol.json"))
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/tests/media_protocol.json"))
         struct Sample: Decodable {
             let reply: ParseEvent
             let events: [ParseEvent]
@@ -246,7 +246,7 @@ extension MediaClientTests {
 
 extension MediaClientTests {
     func testDownloadFromSelection() throws {
-        let data = try Data(contentsOf: root.appendingPathComponent("macos/media_protocol.json"))
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/tests/media_protocol.json"))
         let samples = try JSONSerialization.jsonObject(with: data) as! [String: [String: Any]]
         let items = try XCTUnwrap(samples["parse"]?["events"] as? [NSDictionary])
         let event = try JSONDecoder().decode(ParseEvent.self, from: JSONSerialization.data(withJSONObject: items[0]))
@@ -260,7 +260,7 @@ extension MediaClientTests {
 
 extension MediaClientTests {
     func testDownloadSequence() throws {
-        let data = try Data(contentsOf: root.appendingPathComponent("macos/media_protocol.json"))
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/tests/media_protocol.json"))
         struct Sample: Decodable {
             let reply: DownloadEvent
             let events: [DownloadEvent]

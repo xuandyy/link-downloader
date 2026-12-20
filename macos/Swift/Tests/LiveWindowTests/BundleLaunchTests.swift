@@ -29,7 +29,7 @@ final class BundleLaunchTests: XCTestCase {
         defer { try? manager.removeItem(at: parent) }
         let bundle = parent.appendingPathComponent("中文 空格.app")
         let root = bundle.appendingPathComponent("Contents/Resources/Runtime")
-        let required = [".venv-macos/bin/python", "ffmpeg/ffmpeg", "ffmpeg/ffprobe", "macos/media_engine.py"]
+        let required = [".venv-macos/bin/python", "ffmpeg/ffmpeg", "ffmpeg/ffprobe", "macos/engine/media_engine.py"]
         for path in required {
             let file = root.appendingPathComponent(path)
             try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -44,7 +44,7 @@ final class BundleLaunchTests: XCTestCase {
         try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tool.path)
         XCTAssertThrowsError(try Launcher.runtimeRoot(bundleURL: bundle, executable: "LinkDownloader"))
         try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
-        for path in ["ffmpeg/ffprobe", "macos/media_engine.py", ".venv-macos/bin/python"] {
+        for path in ["ffmpeg/ffprobe", "macos/engine/media_engine.py", ".venv-macos/bin/python"] {
             let file = root.appendingPathComponent(path)
             let outside = parent.appendingPathComponent("outside")
             try manager.moveItem(at: file, to: outside)

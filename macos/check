@@ -9,10 +9,12 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from runner import run
-
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv-macos/bin/python"
+# The host interpreter may already have an unrelated macos package on its path.
+sys.path.insert(0, str(ROOT / "macos/scripts"))
+from runner import run
+
 sys.path.insert(0, str(ROOT / "tools"))
 from release_check import REQUIRED, TAGS
 
@@ -254,7 +256,8 @@ class Report:
         self.unittest_result(label, result, required)
 
     def mac_suites(self, env, quick):
-        found = {p.stem for p in (ROOT / "macos").glob("test_*.py")}
+        tests = ROOT / "macos/tests"
+        found = {p.stem for p in tests.glob("test_*.py")}
         selected = {"test_media_tools"} if quick else found | MAC_REQUIRED.keys()
         for name in sorted(selected):
             label = "Mac " + name
@@ -263,7 +266,7 @@ class Report:
                 continue
             # Allow a nested runner to finish its own TERM/KILL sequence first.
             result = self.command(label, [str(PYTHON), "-B", "-m", "unittest", "discover",
-                                          "-s", "macos", "-p", name + ".py", "-v"], env, term_grace=4)
+                                          "-s", str(tests), "-p", name + ".py", "-v"], env, term_grace=4)
             if result is not None:
                 self.unittest_result(label, result, MAC_REQUIRED.get(name, ()), mac=True)
 
@@ -405,7 +408,7 @@ def main():
                    PATH=str(PYTHON.parent) + os.pathsep + os.environ["PATH"])
         full = sys.argv[1:] == ["full"]
         mac_only = sys.argv[1:] == ["mac"]
-        verify = report.command("Python 3.13", [str(PYTHON), "-I", "-B", "macos/environment.py", "--verify"], env)
+        verify = report.command("Python 3.13", [str(PYTHON), "-I", "-B", "macos/scripts/environment.py", "--verify"], env)
         if verify and not verify.returncode:
             python = [str(PYTHON), "-B"]
             report.prerequisite("pip", python + ["-m", "pip", "check"], env, "请运行 ./macos/bootstrap")
@@ -419,7 +422,7 @@ def main():
             if full:
                 report.suite("app_update", env)
                 report.prerequisite("Node.js", ["node", "--version"], env, "请检查 PATH 中的 node")
-                report.prerequisite("FFmpeg/ffprobe", python + ["macos/media_tools.py", "--check"],
+                report.prerequisite("FFmpeg/ffprobe", python + ["macos/scripts/media_tools.py", "--check"],
                                     env, "请检查工具配套、ass/subtitles 滤镜和编码能力")
                 report.suite("core_offline", env, CORE)
         else:

@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-exec .venv-macos/bin/python -I -B macos/build_app.py
+exec .venv-macos/bin/python -I -B macos/scripts/build_app.py

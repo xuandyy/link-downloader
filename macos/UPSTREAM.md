@@ -104,17 +104,17 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 
 ## 媒体引擎适配复核
 
-同步上游或升级 yt-dlp 后，即使 Git 无冲突，也要从[匿名环境](media_core.py)和[下载适配器](media_download.py)追踪实际调用。重点检查运行时替换的函数，用[真实 CLI](test_media_cli.py)、[窗口联验](TESTING.md#真实窗口联验)和完整回归验证。上游提供等效保护时，先在候选上移除相应适配，复跑同组用例并通过后再集成。
+同步上游或升级 yt-dlp 后，即使 Git 无冲突，也要从[匿名环境](engine/media_core.py)和[下载适配器](engine/media_download.py)追踪实际调用。重点检查运行时替换的函数，用[真实 CLI](tests/test_media_cli.py)、[窗口联验](TESTING.md#真实窗口联验)和完整回归验证。上游提供等效保护时，先在候选上移除相应适配，复跑同组用例并通过后再集成。
 
 | 路径 | 必查行为 |
 |---|---|
-| 匿名加载与输入 | 用虚构资料确认配置导入前不扫描旧资料、不读取浏览器或降级到明文，检查运行时更新入口。原网址先查账号，再用 [extract_urls](../app/core/links.py)，核对[输入和回执](test_window_protocol.py)中的去重、选轨、目录与成品身份 |
-| 网络与重解析 | [代理快照](media_proxy.py)传到 `base_options` 和 `extract`，刷新与重试仍沿用受理配置。[逐跳请求](media_requests.py)和[代理测试](test_media_network.py)核对目的地、匿名头和临时会话。`_reparse` 恢复旧标题或编号前要确认同一作品与选轨 |
-| 调度与交付 | `DownloadManager` 的 `_build_opts`、`vd_cancel_http`、`_settled` 和 `_finish` 决定取消、合并让位及结束顺序。等文件操作完成后再确认终态。重扫清单为空时按[发布回执](media_storage.py)和落点判断，禁止误报可重试 |
+| 匿名加载与输入 | 用虚构资料确认配置导入前不扫描旧资料、不读取浏览器或降级到明文，检查运行时更新入口。原网址先查账号，再用 [extract_urls](../app/core/links.py)，核对[输入和回执](tests/test_window_protocol.py)中的去重、选轨、目录与成品身份 |
+| 网络与重解析 | [代理快照](engine/media_proxy.py)传到 `base_options` 和 `extract`，刷新与重试仍沿用受理配置。[逐跳请求](engine/media_requests.py)和[代理测试](tests/test_media_network.py)核对目的地、匿名头和临时会话。`_reparse` 恢复旧标题或编号前要确认同一作品与选轨 |
+| 调度与交付 | `DownloadManager` 的 `_build_opts`、`vd_cancel_http`、`_settled` 和 `_finish` 决定取消、合并让位及结束顺序。等文件操作完成后再确认终态。重扫清单为空时按[发布回执](engine/media_storage.py)和落点判断，禁止误报可重试 |
 | 分片和合并 | 检查 `FileDownloader.sanitize_open`、`try_rename`、`FFmpegMergerPP.run` 及 `fd:` 输入输出。复验重试归属、合并期间替换输入、停读与强退 |
-| HLS 与 DASH | 对照[缺片策略](../app/fragfix.py)和[用例](../tools/offline/fragments.py)，检查[初始化段与编号](media_fragments.py)、[变长 HLS](test_media_fragments.py)、过滤广告后的片序和时长对应关系。按[交付决定](specs/01-file-safety-draft.md#已确认的媒体交付决定)分别核对用户看到的估算、每轨实际缺口及补齐后提示清除 |
-| 直链多连接 | [HttpFD 适配](media_transfer.py)沿用上游资格判断，不走 `FastHttpFD` 按名删除的回退。回环验证并发请求、强实体标识、区间覆盖与完整摘要。Range 探测时换入临时文件，回退、断流重试和取消均保留换入物，再测多任务并发 |
-| 工具与独立应用 | 工具更新后核对[逐轨探测和严格解码](media_validation.py)、[进程组](media_process.py)在引擎退出、子进程继续写入和并发取消时的清理。引入原作者 [#62](https://github.com/MoyerZhang-Claude/link-downloader/pull/62) 时，只有[安装](media_tools.py)、[预检](media_core.py)及[实包联验](TESTING.md#独立应用联验)都能脱离 `.exe` 链接发现工具、合并、核验、拒绝缺件，才移除链接要求。保留固定版本和校验值 |
+| HLS 与 DASH | 对照[缺片策略](../app/fragfix.py)和[用例](../tools/offline/fragments.py)，检查[初始化段与编号](engine/media_fragments.py)、[变长 HLS](tests/test_media_fragments.py)、过滤广告后的片序和时长对应关系。按[交付决定](specs/01-file-safety-draft.md#已确认的媒体交付决定)分别核对用户看到的估算、每轨实际缺口及补齐后提示清除 |
+| 直链多连接 | [HttpFD 适配](engine/media_transfer.py)沿用上游资格判断，不走 `FastHttpFD` 按名删除的回退。回环验证并发请求、强实体标识、区间覆盖与完整摘要。Range 探测时换入临时文件，回退、断流重试和取消均保留换入物，再测多任务并发 |
+| 工具与独立应用 | 工具更新后核对[逐轨探测和严格解码](engine/media_validation.py)、[进程组](engine/media_process.py)在引擎退出、子进程继续写入和并发取消时的清理。引入原作者 [#62](https://github.com/MoyerZhang-Claude/link-downloader/pull/62) 时，只有[安装](scripts/media_tools.py)、[预检](engine/media_core.py)及[实包联验](TESTING.md#独立应用联验)都能脱离 `.exe` 链接发现工具、合并、核验、拒绝缺件，才移除链接要求。保留固定版本和校验值 |
 
 ## 何时调整复用范围
 

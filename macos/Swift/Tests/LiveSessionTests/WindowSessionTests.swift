@@ -9,7 +9,7 @@ final class WindowSessionTests: XCTestCase {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
-        try fm.createDirectory(at: folder.appendingPathComponent("macos"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: folder.appendingPathComponent("macos/engine"), withIntermediateDirectories: true)
         addTeardownBlock { try fm.removeItem(at: folder) }
         try fm.createSymbolicLink(at: folder.appendingPathComponent(".venv-macos"),
                                   withDestinationURL: root.appendingPathComponent(".venv-macos"))
@@ -54,7 +54,7 @@ final class WindowSessionTests: XCTestCase {
                 tid = str(number)
                 \(commands.replacingOccurrences(of: "\n", with: "\n        "))
         """
-        try script.write(to: folder.appendingPathComponent("macos/media_engine.py"), atomically: true, encoding: .utf8)
+        try script.write(to: folder.appendingPathComponent("macos/engine/media_engine.py"), atomically: true, encoding: .utf8)
         let session = WindowSession(root: folder, downloadsFolder: folder)
         addTeardownBlock {
             await withCheckedContinuation { continuation in

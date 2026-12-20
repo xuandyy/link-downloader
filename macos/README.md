@@ -13,7 +13,7 @@
 
 Phase 3 尚未启动，转段由维护者决定。获准规划后，领队先[评估上游稳定版](UPSTREAM.md#何时同步)，再[重评任务恢复与数据兼容](ROADMAP.md#phase-3-规划时重新评估)。尚未选定存储方案或授权迁移。
 
-[使用独立应用](#重看-phase-2c-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [验收依据](#当前验证基线) · [M1 复盘](#m1-复盘)
+[使用独立应用](#重看-phase-2c-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [源码目录](#架构与源码入口) · [验收依据](#当前验证基线) · [M1 复盘](#m1-复盘)
 
 ## 重看 Phase 2C 独立应用
 
@@ -21,7 +21,7 @@ Phase 3 尚未启动，转段由维护者决定。获准规划后，领队先[�
 
 1. 退出开发实例，冷启动独立应用。粘贴获准的公开视频网页，例如 [W3Schools HTML Video](https://www.w3schools.com/html/html5_video.asp)（[样片许可](https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv#Licensing)）。选第一项原画质和保存目录，开始下载。默认保存到系统下载目录下的「链接解析下载器」子目录。
 2. 关窗后从 Dock 返回原任务。等确认交付，打开成品核对内容、画面和声音，在 Finder 定位，按 ⌘Q 退出。缺片时留意不完整提示。结果未知时先核对磁盘，勿直接重试。
-3. 首次主动下载才询问通知权限。拒绝后仍能下载，前台不提醒。若要复核后台提醒，在已初始化的工作树只运行 `.venv-macos/bin/python -I -B macos/window_samples.py`。从 Finder 打开独立应用，下载终端给出的 `slow.mp4`。出现进度后关窗，在 45 秒内回终端输入 `release` 回车，结束时输入 `quit`。通知应隐藏媒体信息，点击只定位原任务。不要重置系统权限。
+3. 首次主动下载才询问通知权限。拒绝后仍能下载，前台不提醒。若要复核后台提醒，在已初始化的工作树只运行 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`。从 Finder 打开独立应用，下载终端给出的 `slow.mp4`。出现进度后关窗，在 45 秒内回终端输入 `release` 回车，结束时输入 `quit`。通知应隐藏媒体信息，点击只定位原任务。不要重置系统权限。
 
 目前只支持匿名 HTTP/HTTPS 和普通无认证系统代理及其例外。依赖登录、特定浏览器模拟、认证代理、自动代理或 SOCKS 的场景可能无法使用。无法保证安全发布的跨卷目录会被拒绝。
 
@@ -31,16 +31,16 @@ Phase 3 尚未启动，转段由维护者决定。获准规划后，领队先[�
 
 1. 每个工作树单独运行 `./macos/bootstrap`，首次可联网，准备 Python、Go 模块和媒体工具后自动执行快速检查。不复制虚拟环境，不改原 `.venv`。只读审查无需初始化。
 2. 平时用 `./macos/check`，工程专项用 `./macos/check mac`，完整回归用 `./macos/check full`。按[测试规范](TESTING.md#按改动选择验证范围)选择范围，失败先保留[首轮记录](TESTING.md#发现变更与故障处理)。
-3. [Python 依赖](../requirements.txt)按[约束](constraints.txt)安装，可用 `PIP_INDEX_URL` 或 `PIP_FIND_LINKS` 指定包源。解释器不在默认位置时设置 `PYTHON313`。环境损坏或依赖变化时用 `./macos/bootstrap --rebuild-python`，旧环境保留在 `build/macos/previous-*/.venv-macos`，Python 准备失败时自动恢复。
+3. [Python 依赖](../requirements.txt)按[约束](scripts/constraints.txt)安装，可用 `PIP_INDEX_URL` 或 `PIP_FIND_LINKS` 指定包源。解释器不在默认位置时设置 `PYTHON313`。环境损坏或依赖变化时用 `./macos/bootstrap --rebuild-python`，旧环境保留在 `build/macos/previous-*/.venv-macos`，Python 准备失败时自动恢复。
 4. Go 模块放在每棵树的 `build/macos/go-mod`。已有完整下载缓存时可用 `GOPROXY="file://$(go env GOMODCACHE)/cache/download" ./macos/bootstrap`。检查按[正式构建标签](../tools/release_check.py)只读运行，禁下载，重建临时构建缓存。
-5. 空工作树从 [Martin Riedl](https://ffmpeg.martin-riedl.de/) 获取 arm64 FFmpeg 和 ffprobe，按[固定版本和校验值](media_tools.py)核对归档、程序、编码与字幕滤镜。已有 `ffmpeg/` 和 `.exe` 链接只验证不覆盖。工具异常先用干净克隆核实，保留旧目录供回退。
+5. 空工作树从 [Martin Riedl](https://ffmpeg.martin-riedl.de/) 获取 arm64 FFmpeg 和 ffprobe，按[固定版本和校验值](scripts/media_tools.py)核对归档、程序、编码与字幕滤镜。已有 `ffmpeg/` 和 `.exe` 链接只验证不覆盖。工具异常先用干净克隆核实，保留旧目录供回退。
 
 ## 构建独立应用
 
 在已初始化的工作树中退出上次构建的应用，执行 `./macos/build-app`。将整个 `build/macos/链接解析下载器.app` 移出开发目录，从 Finder 冷启动，按[独立应用联验](TESTING.md#独立应用联验)核对。构建使用 SwiftPM、系统图标和签名工具，无需管理员权限、开发者证书或修改钥匙串。
 
-- [包内资源](bundle_runtime.py)需要可移动的独立 arm64 Python 3.13 和仅依赖系统库的扩展。实测使用 uv 管理的 CPython 3.13.18。外链 Homebrew 或 Python.framework 的开发环境可能无法打包。已安装合适解释器时用 `PYTHON313="/独立解释器的绝对路径/python3.13" ./macos/bootstrap --rebuild-python`。运行应用无需 uv。
-- [构建入口](build_app.py)验证新包签名后，将可验证的旧应用保留在同级 `previous-*/`。位置被其他文件或链接占用时先核对。启动时清单或资源缺失请换完整副本。严重回归时先退出，保留成品和待核对材料，从 Finder 打开完整旧版或用[开发窗口](#重看-phase-2b-真实窗口)对照，勿让旧版接管未知暂存。
+- [包内资源](scripts/bundle_runtime.py)需要可移动的独立 arm64 Python 3.13 和仅依赖系统库的扩展。实测使用 uv 管理的 CPython 3.13.18。外链 Homebrew 或 Python.framework 的开发环境可能无法打包。已安装合适解释器时用 `PYTHON313="/独立解释器的绝对路径/python3.13" ./macos/bootstrap --rebuild-python`。运行应用无需 uv。
+- [构建入口](scripts/build_app.py)验证新包签名后，将可验证的旧应用保留在同级 `previous-*/`。位置被其他文件或链接占用时先核对。启动时清单或资源缺失请换完整副本。严重回归时先退出，保留成品和待核对材料，从 Finder 打开完整旧版或用[开发窗口](#重看-phase-2b-真实窗口)对照，勿让旧版接管未知暂存。
 
 ## 磁盘空间与清理
 
@@ -57,16 +57,23 @@ Phase 3 尚未启动，转段由维护者决定。获准规划后，领队先[�
 
 ## 架构与源码入口
 
+在 `macos/` 下按用途查找。顶层保留手册和三个命令入口 `bootstrap`、`check`、`build-app`。
+
+- [Swift/](Swift/) 放窗口、客户端及其 XCTest，[engine/](engine/) 放 Python 媒体引擎。
+- [scripts/](scripts/) 放开发环境、检查和打包工具及依赖约束，[tests/](tests/) 放 Python 测试、回环样本和两端共用的协议示例，[specs/](specs/) 放阶段规格。
+
+新构建的应用在 `Contents/Resources/Runtime/macos/engine/` 查找引擎。切换目录布局后重新构建客户端和应用，勿混用新旧文件。已验收的 M1 应用可照常使用，历史命令和证据按对应提交查阅。
+
 | 路径 | 维护时关注 |
 |---|---|
 | [SwiftUI 与 AppKit](Swift/Sources/LiveWindow/Launcher.swift) → [窗口会话](Swift/Sources/LiveSession/WindowSession.swift) → [Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) | 独立应用从 `Contents/Resources/Runtime` 启动，开发窗口使用工作树。一次会话共用引擎和队列。[通知](Swift/Sources/LiveWindow/DownloadNotifications.swift)只传本次会话的任务标识与状态 |
-| [Python 协议](media_engine.py) → [匿名环境](media_core.py) → [下载适配](media_download.py) | 导入配置前隔离资料与标准流。复用上游[解析](../app/core/parser.py)、选轨和[调度](../app/core/manager.py)。新操作取[代理快照](media_proxy.py)，在途重试沿用原配置，[重定向逐跳判断](media_requests.py) |
-| [直链](media_transfer.py)和[分片](media_fragments.py) → [工具进程组](media_process.py) → [成品核验](media_validation.py) → [排他交付](media_storage.py) | 等待写入者退出，核实独立副本的摘要和全部预期音视频轨，向原选目录发布，重名编号。临时卷的 `.vd-media` 可能同时存分段、完成流与核验副本。失败保留材料供核对，系统可能清理临时区 |
+| [Python 协议](engine/media_engine.py) → [匿名环境](engine/media_core.py) → [下载适配](engine/media_download.py) | 导入配置前隔离资料与标准流。复用上游[解析](../app/core/parser.py)、选轨和[调度](../app/core/manager.py)。新操作取[代理快照](engine/media_proxy.py)，在途重试沿用原配置，[重定向逐跳判断](engine/media_requests.py) |
+| [直链](engine/media_transfer.py)和[分片](engine/media_fragments.py) → [工具进程组](engine/media_process.py) → [成品核验](engine/media_validation.py) → [排他交付](engine/media_storage.py) | 等待写入者退出，核实独立副本的摘要和全部预期音视频轨，向原选目录发布，重名编号。临时卷的 `.vd-media` 可能同时存分段、完成流与核验副本。失败保留材料供核对，系统可能清理临时区 |
 | 后续任务恢复及网盘 | 参考[上游宿主](../app/task_events.py)与 [Android 解析对象](../android/app/src/main/python/parse_results.py)。网盘规划由 Swift 直连 [Go 协议](../pan/protocol.json)。[Darwin 共享补丁](UPSTREAM.md#共享源码修改清单)保护 Go 改名，Python 媒体另验 |
 
 ## 重看 Phase 2B 真实窗口
 
-在已初始化的工作树开两个终端。先运行 `.venv-macos/bin/python -I -B macos/window_samples.py`，再在另一终端启动开发窗口。保存临时目录路径，体验结束退出窗口后按[清理规则](#磁盘空间与清理)核对。开发窗口不申请系统通知。
+在已初始化的工作树开两个终端。先运行 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`，再在另一终端启动开发窗口。保存临时目录路径，体验结束退出窗口后按[清理规则](#磁盘空间与清理)核对。开发窗口不申请系统通知。
 
 ```sh
 sample_dir=$(mktemp -d) &&
@@ -90,10 +97,10 @@ swift run --package-path macos/Swift live-window --downloads-folder "$sample_dir
 ```sh
 swift build --package-path macos/Swift --product media-cli
 macos/Swift/.build/debug/media-cli </dev/null
-.venv-macos/bin/python -B -m unittest -v macos.test_media_cli.CLITest.test_single_file macos.test_media_selection.SelectionTest.test_dash_audio_then_video macos.test_media_fragments.FragmentTest.test_missing_middle macos.test_media_concurrency
+.venv-macos/bin/python -B -m unittest -v macos.tests.test_media_cli.CLITest.test_single_file macos.tests.test_media_selection.SelectionTest.test_dash_audio_then_video macos.tests.test_media_fragments.FragmentTest.test_missing_middle macos.tests.test_media_concurrency
 ```
 
-交互时去掉 `</dev/null`。从[协议样例](media_protocol.json)中只取所需的 `request` 对象，每行发一个 JSON，替换为本机样本地址、实际返回的编号和可写的绝对目录。CLI 自动使用 17、23 握手与关机。直接运行 `.venv-macos/bin/python -I -B macos/media_engine.py` 则先发 `hello`。
+交互时去掉 `</dev/null`。从[协议样例](tests/media_protocol.json)中只取所需的 `request` 对象，每行发一个 JSON，替换为本机样本地址、实际返回的编号和可写的绝对目录。CLI 自动使用 17、23 握手与关机。直接运行 `.venv-macos/bin/python -I -B macos/engine/media_engine.py` 则先发 `hello`。
 
 1. `parse` 每次一链，等 `item` 和 `parse_end`。用同一结果的 `resultId` 和 `formatId` 提交 `download`，按 `taskId` 跟踪，清卡可 `release`。
 2. 进度到顶仍须等 `delivered` 并使用回执路径。显示 `missingFragments` 和可用的 `missingSeconds`。`cancel` 受理后仍须等终态。归属变化或 `unknown_outcome` 保留现场，断连后只对未确认项按未知处理，禁止自动重放。

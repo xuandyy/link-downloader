@@ -2,6 +2,6 @@
 set -eu
 cd "$(dirname "$0")/.."
 venv=.venv-macos
-python3 -I -B macos/environment.py "$@"
-"$venv/bin/python" -I -B macos/media_tools.py
+python3 -I -B macos/scripts/environment.py "$@"
+"$venv/bin/python" -I -B macos/scripts/media_tools.py
 exec ./macos/check

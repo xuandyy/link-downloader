@@ -30,7 +30,7 @@ final class WindowIntegrationTests: XCTestCase {
         addTeardownBlock { try fm.removeItem(at: home) }
         let server = Process()
         server.executableURL = root.appendingPathComponent(".venv-macos/bin/python")
-        server.arguments = ["-I", "-B", root.appendingPathComponent("macos/window_samples.py").path, work.path]
+        server.arguments = ["-I", "-B", root.appendingPathComponent("macos/tests/window_samples.py").path, work.path]
         if withPeer { server.arguments?.append("--peer") }
         server.standardInput = control
         server.environment = ["HOME": work.path, "TMPDIR": work.path, "NO_PROXY": "*"]

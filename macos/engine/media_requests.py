@@ -1,0 +1,209 @@
+"""Keep nested media, manifests and redirect hops on the anonymous HTTP path."""
+from ipaddress import ip_address
+import re
+import socket
+import time
+from urllib.parse import urljoin, urlsplit
+
+from macos.engine.media_proxy import bypass, system_settings
+
+
+def _loopback(host):
+    host = host.rstrip('.')
+    if host == 'localhost':
+        return True
+    try:
+        # Darwin accepts abbreviated or integer IPv4 forms. Use the same
+        # numeric parser as connect(), never DNS or inet_aton's octal rules.
+        numeric = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+        address = ip_address(numeric[0][4][0])
+        return (getattr(address, 'ipv4_mapped', None) or address).is_loopback
+    except (socket.gaierror, ValueError):
+        return False
+
+
+class Network:
+    loopback_only = False
+
+    def __init__(self):
+        self.failure = None
+        try:
+            self.settings = None if self.loopback_only else system_settings()
+        except Exception:
+            self.settings = None
+
+    def proxies(self, url):
+        parts = urlsplit(url)
+        key = parts.scheme.upper()
+        settings = self.settings
+        if _loopback(parts.hostname):
+            return {}
+        if settings is None:
+            raise ValueError
+        if bypass(parts, settings):
+            return {}
+        if any(settings.get(flag, 0) != 0 for flag in ('ProxyAutoConfigEnable', 'ProxyAutoDiscoveryEnable')):
+            raise ValueError
+        if settings.get(key + 'Enable', 0) == 0:
+            if settings.get('SOCKSEnable', 0) != 0:
+                raise ValueError
+            return {}
+        host, port = settings[key + 'Proxy'], settings[key + 'Port']
+        if (settings[key + 'Enable'] != 1 or settings.get(key + 'User')
+                or type(port) is not int or not 1 <= port <= 65535):
+            raise ValueError
+        if ':' in host:
+            if '%' in host or host.startswith('[') != host.endswith(']'):
+                raise ValueError
+            host = f'[{ip_address(host.removeprefix("[").removesuffix("]"))}]'
+        elif not re.fullmatch(r'[a-zA-Z0-9_-]+(?:[.][a-zA-Z0-9_-]+)*[.]?', host):
+            raise ValueError
+        # Both macOS HTTP and Secure Web Proxy endpoints speak plain HTTP.
+        # requests will tunnel the latter using CONNECT and verify origin TLS.
+        return {parts.scheme: f'http://{host}:{port}'}
+
+
+def public_http(url):
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme in ('http', 'https') and bool(parts.hostname)
+                and parts.username is None and parts.port != 0)
+    except ValueError:
+        return False
+
+
+def install(runtime):
+    # Install only on the process-local upstream adapter. A check at extract_info
+    # misses basic auth synthesized by yt-dlp and redirects followed by requests.
+    from requests.cookies import RequestsCookieJar
+    from requests.exceptions import RequestException
+    from yt_dlp.networking._requests import RequestsRH
+    from yt_dlp.networking.exceptions import RequestError, TransportError
+
+    class AnonymousRH(RequestsRH):
+        def _send(self, request):
+            response = super()._send(request)
+            read = response.read
+            network = self.network
+
+            def read_body(*args, **kwargs):
+                # Success headers can precede a dropped stream. Attribute it
+                # to the final hop rather than a previous URL's expired token.
+                try:
+                    return read(*args, **kwargs)
+                except TransportError:
+                    network.failure = 'proxy_failed' if network.proxies(response.url) else 'network_failed'
+                    raise
+
+            response.read = read_body
+            return response
+
+        def _create_instance(self, *args, **kwargs):
+            session = super()._create_instance(*args, **kwargs)
+            send = session.send
+            sessions = {}
+
+            def origin(url):
+                addr = urlsplit(url)
+                return addr.scheme, addr.hostname, addr.port
+
+            def remember(response, **kwargs):
+                if response.status_code == 407:
+                    self.network.failure = 'proxy_unsupported'
+                    response.close()
+                    raise RequestError('Proxy authentication required')
+                if response.status_code in (502, 503, 504):
+                    self.network.failure = 'proxy_failed' if kwargs['proxies'] else 'network_failed'
+                elif response.status_code in (401, 403):
+                    self.network.failure = 'site_restricted'
+                # Only accept temporary playback cookies set by this origin in
+                # this extractor session. Never import persisted credentials.
+                if response.cookies:
+                    jar = sessions.setdefault(origin(response.url), RequestsCookieJar())
+                    jar.update(response.cookies)
+
+            session.hooks['response'].append(remember)
+
+            def checked(request, **options):
+                if (not public_http(request.url)
+                        or 'Authorization' in request.headers or 'Proxy-Authorization' in request.headers):
+                    raise RequestError('Anonymous HTTP required')
+                # The extractor can also serialize cookies into format metadata
+                # and replay them in a later download session.
+                request.headers.pop('Cookie', None)
+                if jar := sessions.get(origin(request.url)):
+                    request.prepare_cookies(jar.copy())
+                try:
+                    options['proxies'] = self.network.proxies(request.url)
+                except Exception:
+                    self.network.failure = 'proxy_unsupported'
+                    raise RequestError('Unsupported proxy configuration') from None
+                try:
+                    return send(request, **options)
+                except RequestException as exc:
+                    # A redirect's exception also unwinds through its parent.
+                    if exc.request is None or exc.request is request:
+                        self.network.failure = 'proxy_failed' if options['proxies'] else 'network_failed'
+                    raise
+
+            session.send = checked
+            return session
+
+    class AnonymousDL(runtime.YoutubeDL):
+        def build_request_director(self, handlers, preferences=None):
+            # Do not silently fall back to a transport without per-hop checks.
+            director = super().build_request_director([AnonymousRH])
+            director.handlers[AnonymousRH.RH_KEY].network = self.params['mac_network']
+            return director
+
+    runtime.YoutubeDL = AnonymousDL
+
+
+def fetch_cover(url):
+    """Run only on an artwork worker. Return bounded bytes for UI decoding."""
+    import requests
+
+    class ArtworkSession(requests.Session):
+        # Even with allow_redirects=False, requests preloads a redirect body
+        # while preparing Response.next. Follow Location explicitly instead.
+        def resolve_redirects(self, *args, **kwargs):
+            return iter(())
+
+    network = Network()
+    deadline = time.monotonic() + 6
+    limit = 512 * 1024
+    try:
+        with ArtworkSession() as session:
+            session.trust_env = False
+            session.headers['Accept-Encoding'] = 'identity'
+            for _ in range(6):
+                if not public_http(url) or time.monotonic() >= deadline:
+                    return None
+                session.cookies.clear()
+                request = session.prepare_request(requests.Request('GET', url))
+                if not public_http(request.url) or 'Authorization' in request.headers:
+                    return None
+                with session.send(request, proxies=network.proxies(request.url), timeout=3,
+                                  stream=True, allow_redirects=False) as response:
+                    if response.is_redirect:
+                        url = urljoin(request.url, response.headers['Location'])
+                        continue
+                    mime = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
+                    if (response.status_code != 200 or mime not in
+                            ('image/jpeg', 'image/png', 'image/webp', 'image/gif')
+                            or response.headers.get('Content-Encoding', 'identity') != 'identity'
+                            or int(response.headers.get('Content-Length', 0)) > limit):
+                        return None
+                    image = bytearray()
+                    while len(image) <= limit and time.monotonic() < deadline:
+                        chunk = response.raw.read1(min(65536, limit + 1 - len(image)))
+                        if not chunk:
+                            return bytes(image) or None
+                        image.extend(chunk)
+                    return None
+    except Exception:
+        # A missing or malformed thumbnail cannot fail the media operation.
+        return None
+    return None
