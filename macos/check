@@ -24,6 +24,14 @@ CORE = [*REQUIRED["core_offline"],
         "SeparateHlsAudioTest.test_merge", "YouTubeLoginTest.test_v8_head"]
 # Independent of discovery: missing modules or renamed safety cases must fail.
 MAC_REQUIRED = {
+    "test_build_app": (
+        "BuildAppTest.test_signed_bundle", "BuildAppTest.test_refuse_foreign_outputs",
+        "BuildAppTest.test_rebuild_preserves_last_verified_app",
+    ),
+    "test_bundle_runtime": (
+        "BundleRuntimeTest.test_relocated_merge", "BundleRuntimeTest.test_missing_probe",
+        "BundleRuntimeTest.test_moved_launch",
+    ),
     "test_window_protocol": (
         "WindowProtocolTest.test_resolve_share", "WindowProtocolTest.test_display_choices",
         "WindowProtocolTest.test_cover_is_separate",
@@ -175,6 +183,7 @@ MAC_REQUIRED = {
 SWIFT_REQUIRED = {
     f"MediaClientTests.MediaClientTests {name}" for name in (
         "testRealHandshake", "testFragmentAndMultipleLines", "testKilledEngineAndExplicitRestart",
+        "testColdLaunchCanFinishAfterOrdinaryCommandDeadline",
         "testInvalidShutdownIsRejectedAndSessionContinues", "testFrameLimitAlsoAppliesToTerminatedLines",
         "testMissingToolDetails", "testIncompleteDelivery",
     )
@@ -194,6 +203,12 @@ SWIFT_REQUIRED = {
     "LiveSessionTests.WindowSessionTests testReparseOldCardsReusesCompleteReplacement",
     "LiveSessionTests.WindowSessionTests testSecondBatchTapPreservesFirstPendingResults",
     "LiveWindowTests.WindowTests testQuitAllowsGoingBackAndWaitsForShutdown",
+    "LiveWindowTests.BundleLaunchTests testMissingRuntimeNeverUsesWorkingDirectory",
+    "LiveWindowTests.BundleLaunchTests testMovedBundleRequiresItsOwnToolsAndModules",
+    "LiveSessionTests.WindowSessionTests testNotificationsFollowSubmittedTasksThroughDisconnect",
+    "LiveWindowTests.NotificationTests testDeniedPermissionDoesNotRepeat",
+    "LiveWindowTests.NotificationTests testOnlyBackgroundResultsUseAnonymousNotifications",
+    "LiveWindowTests.NotificationTests testNotificationOpensOnlyMatchingTask",
 }
 WINDOWS = {"只有 Windows 电脑版有内置浏览器", "Windows 文件权限",
            "旧的 Windows 令牌是 DPAPI 密文", "只有 Windows 电脑版用"}

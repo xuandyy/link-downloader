@@ -24,6 +24,9 @@ class CheckTest(unittest.TestCase):
             shutil.copy(HERE / filename, self.root / 'macos')
         for module, case in (
             ('bootstrap', 'BootstrapTest.test_failed_rebuild_restores_previous_environment'),
+            ('bundle_runtime', 'BundleRuntimeTest.test_relocated_merge test_missing_probe test_moved_launch'),
+            ('build_app', 'BuildAppTest.test_signed_bundle test_refuse_foreign_outputs '
+             'test_rebuild_preserves_last_verified_app'),
             ('check', 'CheckTest.test_failure_and_mixed'),
             ('runner', 'RunnerTests.test_timeout_survives_group_probe_permission_race test_persistent_group_permission_error_is_reported '
              'test_timeout_kills_stubborn_descendant_but_spares_sibling'),
@@ -138,7 +141,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 131', result.stdout)
+        self.assertIn('Mac 通过 137', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -224,6 +227,29 @@ class CheckTest(unittest.TestCase):
             self.assertIn('test_' + name, result.stdout)
             module.with_suffix('.disabled').rename(module)
 
+    def test_missing_notification_evidence(self):
+        result = self.check('swift-without-notifications', 'mac')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('Swift 构建失败或缺少关键用例成功证据', result.stdout)
+
+    def test_missing_app_evidence(self):
+        path = self.root / 'macos/test_build_app.py'
+        case = 'test_rebuild_preserves_last_verified_app'
+        path.write_text(path.read_text().replace(case, 'test_other'))
+        result = self.check('swift-without-app', 'mac')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('Swift 构建失败或缺少关键用例成功证据', result.stdout)
+        self.assertIn('BuildAppTest.' + case, result.stdout)
+
+    def test_missing_bundle_evidence(self):
+        path = self.root / 'macos/test_bundle_runtime.py'
+        path.write_text(path.read_text().replace('test_relocated_merge', 'test_other')
+                        .replace('test_moved_launch', 'test_other_launch'))
+        result = self.check('', 'mac')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('BundleRuntimeTest.test_relocated_merge', result.stdout)
+        self.assertIn('BundleRuntimeTest.test_moved_launch', result.stdout)
+
     def test_missing_publication_regression(self):
         path = self.root / 'macos/test_media_storage.py'
         if path.exists():
@@ -272,7 +298,7 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 131', result.stdout)
+        self.assertIn('Mac 通过 137', result.stdout)
         for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli',
                      'media_storage', 'media_transfer', 'media_selection', 'media_fragments', 'media_concurrency',
                      'media_validation', 'media_lifecycle', 'media_network', 'window_protocol', 'extra'):
@@ -413,6 +439,7 @@ if '--package-path' in sys.argv:
         print("secret")
         sys.exit(1)
     names = ['testRealHandshake', 'testFragmentAndMultipleLines', 'testKilledEngineAndExplicitRestart',
+             'testColdLaunchCanFinishAfterOrdinaryCommandDeadline',
              'testInvalidShutdownIsRejectedAndSessionContinues', 'testFrameLimitAlsoAppliesToTerminatedLines',
              'testMissingToolDetails', 'testIncompleteDelivery']
     if mode == 'swift-omit':
@@ -438,7 +465,17 @@ if '--package-path' in sys.argv:
         'LiveSessionTests.WindowSessionTests testReparseOldCardsReusesCompleteReplacement',
         'LiveSessionTests.WindowSessionTests testSecondBatchTapPreservesFirstPendingResults',
         'LiveWindowTests.WindowTests testQuitAllowsGoingBackAndWaitsForShutdown',
+        'LiveWindowTests.BundleLaunchTests testMissingRuntimeNeverUsesWorkingDirectory',
+        'LiveWindowTests.BundleLaunchTests testMovedBundleRequiresItsOwnToolsAndModules',
+        'LiveSessionTests.WindowSessionTests testNotificationsFollowSubmittedTasksThroughDisconnect',
+        'LiveWindowTests.NotificationTests testDeniedPermissionDoesNotRepeat',
+        'LiveWindowTests.NotificationTests testOnlyBackgroundResultsUseAnonymousNotifications',
+        'LiveWindowTests.NotificationTests testNotificationOpensOnlyMatchingTask',
     ]
+    if mode == 'swift-without-notifications':
+        window.remove('LiveWindowTests.NotificationTests testOnlyBackgroundResultsUseAnonymousNotifications')
+    if mode == 'swift-without-app':
+        window.remove('LiveWindowTests.BundleLaunchTests testMissingRuntimeNeverUsesWorkingDirectory')
     for name in window:
         print(f"Test Case '-[{name}]' started.")
         print(f"Test Case '-[{name}]' passed (0.082 seconds).")
