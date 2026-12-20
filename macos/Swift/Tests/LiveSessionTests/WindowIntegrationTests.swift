@@ -23,7 +23,7 @@ final class WindowIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func launch(withPeer: Bool = false) async throws -> WindowSession {
+    func launch(withPeer: Bool = false, persistent: Bool = false) async throws -> WindowSession {
         let fm = FileManager.default
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         let home = work
@@ -44,14 +44,23 @@ final class WindowIntegrationTests: XCTestCase {
         let file = work.appendingPathComponent("port")
         try await waitFor { fm.fileExists(atPath: file.path) || !server.isRunning }
         port = try XCTUnwrap(Int(String(contentsOf: file, encoding: .utf8)))
-        let session = WindowSession(root: work.appendingPathComponent("engine"), downloadsFolder: work)
+        return try await connect(persistent: persistent)
+    }
+
+    @MainActor
+    func connect(persistent: Bool, held: Bool = false) async throws -> WindowSession {
+        let library = work.resolvingSymlinksInPath().appendingPathComponent("library")
+        let session = WindowSession(root: work.appendingPathComponent("engine"), downloadsFolder: work,
+                                    library: persistent ? library : nil, allowLoopbackSamples: persistent)
         addTeardownBlock {
             await withCheckedContinuation { continuation in
                 Task { @MainActor in session.shutdown { continuation.resume() } }
             }
         }
         session.start()
-        try await waitFor { session.ready }
+        try await waitFor { session.disconnected || session.ready }
+        XCTAssertEqual(session.ready, !held, session.notice)
+        XCTAssertEqual(session.disconnected, held)
         return session
     }
 
@@ -428,5 +437,35 @@ extension WindowIntegrationTests {
         session.open(task)
         try await waitFor { session.checkingFiles.isEmpty }
         XCTAssertTrue(session.notice.contains("替换"))
+    }
+}
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testLibraryRestoresDestinationAndRejectsSecondWriter() async throws {
+        let first = try await launch(persistent: true)
+        let held = try await connect(persistent: true, held: true)
+        XCTAssertFalse(held.ready)
+        XCTAssertTrue(held.notice.contains("实例"))
+        let folder = work.appendingPathComponent("选择的目录", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        first.changeDirectory(folder)
+        try await waitFor { !first.savingSettings }
+        XCTAssertEqual(first.directory.path, folder.path)
+        await withCheckedContinuation { done in first.shutdown { done.resume() } }
+        let next = try await connect(persistent: true)
+        XCTAssertEqual(next.directory.path, folder.path)
+        let card = try await parse("multi.html", in: next)
+        next.download(card)
+        try await waitFor { next.activeCount == 0 }
+        let task = try XCTUnwrap(next.tasks.first)
+        XCTAssertEqual(task.status, .delivered, task.message)
+        let actual = URL(fileURLWithPath: try XCTUnwrap(task.path))
+        XCTAssertEqual(actual.deletingLastPathComponent().path, folder.path)
+        XCTAssertEqual(try Data(contentsOf: actual), try Data(contentsOf: samples.appendingPathComponent("clip.mp4")))
+        next.resetDirectory()
+        try await waitFor { !next.savingSettings }
+        XCTAssertTrue(next.usesDefaultDirectory)
+        XCTAssertEqual(next.tasks.first?.directory.path, folder.path)
     }
 }

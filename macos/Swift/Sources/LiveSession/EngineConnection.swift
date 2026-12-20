@@ -6,12 +6,13 @@ final class EngineConnection {
     private let pipe = Pipe()
     private let writes = DispatchQueue(label: "LiveSession.commands")
 
-    func run(root: URL, receive: @escaping @MainActor (Data?) -> Void) {
+    func run(root: URL, library: URL?, allowLoopbackSamples: Bool, receive: @escaping @MainActor (Data?) -> Void) {
         _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         DispatchQueue.global(qos: .userInitiated).async { [pipe] in
             let input = pipe.fileHandleForReading
             do {
-                try MediaClient(root: root).run(input: input) { line in
+                let client = MediaClient(root: root, library: library, allowLoopbackSamples: allowLoopbackSamples)
+                try client.run(input: input) { line in
                     DispatchQueue.main.sync { receive(line) }
                 }
             } catch {

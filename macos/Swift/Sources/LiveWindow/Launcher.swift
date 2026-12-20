@@ -57,7 +57,9 @@ enum Launcher {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let root: URL
+        let folders: LaunchFolders
         do {
+            folders = try LaunchFolders(bundleID: Bundle.main.bundleIdentifier, downloads: downloads)
             root = try runtimeRoot(bundleURL: Bundle.main.bundleURL,
                                    executable: Bundle.main.executableURL?.lastPathComponent ?? "")
         } catch {
@@ -70,7 +72,8 @@ enum Launcher {
             alert.runModal()
             exit(1)
         }
-        let session = WindowSession(root: root, downloadsFolder: downloads)
+        let session = WindowSession(root: root, downloadsFolder: folders.downloads,
+                                    library: folders.library, allowLoopbackSamples: folders.samples)
         let delegate = WindowDelegate(session: session)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
@@ -99,6 +102,7 @@ final class QuitFlow {
 @MainActor
 final class Navigation: ObservableObject {
     @Published var downloads = false
+    @Published var settings = false
     @Published var selectedTask: UUID?
     weak var editor: LinkEditor?
 
@@ -172,6 +176,11 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         navigation.focusInput()
     }
 
+    @objc func showSettings() {
+        show()
+        navigation.settings = true
+    }
+
     @objc func showDownloads() {
         show()
         navigation.downloads = true
@@ -205,6 +214,8 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let app = menu(window.title)
         app.addItem(withTitle: "关于链接解析下载器", action: #selector(showAbout), keyEquivalent: "").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "隐藏链接解析下载器", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())

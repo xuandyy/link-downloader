@@ -58,3 +58,35 @@ final class BundleLaunchTests: XCTestCase {
         }
     }
 }
+
+extension BundleLaunchTests {
+    func testPrivateRootsStaySeparateAcrossLaunches() throws {
+        let temp = URL.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let files = FileManager.default
+        try files.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: temp) }
+        let app = "io.github.xuandyy.LinkDownloader"
+        func launch(_ id: String?, _ folder: URL? = nil) throws -> LaunchFolders {
+            try LaunchFolders(bundleID: id, downloads: folder, temporary: temp, support: temp)
+        }
+        let normal = try launch(app)
+        XCTAssertNil(normal.downloads)
+        XCTAssertFalse(normal.samples)
+        XCTAssertEqual(normal.library.lastPathComponent, app)
+        let testID = app + ".acceptance.SAMPLE"
+        let test = try launch(testID)
+        XCTAssertEqual(test.library, try launch(testID).library)
+        XCTAssertNotEqual(test.library, normal.library)
+        XCTAssertTrue(test.samples)
+        XCTAssertTrue(try XCTUnwrap(test.downloads).path.hasPrefix(temp.path + "/"))
+        XCTAssertFalse(files.fileExists(atPath: test.library.path))
+        XCTAssertNotEqual(try launch(nil).library, try launch(nil).library)
+        XCTAssertTrue(try launch(nil, temp).samples)
+        XCTAssertEqual(try launch(nil, temp).library, try launch(nil, temp).library)
+        XCTAssertThrowsError(try launch("../.acceptance.foo"))
+        let aliasID = testID + "Alias"
+        try files.createSymbolicLink(at: temp.appendingPathComponent(aliasID + ".downloads"),
+                                     withDestinationURL: temp)
+        XCTAssertThrowsError(try launch(aliasID))
+    }
+}

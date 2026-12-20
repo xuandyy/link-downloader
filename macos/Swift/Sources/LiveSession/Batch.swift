@@ -33,7 +33,7 @@ public struct DownloadBatch {
 
 extension WindowSession {
     public func downloadAll() {
-        guard ready else { return }
+        guard ready, !savingSettings else { return }
         if let batch, !batch.pending.isEmpty { return }
         var result = DownloadBatch()
         lazy var identity = prepare(directory)
