@@ -15,6 +15,7 @@ from macos.engine import media_fragments, media_subtitles, media_transfer
 from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
+from macos.engine.media_selection import bilibili_cid
 from macos.engine.media_storage import Storage, publication
 from macos.engine.media_validation import failure_detail, validate_media
 
@@ -319,6 +320,8 @@ def _same_selection(old, new, option):
         return False
     if any(old.get(key) != new.get(key) for key in (
             'extractor_key', 'webpage_url', 'id', 'title', 'uploader_id', 'duration')):
+        return False
+    if bilibili_cid(old) != bilibili_cid(new):
         return False
     if not option.streams or new.get('_type', 'video') != 'video' or new.get('is_live'):
         return False

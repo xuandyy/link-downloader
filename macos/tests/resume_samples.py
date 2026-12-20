@@ -49,6 +49,10 @@ class _Handler(BaseHTTPRequestHandler):
             sample.requests.append(dict(method=self.command, status=403))
             self.send_error(403)
             return
+        if sample.range_error and self.command == 'GET' and self.headers.get('If-Range'):
+            sample.requests.append(dict(method='GET', status=sample.range_error, ifRange=True))
+            self.send_error(sample.range_error)
+            return
         total = len(sample.payload)
         lo, hi = 0, total
         tag = sample.tag
@@ -105,6 +109,7 @@ class ResumeSamples:
         self.trace = trace
         self.gate_bytes = gate_bytes
         self.member = None
+        self.range_error = None
         self.requests = []
         self.payload = _movie()
         self.tag = '"' + hashlib.sha256(self.payload).hexdigest() + '"'
