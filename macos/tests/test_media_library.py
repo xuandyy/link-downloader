@@ -557,3 +557,30 @@ Jobs.intent = no_space
         with closing(sqlite3.connect(self.library / 'library.sqlite')) as db:
             self.assertEqual(db.execute("SELECT data FROM jobs WHERE status='delivered'").fetchall(),
                              [(None,), (None,)])
+
+    def test_shutdown_requires_persistent_confirmation_and_allows_retry(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine(injection="""
+from macos.engine.media_jobs import Jobs
+from macos.engine.media_core import MediaError
+original = Jobs.finish
+def fault(*args, **kwargs):
+    Jobs.finish = original
+    raise MediaError('library_write')
+Jobs.finish = fault
+""")
+        self.call(p, 'openLibrary')
+        accepted, _ = self.submit(p, sample, 'clip.mp4')
+        event = self.finish(p, accepted['taskId'])[-1]
+        self.assertNotEqual(event['status'], 'delivered')
+        reply = self.call(p, 'shutdown')
+        self.assertEqual(reply['error']['code'], 'library_write')
+        self.assertEqual(reply['error']['jobIds'], [accepted['jobId']])
+        self.stop(p)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        history, = self.call(p, 'history')['result']['items']
+        self.assertEqual(history['jobId'], accepted['jobId'])
+        self.assertEqual(len(list(self.dest.iterdir())), 1)
+        self.stop(p)

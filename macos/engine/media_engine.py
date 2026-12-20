@@ -313,7 +313,15 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 reply['result'] = {'major': 1, 'capabilities': core.capabilities + (['jobsV1'] if library_path else []),
                                    'credentials': core.credentials_available}
         elif method == 'shutdown':
-            core.stop_downloads()
+            try:
+                core.stop_downloads()
+            except (MediaError, TimeoutError):
+                if not core.jobs:
+                    raise
+                core.jobs.exiting = False
+                reply['error'] = dict(code='library_write', jobIds=core.jobs.unsaved())
+                write_frame(replies.fileno(), reply)
+                continue
             pending = events.finish()
             tools.close()
             for message in pending:
