@@ -55,10 +55,13 @@ wait
         self.engine = int(subprocess.check_output(['/usr/bin/pgrep', '-P', str(self.cli.pid)], timeout=3))
         self.assertEqual(os.getpgid(self.engine), self.engine)
         self.assertNotEqual(os.getpgid(self.sibling.pid), self.engine)
+        self.group_gone = False
         self.addCleanup(self.cleanup_group)
 
     def cleanup_group(self):
         # On a failed test, only clean up the isolated group we just verified.
+        if self.group_gone:
+            return  # Its numeric ID may have been reused.
         try:
             os.killpg(self.engine, signal.SIGKILL)
         except ProcessLookupError:
@@ -72,7 +75,13 @@ wait
             try:
                 os.killpg(self.engine, 0)
             except ProcessLookupError:
+                self.group_gone = True
                 break
+            except PermissionError:
+                # Darwin can report EPERM while the group is disappearing.
+                # Keep probing against the original deadline. Only ESRCH proves exit.
+                if time.monotonic() >= deadline:
+                    raise
             self.assertLess(time.monotonic(), deadline, 'engine or managed helper still alive')
             time.sleep(.02)
         for pid in self.marker.read_text().split():
