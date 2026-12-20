@@ -126,6 +126,8 @@ public final class WindowSession: ObservableObject {
 
     private var connection: EngineConnection?
     private var closing: [() -> Void] = []
+    private var shutdownConfirmed = false
+    @Published public private(set) var shutdownIssue: String?
     private var sequence = 100
     private var resolveID: Int?
     private var discarded = false
@@ -142,6 +144,8 @@ public final class WindowSession: ObservableObject {
         let engine = EngineConnection()
         connection = engine
         startupError = nil
+        shutdownConfirmed = false
+        shutdownIssue = nil
         engine.run(root: root, library: library, allowLoopbackSamples: allowLoopbackSamples) { [weak self] line in
             guard let self, self.connection === engine else { return }
             if let line { self.receive(line) }
@@ -155,7 +159,37 @@ public final class WindowSession: ObservableObject {
         guard let connection else { completion(); return }
         ready = false
         closing.append(completion)
-        if closing.count == 1 { connection.finish() }
+        if closing.count == 1 {
+            shutdownIssue = nil
+            // Keep the pipe open so a rejected save can be retried without
+            // dropping the writer lock or replaying any download.
+            connection.write(Data(#"{"id":23,"method":"shutdown","params":{}}"#.utf8))
+        }
+    }
+
+    private func shutdownReply(_ frame: [String: Any]) {
+        guard let error = frame["error"] as? [String: Any] else {
+            // MediaClient emits the acknowledgment only after confirmed process exit.
+            shutdownConfirmed = true
+            return
+        }
+        let jobs = Set(error["jobIds"] as? [String] ?? [])
+        let affected = tasks.filter { $0.jobID.map(jobs.contains) == true }
+        var issue = "未能确认保存，请检查可用空间和权限后重试。"
+        for task in affected { issue += "\n" + task.title + " · " + task.label }
+        if jobs.count > affected.count {
+            issue += "\n另有 \(jobs.count - affected.count) 个未显示的任务。"
+        }
+        shutdownIssue = issue
+        notice = issue
+        ready = true
+        completeShutdownRequest()
+    }
+
+    private func completeShutdownRequest() {
+        let callbacks = closing
+        closing.removeAll()
+        callbacks.forEach { $0() }
     }
 
     private func stopped() {
@@ -182,16 +216,17 @@ public final class WindowSession: ObservableObject {
             tasks[i].message = advice("unknown_outcome")
             reportDownload(tasks[i])
         }
-        disconnected = closing.isEmpty
+        disconnected = closing.isEmpty || !shutdownConfirmed
+        if disconnected && (!closing.isEmpty || preferences != nil) {
+            shutdownIssue = "媒体引擎未正常退出，无法确认任务是否已保存。请重启引擎，核对下载和历史。"
+        }
         savingSettings = false
         settingsRequest = nil
         jobsRequest = nil
         resetHistory()
         loadingJobs = false
-        if disconnected { notice = startupError ?? "媒体引擎已断开，请检查环境后重启引擎。" }
-        let callbacks = closing
-        closing.removeAll()
-        callbacks.forEach { $0() }
+        if disconnected { notice = startupError ?? shutdownIssue ?? "媒体引擎已断开，请检查环境后重启引擎。" }
+        completeShutdownRequest()
     }
 
     func nextID() -> Int {
@@ -278,7 +313,9 @@ public final class WindowSession: ObservableObject {
     private func receive(_ data: Data) {
         guard let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let id = frame["id"] as? Int
-        if let id, id == historyRequest?.id {
+        if id == 23, frame["event"] == nil, !closing.isEmpty {
+            shutdownReply(frame)
+        } else if let id, id == historyRequest?.id {
             receiveHistory(data, error: (frame["error"] as? [String: Any])?["code"] as? String)
         } else if let id, id == jobsRequest {
             receiveJobs(data, error: (frame["error"] as? [String: Any])?["code"] as? String)

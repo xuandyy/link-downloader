@@ -23,7 +23,7 @@ final class WindowIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func launch(withPeer: Bool = false, persistent: Bool = false) async throws -> WindowSession {
+    func launch(withPeer: Bool = false, persistent: Bool = false, failSave: Bool = false) async throws -> WindowSession {
         let fm = FileManager.default
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         let home = work
@@ -44,6 +44,22 @@ final class WindowIntegrationTests: XCTestCase {
         let file = work.appendingPathComponent("port")
         try await waitFor { fm.fileExists(atPath: file.path) || !server.isRunning }
         port = try XCTUnwrap(Int(String(contentsOf: file, encoding: .utf8)))
+        if failSave {
+            let wrapper = work.appendingPathComponent("engine/macos/engine/media_engine.py")
+            let code = try String(contentsOf: wrapper, encoding: .utf8)
+            let fault = """
+            from macos.engine.media_jobs import Jobs
+            from macos.engine.media_core import MediaError
+            original = Jobs.finish
+            def fault(*args, **kwargs):
+                Jobs.finish = original
+                raise MediaError("library_write")
+            Jobs.finish = fault
+            media_engine.main()
+            """
+            try code.replacingOccurrences(of: "media_engine.main()", with: fault)
+                .write(to: wrapper, atomically: true, encoding: .utf8)
+        }
         return try await connect(persistent: persistent)
     }
 
@@ -490,6 +506,7 @@ extension WindowIntegrationTests {
                                              encoding: .utf8)))
         guard pid > 1, kill(pid, SIGKILL) == 0 else { return XCTFail("Cannot stop fixture engine") }
         try await waitFor { s.disconnected }
+        XCTAssertNotNil(s.shutdownIssue)
         let reopened = try await connect(persistent: true)
         try await waitFor { !reopened.loadingJobs }
         XCTAssertEqual(reopened.tasks.map(\.jobID), [job])
@@ -658,5 +675,28 @@ extension WindowIntegrationTests {
         for path in [moved.path, file.path, try XCTUnwrap(original.path)] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: path))
         }
+    }
+}
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testQuitFailureLeavesWindowConnectedAndRetriesOnlySave() async throws {
+        let s = try await launch(persistent: true, failSave: true)
+        let card = try await parse("clip.mp4", in: s)
+        s.download(card)
+        try await waitFor { s.activeCount == 0 }
+        let task = try XCTUnwrap(s.tasks.first)
+        XCTAssertEqual(task.status, .unknown)
+        await withCheckedContinuation { done in s.shutdown { done.resume() } }
+        XCTAssertTrue(s.ready)
+        XCTAssertFalse(s.disconnected)
+        XCTAssertTrue(try XCTUnwrap(s.shutdownIssue).contains(task.title))
+        await withCheckedContinuation { done in s.shutdown { done.resume() } }
+        XCTAssertNil(s.shutdownIssue)
+        XCTAssertFalse(s.ready)
+        let next = try await connect(persistent: true)
+        next.refreshHistory()
+        try await waitFor { !next.historyBusy }
+        XCTAssertEqual(next.history.map(\.jobID), [task.jobID])
     }
 }
