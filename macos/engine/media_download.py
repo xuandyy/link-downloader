@@ -52,7 +52,7 @@ class _OwnedFiles(TaskFiles):
         self.merged = False
         self.cleaned = False
         self.resume = self.checkpoint = None
-        self.previous = None
+        self.previous = self.local = None
 
     def open_resume(self, tmp):
         from macos.engine.media_workspace import copy_part
@@ -112,7 +112,51 @@ class _OwnedFiles(TaskFiles):
             self.failure = exc.code
             raise
 
+    def remember_local(self, task, inputs, target, maps):
+        if not task.jobs:
+            return
+        # Commit this recipe only on a controlled, settled stop. A partially
+        # written mux output never appears among the inputs.
+        parts = [dict(key=hashlib.sha256(os.fsencode(Path(path).name)).hexdigest(),
+                      digest=self.digests[str(path)].hex()) for path in inputs]
+        self.local = dict(local=True, parts=parts, ext=Path(target).suffix, maps=maps,
+                          duration=media_fragments.duration(task), summary=media_fragments.summary(task),
+                          missing=getattr(task, 'missing_by_track', {}))
+
+    def reprocess(self, task, notify):
+        import re
+        from macos.engine.media_workspace import copy_part
+        recipe = self.resume
+        if (not re.fullmatch(r'\.[A-Za-z0-9]{1,8}', recipe['ext'])
+                or len(recipe['parts']) not in (1, 2)
+                or any(not re.fullmatch(r'-map|[01]:[va]:0[?]?', arg) for arg in recipe['maps'])):
+            raise MediaError('restart_required')
+        inputs = []
+        task.missing_by_track = recipe['missing']
+        task.saved_summary = recipe['summary']
+        task.manifest_duration = recipe['duration']
+        for part in recipe['parts']:
+            if task._stop:
+                raise core.yt().DownloadCancelled()
+            path = self.storage.folder / (uuid4().hex + recipe['ext'])
+            with copy_part(self.storage.folder.parent.parent, self.previous, part['key'],
+                           self.storage, path, hashed=True) as stream:
+                digest = _digest(stream.fileno())
+                if digest.hex() != part['digest']:
+                    raise MediaError('restart_required')
+                self.record(path, digest)
+            inputs.append(path)
+        if recipe['maps']:
+            path = self.storage.folder / (uuid4().hex + recipe['ext'])
+            self.mux(task, inputs, path, recipe['maps'])
+        self.merged = True
+        task.filepath = str(path)
+        self.publish(task, task.filepath, notify)
+
     def mux(self, task, inputs, target, maps):
+        task.muxing = True
+        if task.jobs:
+            task.report(task)
         # Pass already opened descriptors to FFmpeg. fd: supports seeking
         # for MP4 headers and cannot choose or overwrite another file.
         with ExitStack() as stack:
@@ -127,6 +171,7 @@ class _OwnedFiles(TaskFiles):
                     raise MediaError('content_changed')
                 args.extend(['-protocol_whitelist', 'fd', '-fd', str(fd), '-i', 'fd:'])
                 handles.append(fd)
+            self.remember_local(task, inputs, target, maps)
             # Only the inherited handle may write before the muxer exits.
             # No pathname writer can supply the bytes we are about to hash.
             output = own(self.storage.create(target, 0o400))
@@ -180,6 +225,8 @@ class _OwnedFiles(TaskFiles):
                 source = self.storage.folder / (uuid4().hex + path.suffix)
                 self.mux(task, [path], source, ['-map', '0:a:0'] if tracks == ('audio',)
                          else ['-map', '0:v:0', '-map', '0:a:0?'])
+            self.remember_local(task, [source], source, [])
+
             def prepare(target, fd, expected):
                 intent = publication(self.storage.dest, target, fd, expected, media_fragments.summary(task))
                 task.jobs.intent(task.job, intent)
@@ -215,6 +262,20 @@ class _Manager(core.DownloadManager):
                 task.files.failure = 'library_write'
                 self._transition(task, core.FAILED)
                 return
+        if task.files.resume and task.files.resume.get('local'):
+            self._transition(task, core.MERGING)
+            self.on_update(task)
+            try:
+                task.files.reprocess(task, self.on_update)
+                self._transition(task, core.DONE)
+            except Exception as exc:
+                if task._stop:
+                    if self._stopped(task):
+                        task.files.cleanup()
+                else:
+                    task.files.failure = exc.code if isinstance(exc, MediaError) else 'restart_required'
+                    self._transition(task, core.FAILED)
+            return
         super()._download(task)
 
     def _build_opts(self, task, logger):
@@ -339,7 +400,7 @@ def _metrics(task):
         stage = 'verifying'
     elif task.status == core.QUEUED:
         stage = 'queued'
-    elif task.status == core.MERGING:
+    elif task.status == core.MERGING or getattr(task, 'muxing', False):
         stage = 'merging'
     elif task.progress >= 1:
         stage = 'processing'
@@ -392,6 +453,7 @@ class Downloads:
             if len(self.active) >= 32:
                 raise MediaError('busy')
             task.jobs = jobs
+            task.report = self._updated
             task.files = _OwnedFiles(str(folder), jobs.library.root if jobs else None)
             task.files.extended = self.extended
             if prior:
@@ -486,8 +548,9 @@ class Downloads:
             from macos.engine.media_workspace import snapshot
             try:
                 task.job['workspace'] = snapshot(storage)
-                if task.files.checkpoint and event['status'] == 'paused':
-                    task.job['checkpoint'] = task.files.checkpoint
+                checkpoint = task.files.local or task.files.checkpoint
+                if checkpoint and event['status'] == 'paused':
+                    task.job['checkpoint'] = checkpoint
             except (MediaError, OSError):
                 event.update(status='failed', code='inspect_required')
         if task.files.extended and event['status'] == 'failed':
@@ -510,7 +573,8 @@ class Downloads:
                 if task._stop or getattr(task, 'saving', False):
                     raise MediaError('invalid_task')
                 if action == 'pause':
-                    if task.status not in (core.QUEUED, core.RUNNING) or getattr(task, 'verifying', False):
+                    if (task.status not in (core.QUEUED, core.RUNNING)
+                            or getattr(task, 'verifying', False) or getattr(task, 'muxing', False)):
                         raise MediaError('invalid_task')
                     self.manager.pause(task)
                 else:

@@ -596,3 +596,163 @@ Jobs.finish = fault
                           directoryInode=str(st.st_ino), version=1, naming='quality')
             with self.assertRaisesRegex(MediaError, 'unsafe_destination'):
                 library.settings(params)
+
+    def test_direct_resume_requests_only_missing_bytes(self):
+        from macos.tests.resume_samples import ResumeSamples
+        from uuid import uuid4
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel), ResumeSamples(parallel=parallel, seconds=3) as sample:
+                p = self.engine()
+                self.call(p, 'openLibrary')
+                item = self.parse(p, sample.url)
+                first = self.call(p, 'download', **self.directory(), resultId=item['resultId'],
+                                  formatId=item['formats'][0]['formatId'], operationId=str(uuid4()))['result']
+                while True:
+                    event = self.read(p)
+                    self.assertEqual(event['status'], 'progress')
+                    if event.get('downloaded', 0) > 768 * 1024:
+                        break
+                self.call(p, 'pause', **first)
+                end = self.finish(p, first['taskId'])[-1]
+                self.assertEqual(end['status'], 'paused')
+                self.stop(p)
+                with closing(sqlite3.connect(self.library / 'library.sqlite')) as db:
+                    record = json.loads(db.execute('SELECT data FROM jobs WHERE id=?', (first['jobId'],)).fetchone()[0])
+                regions = record['checkpoint']['regions']
+                self.assertGreaterEqual(len(regions), 2 if parallel else 1)
+                marker = len(sample.requests)
+                again = self.engine()
+                self.call(again, 'openLibrary')
+                ref = dict(jobId=first['jobId'], version=end['version'])
+                resumed = self.call(again, 'continue', **ref)['result']
+                last = self.finish(again, resumed['taskId'])[-1]
+                self.assertEqual(last['status'], 'delivered', last.get('code'))
+                self.assertEqual(Path(last['path']).read_bytes(), sample.payload)
+                self.stop(again)
+                patches = [(r['start'], r['end']) for r in sample.requests[marker:]
+                           if r['method'] == 'GET' and r['ifRange']]
+                self.assertTrue(patches)
+                cursor = 0
+                for lo, hi in sorted(patches + [(lo, hi) for lo, hi, _ in regions]):
+                    self.assertEqual(lo, cursor)
+                    cursor = hi
+                self.assertEqual(cursor, len(sample.payload))
+
+    def test_shutdown_during_validation_rechecks_whole_input(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine(injection="""
+from macos.engine import media_validation
+from macos.engine.media_core import MediaError
+import time
+def wait(fd, *, cancelled, **kwargs):
+    for _ in range(500):
+        if cancelled():
+            raise MediaError('interrupted')
+        time.sleep(.01)
+    raise RuntimeError('probe timed out')
+media_validation.validate_media = wait
+""")
+        self.call(p, 'openLibrary')
+        first, _ = self.submit(p, sample, 'clip.mp4')
+        while True:
+            msg = self.read(p)
+            self.assertEqual(msg['status'], 'progress')
+            if msg.get('stage') == 'verifying':
+                break
+        self.stop(p)
+        self.assertFalse(list(self.dest.iterdir()))
+        again = self.engine()
+        self.call(again, 'openLibrary')
+        record, = self.call(again, 'jobs')['result']['items']
+        self.assertEqual(record['status'], 'paused')
+        next_job = self.call(again, 'continue', jobId=first['jobId'], version=record['version'])['result']
+        event = self.finish(again, next_job['taskId'])[-1]
+        self.assertEqual(event['status'], 'delivered', event.get('code'))
+        self.assertEqual(Path(event['path']).read_bytes(), (sample.root / 'clip.mp4').read_bytes())
+        self.stop(again)
+
+    def test_merge_exit_reuses_two_verified_inputs(self):
+        import time
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        sample.dash()
+        marker = self.home / 'merging'
+        p = self.engine(injection=f"""
+from macos.engine import media_process
+original = media_process.ManagedTool
+class BlockMerge(original):
+    def __init__(self, args, **kwargs):
+        if args.count('-i') == 2:
+            open({str(marker)!r}, 'xb').close()
+            args = ['/bin/sleep', '15']
+        super().__init__(args, **kwargs)
+media_process.ManagedTool = BlockMerge
+""")
+        self.call(p, 'openLibrary')
+        first, _ = self.submit(p, sample, 'manifest.mpd')
+        deadline = time.monotonic() + 6
+        while not marker.exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        self.assertIn('error', self.call(p, 'pause', **first))
+        self.stop(p)
+        self.assertFalse(list(self.dest.iterdir()))
+        # The manifest remains reachable, but no segment can be downloaded.
+        for path in sample.root.glob('*.m4s'):
+            path.unlink()
+        again = self.engine()
+        self.call(again, 'openLibrary')
+        record, = self.call(again, 'jobs')['result']['items']
+        self.assertEqual(record['status'], 'paused')
+        next_job = self.call(again, 'continue', jobId=first['jobId'], version=record['version'])['result']
+        event = self.finish(again, next_job['taskId'])[-1]
+        self.assertEqual(event['status'], 'delivered', event.get('code'))
+        probe = subprocess.check_output([ROOT / 'ffmpeg/ffprobe', '-v', 'error', '-show_entries',
+                                         'stream=codec_type', '-of', 'csv=p=0', event['path']], timeout=5)
+        self.assertCountEqual(probe.splitlines(), [b'video', b'audio'])
+        self.stop(again)
+
+    def test_hls_pause_requires_fresh_confirmation_and_recounts_gaps(self):
+        import time
+        from macos.tests.media_samples import MediaSamples
+        from macos.tests.window_samples import prepare
+        sample = self.enterContext(MediaSamples())
+        prepare(sample)
+        marker = self.home / 'fragment'
+        p = self.engine(injection=f"""
+import time
+from macos.engine import media_fragments
+original = media_fragments._read
+def hold(*args):
+    open({str(marker)!r}, 'a').close()
+    time.sleep(.3)
+    return original(*args)
+media_fragments._read = hold
+""")
+        self.call(p, 'openLibrary')
+        first, _ = self.submit(p, sample, 'sample.m3u8')
+        deadline = time.monotonic() + 8
+        while not marker.exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        self.assertIn('result', self.call(p, 'pause', **first))
+        record = self.finish(p, first['taskId'])[-1]
+        self.assertEqual(record['status'], 'paused')
+        self.stop(p)
+        again = self.engine()
+        self.call(again, 'openLibrary')
+        ref = dict(jobId=first['jobId'], version=record['version'])
+        self.assertEqual(self.call(again, 'continue', **ref)['error']['code'], 'restart_required')
+        task = self.call(again, 'continue', **ref, fromStart=True)['result']
+        event = self.finish(again, task['taskId'])[-1]
+        self.assertEqual(event['status'], 'delivered', event.get('code'))
+        self.assertEqual(event['missingFragments'], 1)
+        (sample.root / 'withheld.ts').rename(sample.root / 'sample2.ts')
+        second, _ = self.submit(again, sample, 'sample.m3u8')
+        complete = self.finish(again, second['taskId'])[-1]
+        self.assertEqual(complete['status'], 'delivered')
+        self.assertNotIn('missingFragments', complete)
+        records = self.call(again, 'history')['result']['items']
+        self.assertEqual([r.get('missingFragments') for r in records], [None, 1])
+        self.stop(again)

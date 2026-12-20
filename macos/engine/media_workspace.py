@@ -104,11 +104,13 @@ def discard(root, manifest):
         return False
 
 
-def copy_part(root, manifest, name, storage, tmp):
+def copy_part(root, manifest, name, storage, tmp, *, hashed=False):
     """The caller verifies received region hashes on this independent copy."""
     try:
         with ExitStack() as stack:
             old = _SavedStorage(root, manifest, stack)
+            if hashed:
+                name = next((entry for entry in old.files if _key(entry) == name), None)
             if name not in old.files or os.path.samestat(os.fstat(old.work), os.fstat(storage.work)):
                 raise MediaError('ownership_changed')
             path = old.folder / name

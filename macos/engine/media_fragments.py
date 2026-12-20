@@ -21,6 +21,8 @@ def duration(task):
 
 
 def summary(task):
+    if hasattr(task, 'saved_summary'):
+        return task.saved_summary
     saved = task._frag.dump()
     if not saved:
         return {}
