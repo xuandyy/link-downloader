@@ -14,7 +14,7 @@ def public(job):
     return {key: value for key, value in job.items() if key in {
         'jobId', 'taskId', 'version', 'status', 'title', 'label', 'basename', 'directory',
         'directoryDevice', 'directoryInode', 'code', 'detail', 'path', 'identity', 'sha256',
-        'missingFragments', 'missingSeconds', 'deliveredAt', 'size'}}
+        'missingFragments', 'missingSeconds', 'deliveredAt', 'size', 'subtitles', 'subtitleResults'}}
 
 
 def save(db, job):
@@ -83,6 +83,8 @@ class Jobs:
                    title=visible(video.title, '媒体'), label=visible(option.label, option.kind),
                    basename=name, directory=params['directory'], directoryDevice=params['directoryDevice'],
                    directoryInode=params['directoryInode'], owner=owner, **selection(video, option, self.library.samples))
+        if params.get('subtitles') and option.kind == 'video':
+            job['subtitles'] = True
         if type(option.size) is int and 0 < option.size < 2**63:
             job['size'] = option.size
         with self.library.transaction() as db:
@@ -140,11 +142,14 @@ class Jobs:
             if job.get('intent') and event['status'] != 'delivered':
                 event.update(status='failed', code='unknown_outcome', detail='unknown')
             job.update(status=event['status'], version=ref['version'] + 1)
-            for key in ('code', 'detail', 'path', 'identity', 'sha256', 'missingFragments', 'missingSeconds'):
+            for key in ('code', 'detail', 'path', 'identity', 'sha256',
+                        'missingFragments', 'missingSeconds', 'subtitleResults'):
                 if key in event:
                     job[key] = event[key]
             if event.get('code') == 'unknown_outcome':
                 job['status'] = 'unknown'
+            if job.get('subtitles'):
+                event['subtitles'] = True
             if job['status'] == 'delivered':
                 if job.get('code') == 'unknown_outcome':
                     job.pop('code')
@@ -157,12 +162,18 @@ class Jobs:
                 db.execute('UPDATE jobs SET data=NULL WHERE id=?', (job['jobId'],))
         event.update(jobId=job['jobId'], version=job['version'])
 
-    def intent(self, ref, intent):
+    def intent(self, ref, intent, *, subtitle_index=None):
         with self.library.transaction() as db:
             job = fetch(db, ref, attempt=True)
             if job['status'] != 'active' or intent['directory'] != job['owner']:
                 raise MediaError('unsafe_destination')
-            job.update(intent=intent)
+            if subtitle_index is None:
+                job.update(intent=intent)
+            else:
+                # Preserve the video proof. Each sidecar has its own exclusive
+                # rename and may need inspection after an interrupted save.
+                job['intent']['subtitlePlan'][subtitle_index].update(
+                    status='unknown', code='unknown_outcome', intent=intent)
             db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(job), job['jobId']))
 
     def reconcile(self, params, update):
@@ -391,7 +402,10 @@ class Jobs:
                 with self.library.transaction() as db:
                     job = fetch(db, ref, attempt=True)
                 try:
-                    event.update(reconcile(job, threading.Event()))
+                    verified = reconcile(job, threading.Event())
+                    if verified['status'] != 'delivered':
+                        event = dict(taskId=ref['taskId'])
+                    event.update(verified)
                 except (OSError, MediaError, KeyError):
                     event = dict(taskId=ref['taskId'], status='failed', code='unknown_outcome')
             self.finish(ref, event)

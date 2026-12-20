@@ -1,0 +1,381 @@
+"""A task uses only its own revision; imported cookies never enter yt-dlp's jar."""
+import base64
+import copy
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+from uuid import uuid4
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+
+import requests
+
+from macos.engine.media_core import MediaError
+
+
+def cookie(name='SESSDATA', value='fixture-session', **fields):
+    return dict(dict(domain='bilibili.com', hostOnly=False, secure=True,
+                     path='/member', expires=None, name=name, value=value), **fields)
+
+
+class AccessTest(unittest.TestCase):
+    def setUp(self):
+        from macos.engine.media_access import AccessStore
+        self.now = 100
+        self.store = AccessStore(clock=lambda: self.now)
+        self.identity = str(uuid4())
+
+    def install(self, *cookies):
+        revision = str(uuid4())
+        self.store.install('bilibili', revision, list(cookies), self.identity)
+        return self.store.lookup('https://b23.tv/link', revision)
+
+    def test_scope(self):
+        access = self.install(cookie(), cookie('host', 'fixture-host', hostOnly=True, path='/'))
+
+        def header(url):
+            request = requests.Request('GET', url).prepare()
+            access.authorize(request)
+            return request.headers.get('Cookie')
+        self.assertEqual(header('https://bilibili.com/member?x=1'),
+                         'SESSDATA=fixture-session; host=fixture-host')
+        self.assertEqual(header('https://api.bilibili.com/member/list'), 'SESSDATA=fixture-session')
+        for url in ('https://api.bilibili.com/membership', 'https://b23.tv/member',
+                    'https://abibilibili.com/member', 'https://bilibili.com.other.invalid/member',
+                    'http://bilibili.com/member', 'https://api.bilibili.com/member/../private',
+                    'https://api.bilibili.com/member/%2e%2e/private',
+                    'https://api.bilibili.com/member/%2F..%2Fprivate'):
+            with self.subTest(url=url):
+                self.assertIsNone(header(url))
+        with self.assertRaisesRegex(MediaError, 'access_denied'):
+            self.store.lookup('https://www.douyin.com/', access.revision)
+
+    def test_bad_input_does_not_replace_session(self):
+        access = self.install(cookie())
+        for fields in (dict(name='bad header'), dict(domain='com'), dict(domain='x.com'),
+                       dict(value='fake;foo=bar'), dict(value='fake\r\nX: bad'),
+                       dict(hostOnly=0), dict(secure='false'), dict(path='member'),
+                       dict(expires=True), dict(expires=float('nan')), dict(expires=99)):
+            with self.subTest(keys=list(fields)), self.assertRaises(MediaError):
+                self.install(cookie(**fields))
+        with self.assertRaises(MediaError):
+            self.install(cookie(), cookie(domain='www.bilibili.com', value='other'))
+        with self.assertRaises(MediaError):
+            self.store.install('loopback', str(uuid4()), [cookie(domain='127.0.0.1')])
+        self.assertIs(self.store.for_identity('bilibili', self.identity), access)
+
+    def test_short_lived_cookie_is_not_a_login(self):
+        revision = str(uuid4())
+        self.store.install('xiaohongshu', revision, [
+            cookie('web_session', domain='xiaohongshu.com', expires=130),
+            cookie('aux', 'temporary', domain='xiaohongshu.com', expires=110),
+            cookie('expired', '', domain='xiaohongshu.com', expires=0)])
+        for alias in ('xhslink.com', 'xhslink.cn', 'rednote.com'):
+            access = self.store.lookup('https://' + alias + '/link', revision)
+            request = requests.Request('GET', 'https://' + alias + '/member').prepare()
+            self.assertFalse(access.authorize(request))
+
+        def header():
+            request = requests.Request('GET', 'https://www.xiaohongshu.com/member').prepare()
+            access.authorize(request)
+            return request.headers['Cookie']
+        self.assertEqual(header(), 'web_session=fixture-session; aux=temporary')
+        self.now = 110
+        self.assertEqual(header(), 'web_session=fixture-session')
+        self.now = 130
+        with self.assertRaisesRegex(MediaError, 'access_expired'):
+            header()
+
+    def test_revocation_expiry_and_replay(self):
+        first = copy.deepcopy(self.install(cookie()))
+        second = self.install(cookie(expires=110))
+        with self.assertRaisesRegex(MediaError, 'access_expired'):
+            first.check()
+        with self.assertRaises(MediaError):
+            self.store.install('bilibili', first.revision, [cookie()])
+        second.check()
+        self.now = 110
+        with self.assertRaisesRegex(MediaError, 'access_expired'):
+            second.check()
+        current = self.install(cookie())
+        self.store.revoke('bilibili')
+        with self.assertRaisesRegex(MediaError, 'access_expired'):
+            current.check()
+        with self.assertRaisesRegex(MediaError, 'access_expired'):
+            self.store.for_identity('bilibili', self.identity)
+
+
+REVISION = 'f0027647-816a-490b-a63e-61df5d91e55d'
+
+
+class TrafficTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.out = self.root / 'out'
+        self.out.mkdir()
+        self.history = self.root / 'library'
+        self.buffer = bytearray()
+        self.calls = []
+        self.pending = []
+        self.engine = self.enterContext(subprocess.Popen(
+            [sys.executable, '-I', '-B', __file__, '--library', str(self.history)],
+            cwd=self.root, env=dict(HOME=str(self.root), APPDATA=str(self.root), TMPDIR=str(self.root),
+                                     NO_PROXY='*', VD_MEDIA_LOOPBACK_ONLY='1'),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+        self.addCleanup(self.engine.kill)
+        self.send('hello', major=1)
+        self.send('openLibrary')
+
+        case = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                member = self.headers.get('Cookie') == 'SESSDATA=fixture-session'
+                case.calls.append((self.path, member, 'Cookie' in self.headers))
+                status, body, headers = case.route(self.path, member)
+                self.send_response(status)
+                self.send_header('Content-Length', str(len(body)))
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except ConnectionError:
+                    pass
+
+        server = self.enterContext(ThreadingHTTPServer(('127.0.0.1', 0), Handler))
+        self.port = server.server_port
+        thread = threading.Thread(target=server.serve_forever, args=(.05,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+    def url(self, path, host='127.0.0.1'):
+        return f'http://{host}:{self.port}{path}'
+
+    def receive(self):
+        while b'\n' not in self.buffer:
+            self.assertTrue(select.select([self.engine.stdout], [], [], 12)[0])
+            data = os.read(self.engine.stdout.fileno(), 65536)
+            self.assertTrue(data, 'Engine exited before replying')
+            self.buffer.extend(data)
+        line, _, self.buffer = self.buffer.partition(b'\n')
+        self.assertNotIn(b'fixture-session', line)
+        return json.loads(line)
+
+    request_id = 0
+
+    def send(self, method, **params):
+        self.request_id += 1
+        frame = json.dumps(dict(method=method, id=self.request_id, params=params)).encode()
+        self.engine.stdin.write(frame + b'\n')
+        self.engine.stdin.flush()
+        result = self.receive()
+        while result.get('event') == 'task':
+            self.pending.append(result)
+            result = self.receive()
+        self.assertEqual(result['id'], self.request_id)
+        return result['result']
+
+    def parse(self, path, *, member=True):
+        self.send('parse', url=self.url(path), **(dict(accessRevision=REVISION) if member else {}))
+        item = self.receive()
+        if item['event'] == 'parse_end':
+            return item['code']
+        self.assertEqual(self.receive()['count'], 1)
+        return item
+
+    def download(self, item):
+        info = self.out.stat()
+        return self.send('download', resultId=item['resultId'], formatId=item['formats'][0]['formatId'],
+                         operationId=str(uuid4()), directory=str(self.out), directoryDevice=str(info.st_dev),
+                         directoryInode=str(info.st_ino))['taskId']
+
+    def finished(self):
+        while True:
+            event = self.pending.pop(0) if self.pending else self.receive()
+            self.assertEqual(event['event'], 'task')
+            if event['status'] != 'progress':
+                return event
+
+    def shutdown(self):
+        self.send('shutdown')
+        self.assertEqual(self.engine.communicate(timeout=8), (b'', b''))
+        self.assertEqual(self.engine.returncode, 0)
+        for path in self.history.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(b'fixture-session', path.read_bytes())
+
+    def test_denied(self):
+        for status, reason in ((401, 'access_expired'), (403, 'access_denied')):
+            self.route = lambda *_: (status, b'', {})
+            self.assertEqual(self.parse('/member/page.html'), reason)
+        self.shutdown()
+
+    def test_recheck_before_download(self):
+        def route(path, member):
+            if path == '/member/page.html':
+                html = f'<video src="/member/{stream}.mp4"></video>'
+                return 200, html.encode(), {'Content-Type': 'text/html'}
+            return 403, b'', {}
+
+        self.route = route
+        stream = 'hd'
+        item = self.parse('/member/page.html')
+        stream = 'sd'
+        self.download(item)
+        event = self.finished()
+        self.assertEqual(event['status'], 'failed')
+        self.assertEqual(event['code'], 'selection_changed')
+        self.assertEqual(set(self.calls), {('/member/page.html', True, True)})
+        self.assertFalse(list(self.out.iterdir()))
+        self.shutdown()
+
+    def test_member_and_anonymous_downloads(self):
+        tools = ROOT / 'ffmpeg'
+        member_started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        for name, size in (('hd', '320x180'), ('sd', '160x90')):
+            subprocess.run([
+                tools / 'ffmpeg', '-nostdin', '-v', 'error',
+                '-f', 'lavfi', '-i', f'testsrc2=size={size}:rate=10:duration=3',
+                '-f', 'lavfi', '-i', 'sine=duration=3', '-c:v', 'libx264', '-g', '10',
+                '-c:a', 'aac', '-f', 'hls', '-hls_time', '1', '-hls_playlist_type', 'vod',
+                name + '.m3u8'], cwd=self.root, check=True, timeout=15)
+
+        def route(path, member):
+            if path == '/member/master.m3u8':
+                name, size = ('hd', '320x180') if member else ('sd', '160x90')
+                manifest = ('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,'
+                            f'RESOLUTION={size},CODECS="avc1.64000c,mp4a.40.2"\n{name}.m3u8\n')
+                return 200, manifest.encode(), {'Content-Type': 'application/vnd.apple.mpegurl'}
+            if path == '/member/hd0.ts':
+                member_started.set()
+                if not release.wait(10):
+                    return 503, b'', {}
+            if path == '/member/hd1.ts' and sum(p == path for p, *_ in self.calls) == 1:
+                return 404, b'', {}
+            if path == '/member/sd0.ts':
+                release.set()
+            if path == '/member/hd2.ts':
+                return 302, b'', dict(Location=self.url('/member/shared.ts', 'localhost'))
+            name = 'hd2.ts' if path.endswith('/shared.ts') else Path(path).name
+            mime = 'video/mp2t' if name.endswith('.ts') else 'application/vnd.apple.mpegurl'
+            return 200, (self.root / name).read_bytes(), {'Content-Type': mime}
+
+        self.route = route
+        hd = self.parse('/member/master.m3u8')
+        sd = self.parse('/member/master.m3u8', member=False)
+        for item, label in ((hd, '180p'), (sd, '90p')):
+            self.assertIn(label, item['formats'][0]['label'])
+            self.assertEqual(item['formats'][0]['codec'], 'avc1.64000c')
+        expected = {self.download(hd): 180}
+        self.assertTrue(member_started.wait(5))
+        expected[self.download(sd)] = 90
+        for _ in range(2):
+            event = self.finished()
+            self.assertEqual(event['status'], 'delivered', event)
+            path = Path(event['path'])
+            self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), base64.b64decode(event['sha256']))
+            probe = subprocess.check_output([tools / 'ffprobe', '-v', 'error', '-select_streams', 'v:0',
+                                             '-show_entries', 'stream=height,codec_name', '-of', 'json', path],
+                                            timeout=8)
+            self.assertEqual(json.loads(probe)['streams'][0],
+                             dict(height=expected.pop(event['taskId']), codec_name='h264'))
+        self.assertFalse(expected)
+        self.assertIn(('/member/shared.ts', False, False), self.calls)
+        self.assertGreaterEqual(self.calls.count(('/member/hd1.ts', True, True)), 2)
+        for path, valid, sent in self.calls:
+            if path != '/member/master.m3u8':
+                self.assertEqual((valid, sent), (path.startswith('/member/hd'),) * 2, path)
+        self.shutdown()
+
+    def test_echoed_secret_cannot_leave_its_origin_or_reach_the_window(self):
+        def route(path, member):
+            if path == '/member/page.html':
+                content = b'<title>fixture-session</title><video src="/member/clip.mp4"></video>'
+                return 200, content, {'Content-Type': 'text/html'}
+            if path == '/member/redirect':
+                return 302, b'', dict(Location=self.url('/other?x=fixture-session', 'localhost'))
+            return 403, b'', {}
+        self.route = route
+        self.assertEqual(self.parse('/member/redirect'), 'access_denied')
+        self.assertEqual(self.parse('/member/page.html'), 'access_denied')
+        self.assertEqual(set(self.calls), {('/member/redirect', True, True), ('/member/page.html', True, True)})
+        self.shutdown()
+
+    def test_revoked_attachment_does_not_follow_or_return_late_bytes(self):
+        from unittest.mock import patch
+        from macos.engine.media_access import AccessStore
+        from macos.engine.media_requests import Network, fetch_bytes
+
+        store = AccessStore(loopback_only=True)
+
+        def route(path, member):
+            if path != '/member/more':
+                store.revoke('loopback')
+            if path == '/member/redirect':
+                return 302, b'', dict(Location=self.url('/member/more'))
+            return 200, b'caption', {}
+
+        self.route = route
+        with patch.object(Network, 'loopback_only', True):
+            for path in ('/member/redirect', '/member/late'):
+                url = self.url(path)
+                revision = str(uuid4())
+                store.install('loopback', revision, [cookie(domain='127.0.0.1', hostOnly=True, secure=False)])
+                network = Network(access=store.lookup(url, revision))
+                self.assertIsNone(fetch_bytes(url, network, 64))
+            self.assertEqual(self.calls, [('/member/redirect', True, True), ('/member/late', True, True)])
+            self.assertIsNone(fetch_bytes(self.url('/member/more'), Network(), 6))
+            self.assertEqual(fetch_bytes(self.url('/member/more'), Network(), 7), b'caption')
+        self.shutdown()
+
+    def test_cover_and_redirects(self):
+        def route(path, member):
+            if path == '/member/page.html':
+                return 200, b'<video poster="/member/image" src="/member/movie.mp4"></video>', {'Content-Type': 'text/html'}
+            if path == '/member/image':
+                return 302, b'', dict(Location=self.url('/member/other', 'localhost'))
+            if path == '/member/other':
+                return 302, b'', dict(Location=self.url('/membership'))
+            if path == '/membership':
+                return 200, b'image', {'Content-Type': 'image/png'}
+            return 302, b'', dict(Location=self.url('/member/page.html'))
+
+        self.route = route
+        item = self.parse('/short')
+        self.send('cover', resultId=item['resultId'])
+        self.assertEqual(base64.b64decode(self.receive()['data']), b'image')
+        self.assertEqual(set(self.calls), {('/short', False, False), ('/member/page.html', True, True),
+                                          ('/member/image', True, True), ('/member/other', False, False),
+                                          ('/membership', False, False)})
+        self.shutdown()
+
+
+if __name__ == '__main__':
+    # Isolated test launcher. No command-line, environment, or protocol switch
+    # in production can install a fixture session.
+    from macos.engine import media_core, media_engine
+    core = media_core.MediaCore
+
+    def fixture():
+        instance = core()
+        instance.access.install('loopback', REVISION, [cookie(domain='127.0.0.1', hostOnly=True, secure=False)])
+        return instance
+
+    media_core.MediaCore = fixture
+    media_engine.main()

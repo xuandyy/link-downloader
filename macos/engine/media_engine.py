@@ -211,7 +211,7 @@ def frames(commands, replies, events):
 PARSE_TIMEOUT = 90
 
 
-def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer):
+def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer, access_revision=None):
     from macos.engine.media_core import MediaError
     # A timed-out extractor can return after the next request. Never let
     # its old items consume a result slot or reach the new session.
@@ -233,7 +233,8 @@ def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer)
     timer = timer_factory(PARSE_TIMEOUT, finish, args=('timeout',))
     timer.start()
     try:
-        for item, video, formats in core.parse(url):
+        items = core.parse(url) if access_revision is None else core.parse(url, access_revision=access_revision)
+        for item, video, formats in items:
             with lock:
                 if finished:
                     return
@@ -269,13 +270,11 @@ class Covers:
             self.workers += 1
 
     def run(self):
-        from macos.engine.media_requests import fetch_cover
         while True:
             rid, result_id = self.jobs.get()
             data = None
             try:
-                url = self.core.cover_url(result_id)
-                image = fetch_cover(url) if supported(url) else None
+                image = self.core.fetch_cover(result_id)
                 if image and len(image) <= 512 * 1024:
                     data = base64.b64encode(image).decode('ascii')
             except Exception:
@@ -283,7 +282,35 @@ class Covers:
             self.events.update(dict(id=rid, event='cover', resultId=result_id, data=data))
 
 
-def serve(core, commands, replies, events, tools, library_path=None, samples=False):
+def receive_grants(store, channel):
+    """No command protocol, diagnostics or reusable data on the return path."""
+    from macos.engine.media_core import MediaError
+    try:
+        with channel, channel.makefile('rb') as messages:
+            while True:
+                line = messages.readline(262145)
+                if len(line) > 262144 or not line.endswith(b'\n'):
+                    return
+                payload = decode_request(line)
+                try:
+                    if set(payload) == {'revoke'} and isinstance(payload['revoke'], str):
+                        store.revoke(payload['revoke'])
+                    elif set(payload) == {'site', 'revision', 'identity', 'cookies'}:
+                        store.install(**payload)
+                    else:
+                        return
+                except MediaError:
+                    channel.sendall(b'\0')
+                else:
+                    channel.sendall(b'\1')
+                del payload, line
+    except (OSError, ValueError, TypeError):
+        pass
+    finally:
+        store.revoke_all()
+
+
+def serve(core, commands, replies, events, tools, library_path=None, samples=False, private=False):
     os.set_blocking(replies.fileno(), False)
     from macos.engine.media_core import MediaError
     ready = False
@@ -310,7 +337,10 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 error = 'incompatible_version'
             else:
                 ready = True
-                reply['result'] = {'major': 1, 'capabilities': core.capabilities + (['jobsV1'] if library_path else []),
+                extra = ['jobsV1', 'subtitlesV1'] if library_path else []
+                if private:
+                    extra.append('sessionGrantsV1')
+                reply['result'] = {'major': 1, 'capabilities': core.capabilities + extra,
                                    'credentials': core.credentials_available}
         elif method == 'shutdown':
             try:
@@ -381,7 +411,9 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                     error = exc.code
         elif method == 'download':
             fields = [params.get(key) for key in ('resultId', 'formatId', 'directory')]
-            if not all(isinstance(value, str) and value for value in fields):
+            if (not all(isinstance(value, str) and value for value in fields)
+                    or type(params.get('subtitles', False)) is not bool
+                    or (params.get('subtitles') and not core.jobs)):
                 error = 'invalid_request'
             else:
                 task = uuid4().hex
@@ -421,6 +453,8 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
             url = params.get('url')
             if not supported(url):
                 error = 'unsupported_url'
+            elif 'accessRevision' in params and not isinstance(params['accessRevision'], str):
+                error = 'invalid_request'
             elif not slots.acquire(blocking=False):
                 error = 'busy'
             elif not events.begin_parse(rid):
@@ -428,7 +462,8 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 error = 'busy'
             else:
                 reply['result'] = {'accepted': True}
-                parser = threading.Thread(target=parse_items, args=(core, url, rid, events, slots), daemon=True)
+                parser = threading.Thread(target=parse_items, args=(core, url, rid, events, slots),
+                                          kwargs={'access_revision': params.get('accessRevision')}, daemon=True)
                 parser.start()
         else:
             error = 'unknown_method'
@@ -453,7 +488,15 @@ def main():
             with closing(ToolGroup()) as tools, closing(TaskEvents()) as events, closing(MediaCore()) as core:
                 args = sys.argv[1:]
                 path = args[1] if len(args) >= 2 and args[0] == '--library' else None
-                serve(core, commands, replies, events, tools, path, '--allow-loopback-samples' in args[2:])
+                private = bool(path and '--private-channel' in args[2:])
+                if private:
+                    import socket
+                    channel = socket.socket(fileno=os.dup(diagnostics.fileno()))
+                    if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_STREAM:
+                        raise ValueError
+                    threading.Thread(target=receive_grants, args=(core.access, channel), daemon=True).start()
+                serve(core, commands, replies, events, tools, path,
+                      '--allow-loopback-samples' in args[2:], private)
         except Exception:
             diagnostics.write(b'Media session failed\n')
             raise SystemExit(1) from None

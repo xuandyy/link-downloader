@@ -57,6 +57,8 @@ private struct Metrics: Decodable {
     var downloaded, total: Int64?
     var speed, eta: Double?
     var stage, code, detail: String?
+    var subtitles: Bool?
+    var subtitleResults: [SubtitleResult]?
     var identity: FileIdentity?
 }
 
@@ -263,12 +265,14 @@ extension WindowSession {
               send(try? selection.downloadRequest(id: id, directory: folder,
                                                    expectedDirectory: (identity.device, identity.inode),
                                                    basename: customName?.trimmingCharacters(in: .whitespaces),
-                                                   operationID: library == nil ? nil : UUID().uuidString)) else {
+                                                   operationID: library == nil ? nil : UUID().uuidString,
+                                                   subtitles: supportsSubtitles && saveSubtitles && format.kind == "video")) else {
             notice = "未能提交，请重新解析后再试。"
             return nil
         }
         var task = DownloadTask(cardID: card.id, title: card.item.title, formatID: card.formatID,
                                 label: format.label, directory: folder, directoryIdentity: identity)
+        task.subtitles = supportsSubtitles && saveSubtitles && format.kind == "video"
         task.size = format.size
         task.basename = customName ?? (includesQuality ? format.basenameQuality : format.basenameTitle)
         tasks.insert(task, at: 0)
@@ -348,6 +352,8 @@ extension WindowSession {
             engineTasks.removeValue(forKey: taskID)
             let file = URL(fileURLWithPath: path)
             var task = tasks[i]
+            task.subtitles = details?.subtitles ?? task.subtitles
+            task.subtitleResults = details?.subtitleResults ?? []
             task.status = .delivered
             task.reconciling = false
             task.path = path
@@ -373,6 +379,7 @@ extension WindowSession {
         case let .failed(taskID, code), let .cancelled(taskID, code):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
+            if let results = details?.subtitleResults { tasks[i].subtitleResults = results }
             if case .cancelled = event, code == nil, !tasks[i].reconciling {
                 tasks[i].status = .cancelled
                 reportDownload(tasks[i])
@@ -442,6 +449,8 @@ extension WindowSession {
             }
         }
         switch code {
+        case "access_expired": return "登录已失效或已退出，请用原账号重新登录后再试。"
+        case "access_denied": return "当前账号无权访问所选内容，请核对站点权限或重新解析。"
         case "invalid_task": return "任务状态已发生变化，请查看最新进度后再操作。"
         case "source_required": return "未保留可用来源，请补充原作品链接。"
         case "restart_required": return "无法确认已有进度。若从头下载，将重新消耗整份文件的流量。"

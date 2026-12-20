@@ -1,6 +1,5 @@
 """Translate upstream task ownership and worker completion to protocol events."""
 from contextlib import ExitStack
-import base64
 import copy
 import hashlib
 import os
@@ -12,7 +11,7 @@ from uuid import uuid4
 
 from app import core
 from app.task_files import TaskFiles
-from macos.engine import media_fragments, media_transfer
+from macos.engine import media_fragments, media_subtitles, media_transfer
 from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
@@ -197,6 +196,7 @@ class _OwnedFiles(TaskFiles):
     def publish(self, task, original, notify=None):
         path = Path(task.filepath)
         tracks = _tracks(task)
+        subtitles = []
 
         def validate(fd):
             def report(fraction):
@@ -215,6 +215,10 @@ class _OwnedFiles(TaskFiles):
                            missing_seconds=getattr(task, 'missing_by_track', {}), cancelled=lambda: bool(task._stop))
             if task._stop:
                 raise core.yt().DownloadCancelled()
+            if task.jobs and task.job.get('subtitles'):
+                subtitles.extend(media_subtitles.prepare(task))
+                if task._stop:
+                    raise core.yt().DownloadCancelled()
             if self.extended:
                 task.saving = True
                 report(None)
@@ -229,6 +233,9 @@ class _OwnedFiles(TaskFiles):
 
             def prepare(target, fd, expected):
                 intent = publication(self.storage.dest, target, fd, expected, media_fragments.summary(task))
+                if subtitles:
+                    intent['subtitlePlan'] = [dict(label, status='failed', code='interrupted') if data else label
+                                              for label, data in subtitles]
                 # After validation has entered saving, exit drains this
                 # critical section. No pause may strand an unused intent.
                 task.jobs.intent(task.job, intent)
@@ -238,6 +245,9 @@ class _OwnedFiles(TaskFiles):
             task.filepath = task._expected_name = str(result)
             self.storage.confirm()
             self.cleanup()
+            if subtitles:
+                task.subtitle_files = [media_subtitles.deliver(task, result, index, *track)
+                                       for index, track in enumerate(subtitles)]
         except MediaError as exc:
             self.detail = failure_detail(exc)
             self.failure = exc.code
@@ -290,7 +300,6 @@ class _Manager(core.DownloadManager):
         return options
 
     def _complete_local(self, task, logger):
-        # This anonymous profile has no external captions, artwork or conversions.
         task.files.publish(task, task.filepath, self.on_update)
 
     def _worker(self, task):
@@ -346,8 +355,9 @@ def _install_hooks():
         if selection is not None:
             old, option = selection
             if not _same_selection(old, info, option):
-                opts['mac_network'].failure = 'invalid_selection'
-                raise MediaError('invalid_selection')
+                network = opts['mac_network']
+                network.failure = 'selection_changed' if network.access else 'invalid_selection'
+                raise MediaError(network.failure)
         return info
 
     core.base_options = options
@@ -449,7 +459,15 @@ class Downloads:
         # same selection must never share mutable stream metadata with the first.
         task = core.DownloadTask(copy.deepcopy(video), option, str(folder))
         task.media_settings = copy.copy(self.manager.get_settings())
-        task.network = task.media_settings.mac_network = network or Network()
+        access = getattr(video, 'access', None)
+        if access:
+            access.check()
+            # Recheck permissions and exact selection before consuming a URL
+            # from a card. Resumes already re-extracted the page for this job.
+            task.refresh_source = resume is None
+        if network is not None and network.access is not access:
+            raise MediaError('access_expired')
+        task.network = task.media_settings.mac_network = network or Network(access=access)
         task.media_settings.mac_selection = video.info, option
         with self.lock:
             if len(self.active) >= 32:
@@ -522,20 +540,17 @@ class Downloads:
     def _finish(self, task, storage, event, update):
         if storage.attempted:
             try:
-                storage.confirm(for_delivery=True)
+                receipt = storage.receipt()
             except MediaError:
                 task.files.failure = 'unknown_outcome'
+        if hasattr(task, 'subtitle_files'):
+            event['subtitleResults'] = [media_subtitles.receipt(*entry) for entry in task.subtitle_files]
         if task.files.failure == 'unknown_outcome':
             event.update(status='failed', code='unknown_outcome')
         elif storage.attempted:
             # A failed upstream output scan or late cancellation cannot
             # undo an exclusive publication verified against its receipt.
-            name, _, stamp = storage.published
-            identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
-                            modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
-            event.update(status='delivered', path=str(storage.destination / name), identity=identity,
-                         sha256=base64.b64encode(storage.published_digest).decode('ascii'),
-                         **media_fragments.summary(task))
+            event.update(receipt, **media_fragments.summary(task))
             if task.files.failure:
                 event.update(code=task.files.failure)
         elif task.jobs and task.status == core.PAUSED:

@@ -17,6 +17,7 @@ public struct ResultCard: Identifiable {
             && name.rangeOfCharacter(from: forbidden) == nil
     }
     public internal(set) var cover: Data?
+    var revision: UUID?
     let source: String
     let parseID: Int
     var parseCompleted = false
@@ -59,6 +60,8 @@ public struct DownloadTask: Identifiable {
         return [.accepted, .downloading, .processing].contains(status) && stage != "saving"
     }
     public var active: Bool { [.submitting, .accepted, .downloading, .processing, .pausing, .cancelling].contains(status) }
+    public internal(set) var subtitles = false
+    public internal(set) var subtitleResults: [SubtitleResult] = []
     var receipt: FileIdentity?
     var sha256: Data?
     public internal(set) var canRetry = false
@@ -66,6 +69,8 @@ public struct DownloadTask: Identifiable {
 
 @MainActor
 public final class WindowSession: ObservableObject {
+    @Published public var saveSubtitles = false
+    @Published public private(set) var supportsSubtitles = false
     @Published public var input = ""
     @Published public var duplicate: DownloadTask?
     @Published public internal(set) var directory: URL
@@ -112,9 +117,24 @@ public final class WindowSession: ObservableObject {
     @Published public internal(set) var settingsMessage = ""
     var presentFile: (URL, Bool) -> Bool = WindowSession.showFile
     var checkingFiles: [UUID: Task<Bool, Never>] = [:]
+    let grants: SessionGrants
+    public let accounts: SiteAccounts
+    @Published public internal(set) var accountStates: [AccountSite: AccountStatus] = [:]
+    @Published public internal(set) var accountsUnlocked = false
+    @Published public var useLogin = true
+    @Published public private(set) var supportsGrants = false
+    private var resolvingAccount: Task<Void, Never>?
+    var parseRevision: UUID?
     let root: URL
     public init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil,
                 library: URL? = nil, allowLoopbackSamples: Bool = false) {
+        let grants = SessionGrants()
+        self.grants = grants
+        let storage = library.map { $0.deletingLastPathComponent()
+            .appendingPathComponent($0.lastPathComponent + ".accounts", isDirectory: true) }
+        self.accounts = SiteAccounts(directory: storage, verify: { site, cookies in
+            await LoginService.verify(site, cookies)
+        }, didRevoke: { site, version in grants.revoke(site.rawValue, version) })
         self.library = library
         self.allowLoopbackSamples = allowLoopbackSamples
         self.root = root
@@ -141,6 +161,7 @@ public final class WindowSession: ObservableObject {
         guard connection == nil else { return }
         disconnected = false
         notice = "正在启动媒体引擎…"
+        supportsSubtitles = false
         let engine = EngineConnection()
         connection = engine
         startupError = nil
@@ -193,6 +214,10 @@ public final class WindowSession: ObservableObject {
     }
 
     private func stopped() {
+        resolvingAccount?.cancel()
+        resolvingAccount = nil
+        supportsGrants = false
+        grants.attach(nil)
         connection = nil
         ready = false
         parsing = false
@@ -261,12 +286,12 @@ public final class WindowSession: ObservableObject {
     public func reparse(_ card: ResultCard) {
         guard ready, !parsing, cards.contains(where: { $0.id == card.id && $0.expired }) else { return }
         discarded = false
-        begin(card.source)
+        resolveAccount(card.source)
     }
 
-    private func begin(_ url: String) {
+    func begin(_ url: String, revision: UUID? = nil) {
         // A URL can yield several items. Only reuse a whole successful parse.
-        if let first = cards.first(where: { $0.source == url }), first.parseCompleted,
+        if let first = cards.first(where: { $0.source == url && $0.revision == revision }), first.parseCompleted,
            !cards.contains(where: { $0.parseID == first.parseID && $0.expired }) {
             notice = "已有解析结果，已定位到原卡片。"
             focusCard = first.id
@@ -276,7 +301,10 @@ public final class WindowSession: ObservableObject {
         inserted = 0
         parsing = true
         notice = "正在解析…"
-        parseID = request("parse", ["url": url])
+        parseRevision = revision
+        var fields = ["url": url]
+        fields["accessRevision"] = revision?.uuidString
+        parseID = request("parse", fields)
         if parseID == nil { finishParsing(code: "invalid_request") }
     }
 
@@ -301,7 +329,41 @@ public final class WindowSession: ObservableObject {
             finishParsing(code: code ?? "invalid_request")
             return
         }
-        begin(url)
+        resolveAccount(url)
+    }
+
+    private func resolveAccount(_ url: String) {
+        guard accountsUnlocked, useLogin, let host = URL(string: url)?.host,
+              let site = AccountSite.forHost(host), let state = accountStates[site],
+              state != .signedOut, state != .clearFailed else { begin(url); return }
+        guard supportsGrants else {
+            notice = "引擎不支持登录，请关闭使用登录后匿名解析。"
+            return
+        }
+        parsing = true
+        resolvingAccount = Task {
+            let grant = await accounts.authorization(site)
+            var installed = false
+            if let grant, !Task.isCancelled { installed = await grants.install(site.rawValue, grant) }
+            guard !Task.isCancelled, ready else { return }
+            parsing = false
+            guard !discarded else { return }
+            guard installed, let grant else {
+                notice = "本站登录暂不可用。请复查登录，或关闭使用登录后匿名解析。"
+                return
+            }
+            begin(url, revision: grant.version)
+        }
+    }
+
+    public func refreshAccounts() async {
+        var states = [AccountSite: AccountStatus]()
+        let available = await accounts.lockState == .unlocked
+        if available {
+            for site in AccountSite.allCases { states[site] = await accounts.status(site) }
+        }
+        accountsUnlocked = available
+        accountStates = states
     }
 
     public func select(_ card: ResultCard, formatID: String) {
@@ -344,6 +406,9 @@ public final class WindowSession: ObservableObject {
                 connection?.finish()
                 return
             }
+            supportsGrants = capabilities.contains("sessionGrantsV1") && connection?.channel != nil
+            if supportsGrants { grants.attach(connection?.channel) }
+            supportsSubtitles = capabilities.contains("subtitlesV1")
             notice = "正在读取任务资料…"
             connection?.write(Data(#"{"id":18,"method":"openLibrary","params":{}}"#.utf8))
         } else if let id, id == 18 || id == settingsRequest, closing.isEmpty {
@@ -362,7 +427,7 @@ public final class WindowSession: ObservableObject {
                     _ = request("release", ["resultId": item.resultId])
                     return
                 }
-                let card = ResultCard(item: item, formatID: first.formatId, source: source, parseID: id)
+                let card = ResultCard(item: item, formatID: first.formatId, revision: parseRevision, source: source, parseID: id)
                 // The engine evicts the oldest result when its 64 slots are full.
                 if retained.count == 64, let i = cards.firstIndex(where: { $0.id == retained.first }) {
                     expire(i)
@@ -425,7 +490,7 @@ public final class WindowSession: ObservableObject {
         case "empty", "empty_result": notice = "没有可下载的格式，请换一个链接。"
         case "timeout": notice = "解析超时，请检查网络后重试。"
         case "busy": notice = "引擎忙，请稍后重试。"
-        case "proxy_failed", "proxy_unsupported", "network_failed", "site_restricted":
+        case "access_expired", "access_denied", "selection_changed", "proxy_failed", "proxy_unsupported", "network_failed", "site_restricted":
             notice = advice(code ?? "")
         default: notice = "解析失败，请检查链接是否支持匿名访问。"
         }

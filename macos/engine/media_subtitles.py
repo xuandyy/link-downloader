@@ -1,0 +1,223 @@
+"""Convert selected in-memory or HTTP captions, then publish beside verified video."""
+import html
+import json
+import os
+import re
+from urllib.parse import parse_qs, urlencode, urljoin
+
+from macos.engine import media_requests
+from macos.engine.media_core import MediaError
+from macos.engine.media_library import identity
+from macos.engine.media_storage import Storage, publication
+
+_LIMIT = 4 * 1024 * 1024
+_TIME = r'(?:[0-9]{1,3}:)?[0-5][0-9]:[0-5][0-9][.,][0-9]{3}'
+_TIMING = re.compile(rf'({_TIME})[ \t]+-->[ \t]+({_TIME})(?:[ \t]+.*)?')
+
+
+def _milliseconds(value):
+    fields = value.replace(',', '.').replace('.', ':').split(':')
+    hours, minutes, seconds, millis = map(int, fields if len(fields) == 4 else ['0', *fields])
+    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis
+
+
+def _stamp(ms):
+    return f'{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}'
+
+
+def _srt(raw):
+    if not raw or len(raw) > _LIMIT:
+        raise ValueError
+    text = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n').strip()
+    blocks = re.split(r'\n[ \t]*\n', text)
+    webvtt = re.fullmatch(r'WEBVTT(?:[ \t].*)?', blocks[0].split('\n')[0])
+    if webvtt:
+        blocks.pop(0)
+    cues = []
+    last = 0
+    for block in blocks:
+        lines = block.split('\n')
+        if webvtt and (lines[0] in ('STYLE', 'REGION', 'NOTE') or lines[0].startswith('NOTE ')):
+            continue
+        if '-->' not in lines[0] and (webvtt or lines[0].isdecimal()):
+            lines.pop(0)
+        timing = lines and _TIMING.fullmatch(lines[0].strip())
+        if not timing:
+            raise ValueError
+        start, end = map(_milliseconds, timing.groups())
+        body = '\n'.join(lines[1:])
+        body = html.unescape(re.sub(r'<[^<>\n]*>', '', body)).strip()
+        if (not body or '-->' in body or start < last or end <= start
+                or not all(line.strip() for line in body.splitlines())
+                or re.search(r'[\x00-\x08\x0b-\x1f\x7f]', body)):
+            raise ValueError
+        cues.append(f'{len(cues) + 1}\n{_stamp(start)} --> {_stamp(end)}\n{body}\n\n')
+        last = start
+    if not cues:
+        raise ValueError
+    return ''.join(cues).encode()
+
+
+def install():
+    """Keep the extractor's exact episode selection but defer CC I/O until opt-in."""
+    from yt_dlp.extractor.bilibili import BilibiliBaseIE
+
+    def deferred(self, video_id, cid, aid=None):
+        if not cid:
+            return {}
+        params = {'aid': aid} if aid else {'bvid': video_id}
+        url = 'https://api.bilibili.com/x/player/wbi/v2?' + urlencode(dict(params, cid=cid))
+        return {'bili-cc': [dict(url=url, ext='json', cid=str(cid))]}
+
+    BilibiliBaseIE.extract_subtitles = deferred
+
+
+def _bilibili(index, task):
+    raw = media_requests.fetch_bytes(index['url'], task.network, _LIMIT)
+    if raw is None:
+        raise MediaError('fetch_failed')
+    payload = json.loads(raw)
+    if payload.get('code') != 0:
+        raise MediaError('fetch_failed')
+    data = payload['data']
+    if str(data.get('cid', index['cid'])) != index['cid']:
+        raise ValueError
+    tracks = {}
+    for item in (data.get('subtitle') or {}).get('subtitles') or []:
+        if isinstance(item, dict) and item.get('lan') and item.get('subtitle_url'):
+            url = urljoin('https://api.bilibili.com/', item['subtitle_url'])
+            tracks.setdefault(item['lan'], []).append(dict(url=url, ext='bili-json'))
+    if not tracks and data.get('need_login_subtitle'):
+        raise MediaError('fetch_failed')
+    return tracks
+
+
+def _choices(info):
+    """Keep upstream language priorities, including a labelled first-track fallback."""
+    from app.core.subtitles import SUB_ZH, _orig_lang
+    original = _orig_lang(info)
+    tracks = []
+    for group in ('subtitles', 'automatic_captions'):
+        for key, formats in (info.get(group) or {}).items():
+            if not isinstance(key, str) or not isinstance(formats, list):
+                continue
+            formats = [f for f in formats if isinstance(f, dict)]
+            if not formats:
+                continue
+            # Different encodings of one track are alternatives. Prefer a text
+            # representation to a segmented manifest or a player JSON format.
+            fmt = next((f for ext in ('srt', 'vtt') for f in reversed(formats)
+                        if f.get('ext') == ext), formats[-1])
+            code = key.replace('_', '-')
+            automatic = group == 'automatic_captions' or code.lower().startswith('ai-')
+            lang = re.sub(r'(?i)^ai-|-orig$', '', code)
+            if not re.fullmatch('[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}', lang):
+                continue  # Excludes danmaku, live_chat and unsafe file components.
+            query = parse_qs(str(fmt.get('url') or '').partition('?')[2].partition('#')[0])
+            kind = 'automatic' if automatic else 'manual'
+            if 'tlang' in query or fmt.get('translated'):
+                kind = 'translated'
+            tracks.append((dict(language=lang, kind=kind), fmt))
+
+    def rank(track):
+        label, _ = track
+        lang = label['language'].lower()
+        return (('manual', 'automatic', 'translated').index(label['kind']),
+                SUB_ZH.index(lang) if lang in SUB_ZH else len(SUB_ZH),
+                lang != original)
+
+    selected = []
+    for language in ('zh', original):
+        if language:
+            matches = [t for t in tracks if (t[0]['language'].lower().split('-')[0] == language
+                       or language == 'zh' and t[0]['language'].lower() in SUB_ZH)]
+            if matches:
+                selected.append(min(matches, key=rank))
+    if not selected and tracks:
+        selected.append(min(tracks, key=rank))
+    seen = set()
+    for label, fmt in selected:
+        source = (fmt.get('url'), fmt.get('data'))
+        if source not in seen:
+            seen.add(source)
+            yield label, fmt
+
+
+def _read(task, label, track):
+    try:
+        if 'data' in track:
+            raw = track['data'].encode()
+        else:
+            raw = media_requests.fetch_bytes(track['url'], task.network, _LIMIT)
+            if raw is None:
+                return dict(label, status='failed', code='fetch_failed'), None
+        if track.get('ext') == 'bili-json':
+            from yt_dlp.extractor.bilibili import BilibiliBaseIE
+            raw = BilibiliBaseIE().json2srt(json.loads(raw)).encode()
+        return label, _srt(raw)
+    except Exception:
+        return dict(label, status='failed', code='invalid_subtitle'), None
+
+
+def prepare(task):
+    """Fetch before committing the video. Only non-sensitive labels leave this module."""
+    try:
+        results = []
+        info = task.video.info
+        index = (info.get('subtitles') or {}).get('bili-cc')
+        if index and 'cid' in index[0]:
+            info = dict(info, subtitles=_bilibili(index[0], task))
+        for label, track in _choices(info):
+            if task._stop:
+                break
+            results.append(_read(task, label, track))
+        return results or [(dict(status='missing'), None)]
+    except MediaError as exc:
+        return [(dict(status='failed', code=exc.code), None)]
+    except Exception:
+        return [(dict(status='failed', code='invalid_subtitle'), None)]
+
+
+def deliver(task, video, index, label, data):
+    # Keep each published handle alive alongside the video's until the last
+    # sidecar writer stops. A subsequent save can race a move of the first.
+    if data is None:
+        return label, None
+    storage = None
+    try:
+        storage = Storage(video.parent, task.jobs.library.root)
+        if identity(storage.dest) != task.job['owner']:
+            raise MediaError('unsafe_destination')
+        name = f"{video.stem}.{label['language']}.srt"
+        path = storage.folder / 'captions.srt'
+        with os.fdopen(storage.create(path), 'wb') as out:
+            out.write(data)
+
+        def validate(fd):
+            if os.pread(fd, len(data) + 1, 0) != data:
+                raise MediaError('content_changed')
+
+        def record(target, fd, digest):
+            intent = publication(storage.dest, target, fd, digest, label)
+            task.jobs.intent(task.job, intent, subtitle_index=index)
+
+        storage.publish(path, name, validate, record)
+        return label, storage
+    except Exception:
+        if storage and storage.attempted:
+            return dict(label, status='unknown', code='unknown_outcome'), None
+        return dict(label, status='failed', code='save_failed'), None
+    finally:
+        if storage:
+            task.files.storage.resources.callback(storage.close)
+            if not storage.cleanup():
+                task.files.failure = 'ownership_changed'
+
+
+def receipt(label, storage):
+    if storage is None:
+        return label
+    try:
+        return dict(label, **storage.receipt())
+    except MediaError:
+        return dict(label, status='unknown', code='unknown_outcome')

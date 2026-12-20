@@ -305,6 +305,15 @@ class Storage:
                 pass
         raise MediaError('unknown_outcome')
 
+    def receipt(self):
+        import base64
+        self.confirm(for_delivery=True)
+        name, _, stamp = self.published
+        identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
+                        modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
+        return dict(status='delivered', path=str(self.destination / name), identity=identity,
+                    sha256=base64.b64encode(self.published_digest).decode('ascii'))
+
     def cleanup(self):
         try:
             self._location()
@@ -339,9 +348,34 @@ def publication(directory, target, fd, digest, summary):
 
 def reconcile(job, stopped):
     """Inspect the registered candidate only. No rename, chmod, cleanup or retries."""
+    intent = job['intent']
+    plan = intent.get('subtitlePlan')
+    try:
+        receipt = _verify(job, intent, stopped)
+    except (MediaError, OSError):
+        if not plan or stopped.is_set():
+            raise
+        # A missing video prevents history finalization, but the sidecars may
+        # still be identifiable. Keep the whole job available for inspection.
+        receipt = dict(status='failed', code='unknown_outcome')
+    if plan:
+        results = []
+        for track in plan:
+            if 'intent' in track:
+                try:
+                    track = _verify(job, track['intent'], stopped)
+                except (MediaError, OSError):
+                    if stopped.is_set():
+                        raise MediaError('unknown_outcome') from None
+                    track = {key: value for key, value in track.items() if key != 'intent'}
+            results.append(track)
+        receipt['subtitleResults'] = results
+    return receipt
+
+
+def _verify(job, intent, stopped):
     from macos.engine.media_library import identity
     import base64
-    intent = job['intent']
     name = intent['name']
     path = Path(job['directory']) / name
     if Path(name).name != name or name in ('', '.', '..'):

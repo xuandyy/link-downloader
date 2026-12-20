@@ -19,6 +19,8 @@ struct JobRecord: Decodable {
     let deliveredAt, missingSeconds: Double?
     let missingFragments: Int?
     let path: String?
+    let subtitles: Bool?
+    let subtitleResults: [SubtitleResult]?
     let identity: FileIdentity?
     let sha256: Data?
     var destination: DirectoryIdentity? {
@@ -69,6 +71,8 @@ extension WindowSession {
         task.attemptID = record.taskId
         task.basename = record.basename
         task.size = record.size
+        task.subtitles = record.subtitles ?? false
+        task.subtitleResults = record.subtitleResults ?? []
         task.requireRecovery(record.code)
         task.message = record.code.map { advice($0, detail: record.detail) } ?? ""
         switch record.status {

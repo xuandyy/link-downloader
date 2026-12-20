@@ -1,4 +1,4 @@
-"""Process-local adapter for the anonymous, headless upstream media core."""
+"""Process-local adapter for the headless upstream media core."""
 import os
 from pathlib import Path
 import tempfile
@@ -83,9 +83,12 @@ class MediaCore:
             raise MediaError('unsafe_environment')
 
         from app import core, config
-        from macos.engine import media_requests
+        from macos.engine import media_requests, media_subtitles
+        from macos.engine.media_access import AccessStore
+        self.access = AccessStore(loopback_only=loopback_only)
         media_requests.Network.loopback_only = loopback_only
         media_requests.install(core.yt())
+        media_subtitles.install()
         core.folder_cookies = lambda: []
         core.browser_mode_cookies = _disabled
         core.site_logged_in = core.site_cookies_fresh = lambda *a, **kw: False
@@ -134,12 +137,16 @@ class MediaCore:
             self.library.close()
         self.home.cleanup()
 
-    def parse(self, url, network=None):
+    def parse(self, url, network=None, *, access_revision=None):
         from app import core
         from macos.engine.media_requests import Network
         # The GUI parser has no completion callback. Use the same synchronous
         # extractor and quality builder so a playlist has exactly one end.
+        if access_revision is not None:
+            network = Network(access=self.access.lookup(url, access_revision))
         network = network or Network()
+        if network.access:
+            network.access.check_source(url)
         try:
             options = core.base_options(self.settings, core._Logger())
             options.update(playlistend=64, cachedir=False, mac_network=network)
@@ -159,6 +166,9 @@ class MediaCore:
             title = item.get('title') or item.get('id') or 'Media'
             video = core.ParsedVideo(url, item, title, core.platform_name(item),
                                      item.get('duration') or 0, item.get('uploader') or '', choices)
+            video.access = network.access
+            if video.access:
+                video.access.guard(video.title, video.platform, video.uploader, *choices)
             result_id = uuid4().hex
             formats = {uuid4().hex: option for option in choices}
             display = _display(video, result_id, formats)
@@ -166,6 +176,8 @@ class MediaCore:
                 from macos.engine.media_selection import previews
                 for item in display['formats']:
                     item.update(previews(video, formats[item['formatId']]))
+            if video.access:
+                video.access.guard(display)
             yield display, video, formats
 
     def retain(self, result_id, video, formats):
@@ -180,6 +192,14 @@ class MediaCore:
                 raise MediaError('invalid_selection')
             video, _ = self.results[result_id]
             return video.info.get('thumbnail')
+
+    def fetch_cover(self, result_id):
+        from macos.engine.media_requests import fetch_cover
+        with self.lock:
+            if result_id not in self.results:
+                return None
+            video, _ = self.results[result_id]
+        return fetch_cover(video.info.get('thumbnail'), video.access)
 
     def release(self, result_id):
         with self.lock:

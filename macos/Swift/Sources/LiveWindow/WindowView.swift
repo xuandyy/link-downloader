@@ -4,6 +4,7 @@ import LiveSession
 struct WindowView: View {
     @ObservedObject var session: WindowSession
     @ObservedObject var navigation: Navigation
+    @State private var showAccounts = false
     @State private var sidebarVisible = true
 
     private var home: Bool { !navigation.history && !navigation.downloads && session.cards.isEmpty }
@@ -39,6 +40,9 @@ struct WindowView: View {
         .foregroundColor(.ink)
         .buttonStyle(.plain)
         .background(Color.page)
+        .sheet(isPresented: $showAccounts) {
+            AccountsView(session: session)
+        }
         .sheet(isPresented: $navigation.settings) {
             SettingsView(session: session)
         }
@@ -188,6 +192,12 @@ struct WindowView: View {
                 }
             }
             Spacer(minLength: 12)
+            Button { showAccounts = true } label: {
+                Label("网站账号", systemImage: session.accountsUnlocked ? "person.crop.circle" : "lock.circle")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10).contentShape(Rectangle())
+            }
+            .help("登录网站、复查权限或清除本机登录")
             Button { navigation.settings = true } label: {
                 Label("设置", systemImage: "gearshape")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -272,6 +282,16 @@ struct WindowView: View {
                 HStack {
                     Text("回车解析 · Shift + 回车换行").foregroundColor(.hint).font(.callout)
                     Spacer()
+                    if session.accountsUnlocked {
+                        Toggle("使用登录", isOn: $session.useLogin).toggleStyle(.checkbox)
+                            .disabled(session.parsing)
+                            .help("仅解析所属站点时使用。关闭后重新解析可对照匿名结果。")
+                    }
+                    if session.supportsSubtitles {
+                        Toggle("外挂字幕", isOn: $session.saveSubtitles)
+                            .toggleStyle(.checkbox)
+                            .help("新视频任务另存 SRT，优先中文和原语言。仅音频不下载字幕。")
+                    }
                     Button(action: submit) {
                         HStack(spacing: 9) {
                             Text(session.parsing ? "解析中" : "解析")

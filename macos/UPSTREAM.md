@@ -145,3 +145,15 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 按需参考 [KlaraGraff](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/README.md) 继承的 [look00002a-web 移植](https://github.com/KlaraGraff/link-downloader/commit/50ba717db238db4f47c933ceeb6f8489a16ef4e9)。对方沿用 Qt 和 PyInstaller，目标为 Apple Silicon、macOS 15 及以上。本项目保留 SwiftUI、独立 Python 进程和 macOS 13 目标。区分[已发布版本](https://github.com/KlaraGraff/link-downloader/releases/tag/v2.9.2-apple.2)、后续 PR 与本机实测，见[打包和故障案例](TESTING.md#apple-移植案例)。
 
 对方[同步 v2.9.2](https://github.com/KlaraGraff/link-downloader/pull/28)时处理十个冲突文件，包括拆分的界面和媒体核心。参考[补丁表](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/patches/PATCHES.md)与[接口测试](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/tests/test_upstream_contracts.py)的做法，先按 Git 差异核对本项目清单及撤除条件，再验证客户端实际行为。
+
+## Phase 4 登录与字幕对照
+
+2026-12-20 复核 [#69](https://github.com/xuandyy/link-downloader/issues/69)。[最新稳定版 v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)、标签、已有上游引用和个人起点 `4376c16` 的共同祖先均为 `3347acc`。该版有图文、音频选项、处理进度与 Android 长视频修复，未承诺新的登录接口。[开发分支至 7d517bf 的 8 个提交](https://github.com/MoyerZhang-Claude/link-downloader/compare/v2.9.2...7d517bf)涉及镜像工作流、iOS 网盘参数、可执行后缀、浏览器退出与环境钩子，未更换扫码、选轨或加密后端。保留稳定版，未取回引用或同步。无新增依赖或构建迁移。保留上述三处共享补丁及媒体工具链接。新稳定版、认证协议变化、严重下载或凭据故障时重评。
+
+| [两端帮助](../使用文档/功能说明.md#网站登录)与行为 | 已有验证与 Mac 取舍 |
+|---|---|
+| Windows [B 站扫码](../app/bilibili.py)有电视和网页流程，轮询成功会保存。Android [桥接](../android/app/src/main/python/bridge_login.py)默认电视码，另有 WebView。Windows 独立浏览器，Android [站点窗口](../android/app/src/main/java/com/videodl/app/SiteLoginActivity.kt)可检测到登录后自动保存。 | [登录用例](../tools/offline/login.py)覆盖跨站重定向、登录检查、按站预览与导入回退，不能证明 Mac 签名或真实扫码。Mac 采用网页扫码状态与隔离的临时站点会话，网站登录须明确完成，只读取主动选择的文件。取消、失败或迟到结果不改旧值。 |
+| Windows 使用 DPAPI，Android 使用 Keystore。上游可收编原文件，按站检查有有效、失效和[未确认](../app/login_check.py)之分。 | Mac 不迁移或删除原文件，网络故障和无在线检查的站点保留未确认。保护不满足时保留匿名、禁用真实凭据。更换签名必须重验，不采用[其他移植](#klaragraff-的-mac-移植)的文件钥匙串调用作为保护证明。 |
+| [中文与原语言](../app/core/subtitles.py)优先人工，允许来源自动轨，原语言不明不猜，缺少匹配时可回退首条人工轨。Windows [调度器](../app/core/manager.py)支持转换、同目录交付和嵌入，约 30 秒无进展停止等待。Android [附件](../android/app/src/main/python/bridge_extras.py)独立下载，优先 SRT，跳过未完成文件，另存字幕目录。 | [桌面用例](../tools/offline/media.py)覆盖第二轨卡住、同名换入、暂停和取消，[手机用例](../tools/offline/phone.py)覆盖超时保视频及排除半成品。Mac 仅按需交付同目录外挂 SRT，逐轨核对正文、时间、文件身份和回执。不同端的选项和超时机制不使上游测试成为 Mac 交付证明。 |
+
+两端均按源码和离线断言核对，未在 Windows 或 Android 登录实测。回退先退出并保留新资料与待核对文件，旧版仅用独立资料根。正式同步时重验扫码状态、站点检测、重定向授权和字幕转换，并复核新版本能否撤除 Mac 适配。
