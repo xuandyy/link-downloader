@@ -93,3 +93,42 @@ extension WindowSessionTests {
         XCTAssertTrue(s.notice.contains("历史"))
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testUnknownJobOnlyReconcilesByVersionAndKeepsUnknownOnRejection() async throws {
+        let s = try await session("""
+        if method == 'openLibrary':
+            send(id=id, result=dict(version=1, naming='quality'))
+        elif method == 'download':
+            send(id=id, result=dict(jobId='j', taskId='t', version=1))
+            send(event='task', jobId='j', taskId='t', version=2, status='failed', code='unknown_outcome')
+        elif method == 'reconcile':
+            assert p == dict(jobId='j', version=2)
+            if number == 3:
+                send(id=id, error=dict(code='stale_version'))
+            else:
+                send(id=id, result=dict(jobId='j', taskId='check', version=3))
+                send(event='task', jobId='j', taskId='check', version=4, status='delivered', path='/fixture.mp4')
+        else:
+            raise AssertionError()
+        """, persistent: true)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let card = try XCTUnwrap(s.cards.first)
+        s.download(card)
+        try await waitFor { s.tasks.first?.status == .unknown }
+        let unknown = try XCTUnwrap(s.tasks.first)
+        s.retry(unknown)
+        s.reconcile(unknown)
+        s.reconcile(unknown)
+        try await waitFor { s.tasks.first?.status == .unknown && s.notice.contains("更改") }
+        XCTAssertFalse(s.canDownload(card))
+        s.reconcile(unknown)
+        try await waitFor { s.tasks.first?.status == .delivered }
+        XCTAssertEqual(s.tasks.map(\.jobID), ["j"])
+        XCTAssertEqual(s.tasks.first?.attemptID, "check")
+        XCTAssertTrue(s.ready)
+    }
+}

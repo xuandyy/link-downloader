@@ -50,6 +50,7 @@ struct TaskRow: View {
     }
 
     private var status: String {
+        if task.reconciling && task.active && task.status != .cancelling { return "正在核对成品" }
         switch task.status {
         case .submitting: return "正在提交"
         case .accepted: return task.stage == "queued" ? "排队中" : "已受理"
@@ -132,7 +133,14 @@ struct TaskRow: View {
 
     @ViewBuilder
     private var actions: some View {
-        if task.canCancel {
+        if task.status == .unknown {
+            Button("打开原目录") { session.openOriginalDirectory(task) }
+            if task.jobID != nil {
+                Button("重新核对") { session.reconcile(task) }
+                    .buttonStyle(DownloadButtonStyle())
+                    .disabled(!session.ready)
+            }
+        } else if task.canCancel {
             Button("取消") { session.cancel(task) }
                 .buttonStyle(DownloadButtonStyle())
                 .accessibilityLabel("取消" + task.title + " " + task.label)

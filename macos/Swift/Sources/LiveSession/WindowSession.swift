@@ -29,6 +29,7 @@ public enum DownloadStatus: String {
 
 public struct DownloadTask: Identifiable {
     public let id = UUID()
+    public internal(set) var reconciling = false
     public internal(set) var jobID, attemptID, basename: String?
     var version = 0
     public let cardID: UUID
@@ -75,6 +76,7 @@ public final class WindowSession: ObservableObject {
     var requestIDToTask: [Int: UUID] = [:]
     var cancellations: [Int: (UUID, DownloadStatus)] = [:]
     var engineTasks: [String: UUID] = [:]
+    var pendingAttempts: [Int: DownloadTask] = [:]
     var jobsRequest: Int?
     @Published var jobsCursor: String?
     @Published public internal(set) var loadingJobs = false
@@ -146,6 +148,7 @@ public final class WindowSession: ObservableObject {
         duplicate = nil
         batch?.disconnect()
         requestIDToTask.removeAll()
+        pendingAttempts.removeAll()
         engineTasks.removeAll()
         cancellations.removeAll()
         covers.removeAll()
