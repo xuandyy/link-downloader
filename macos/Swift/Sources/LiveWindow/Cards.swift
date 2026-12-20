@@ -31,6 +31,26 @@ struct MediaCard: View {
                         }
                     }
                     .lineLimit(1).font(.callout).foregroundColor(.detail)
+                    if !card.expired, let name = session.basename(card) {
+                        HStack {
+                            TextField("文件名", text: Binding(get: { name }, set: { session.rename(card, to: $0) }))
+                                .accessibilityLabel("本次下载的文件名")
+                            if let ext = card.format?.extension, !ext.isEmpty {
+                                Text("." + ext).foregroundColor(.detail)
+                            } else {
+                                Text("后缀由封装决定").foregroundColor(.hint)
+                            }
+                            if card.customName != nil {
+                                Button("还原") { session.rename(card, to: nil) }.foregroundColor(.info)
+                            }
+                        }
+                        if card.validName {
+                            Text("重名自动编号。全部下载使用默认命名。").font(.caption).foregroundColor(.hint)
+                        } else {
+                            Text("请输入有效的文件名，不能以点开头、包含路径或超过 200 字节。")
+                                .font(.caption).foregroundColor(.red)
+                        }
+                    }
                     Spacer(minLength: 4)
                     HStack(spacing: 12) {
                         if card.expired {

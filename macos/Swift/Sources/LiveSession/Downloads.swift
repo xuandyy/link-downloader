@@ -165,7 +165,7 @@ extension WindowSession {
     }
 
     public func canDownload(_ card: ResultCard) -> Bool {
-        guard ready, !savingSettings, cards.contains(where: { $0.id == card.id && !$0.expired }) else { return false }
+        guard ready, !savingSettings, card.validName, cards.contains(where: { $0.id == card.id && !$0.expired }) else { return false }
         guard let last = latest(card) else { return true }
         return !last.active && last.status != .unknown && last.status != .failed
     }
@@ -177,7 +177,7 @@ extension WindowSession {
         }) {
             duplicate = done
         } else if let identity = prepare(directory) {
-            submit(card, to: directory, identity: identity)
+            submit(card, to: directory, identity: identity, customName: card.customName)
         }
     }
 
@@ -186,7 +186,7 @@ extension WindowSession {
         guard let done = duplicate, var card = cards.first(where: { $0.id == done.cardID }) else { return }
         card.formatID = done.formatID
         guard canDownload(card), let identity = prepare(directory) else { return }
-        submit(card, to: directory, identity: identity)
+        submit(card, to: directory, identity: identity, customName: card.customName)
     }
 
     public func retry(_ task: DownloadTask, directory: URL? = nil) {
@@ -209,12 +209,14 @@ extension WindowSession {
     }
 
     @discardableResult
-    func submit(_ card: ResultCard, to folder: URL, identity: DirectoryIdentity) -> Int? {
+    func submit(_ card: ResultCard, to folder: URL, identity: DirectoryIdentity, customName: String? = nil) -> Int? {
         let id = nextID()
         guard let format = card.item.formats.first(where: { $0.formatId == card.formatID }),
               let selection = card.item.select(formatId: card.formatID),
               send(try? selection.downloadRequest(id: id, directory: folder,
-                                                   expectedDirectory: (identity.device, identity.inode))) else {
+                                                   expectedDirectory: (identity.device, identity.inode),
+                                                   basename: customName?.trimmingCharacters(in: .whitespaces),
+                                                   operationID: library == nil ? nil : UUID().uuidString)) else {
             notice = "未能提交，请重新解析后再试。"
             return nil
         }
@@ -336,6 +338,7 @@ extension WindowSession {
             }
         }
         switch code {
+        case "invalid_name": return "文件名不可用，请缩短名称并移除路径或特殊字符。"
         case "library_busy": return "另一个实例正在使用资料库，请先退出它，再重启引擎。"
         case "library_newer": return "资料库版本较新，请使用新版应用打开。"
         case "library_invalid": return "无法安全读取资料库，请保留原件并检查目录和数据。"

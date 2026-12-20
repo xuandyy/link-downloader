@@ -7,6 +7,15 @@ public struct ResultCard: Identifiable {
     public let item: MediaItem
     public internal(set) var formatID: String
     public internal(set) var expired = false
+    public internal(set) var customName: String?
+    public var format: MediaItem.Format? { item.formats.first { $0.formatId == formatID } }
+    public var validName: Bool {
+        guard let customName else { return true }
+        let name = customName.trimmingCharacters(in: .whitespaces)
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:\\"))
+        return !name.isEmpty && !name.hasPrefix(".") && name.utf8.count <= 200
+            && name.rangeOfCharacter(from: forbidden) == nil
+    }
     public internal(set) var cover: Data?
     let source: String
     let parseID: Int

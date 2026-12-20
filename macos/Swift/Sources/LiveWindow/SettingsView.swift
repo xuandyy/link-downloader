@@ -22,6 +22,11 @@ struct SettingsView: View {
                         }
                     }.padding(10)
                 }.disabled(session.savingSettings)
+                Picker("默认文件名", selection: Binding(get: { session.includesQuality },
+                                                       set: session.useQualityInName)) {
+                    Text("标题 [清晰度]").tag(true)
+                    Text("标题").tag(false)
+                }.pickerStyle(.segmented).disabled(session.savingSettings)
                 Text("设置仅影响新任务。更改后，原文件和已提交的任务仍留在原位置。")
                     .foregroundColor(.secondary)
             }
