@@ -28,7 +28,7 @@ public enum DownloadStatus: String {
 }
 
 public struct DownloadTask: Identifiable {
-    public let id = UUID()
+    public internal(set) var id = UUID()
     public internal(set) var deliveredAt: Date?
     public internal(set) var reconciling = false
     public internal(set) var jobID, attemptID, basename: String?

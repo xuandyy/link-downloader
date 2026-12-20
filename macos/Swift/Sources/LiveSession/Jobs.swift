@@ -108,7 +108,9 @@ extension WindowSession {
 
     public func resume(_ task: DownloadTask, directory: URL? = nil,
                        source: String = "", fromStart: Bool = false) {
-        guard task.canResume, !task.needsRestart || fromStart, !task.needsSource || !source.isEmpty else { return }
+        guard let current = tasks.first(where: { $0.id == task.id && $0.version == task.version }),
+              current.canResume, !current.needsRestart || fromStart,
+              !current.needsSource || !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         var options: [String: Any] = [:]
         if fromStart { options["fromStart"] = true }
         if !source.isEmpty { options["url"] = source }
