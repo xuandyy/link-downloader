@@ -31,8 +31,8 @@ public struct DownloadTask: Identifiable {
     public internal(set) var progress, post, postETA, speed, eta: Double?
     public internal(set) var downloaded, total: Int64?
     public internal(set) var path, stage: String?
-    public var canCancel: Bool { [.accepted, .downloading, .processing].contains(status) }
-    public var active: Bool { canCancel || status == .submitting || status == .cancelling }
+    public var canCancel: Bool { active && status != .submitting && status != .cancelling && stage != "saving" }
+    public var active: Bool { [.submitting, .accepted, .downloading, .processing, .cancelling].contains(status) }
     var receipt: FileIdentity?
     var sha256: Data?
     public internal(set) var canRetry = false

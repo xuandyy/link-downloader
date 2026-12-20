@@ -253,6 +253,13 @@ extension WindowSession {
             task.total = details?.total
             switch task.stage {
             case "queued": task.status = .accepted
+            case "saving":
+                task.status = .processing
+                task.post = nil
+                task.postETA = nil
+            case "verifying" where task.post == nil:
+                task.status = .processing
+                task.postETA = nil
             case "merging", "processing", "verifying": task.status = .processing
             default: task.status = progress >= 1 || post != nil ? .processing : .downloading
             }
