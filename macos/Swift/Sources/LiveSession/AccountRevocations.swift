@@ -21,9 +21,9 @@ struct AccountRevocations {
         return errno == ENOENT ? nil : .unavailable
     }
 
-    mutating func mark(_ site: AccountSite, persist: Bool) {
-        pending.insert(site)
-        guard persist else { return }
+    mutating func mark(_ site: AccountSite) { pending.insert(site) }
+
+    func persist(_ site: AccountSite) {
         guard let directory,
               let fd = try? VaultFile(directory: directory).openDirectory(create: false) else { return }
         defer { close(fd) }
