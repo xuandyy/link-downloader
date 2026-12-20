@@ -403,3 +403,39 @@ media_jobs.Jobs.finish = lost
                 with sqlite3.connect(self.library / 'library.sqlite') as db:
                     self.assertEqual(db.execute('SELECT count(*) FROM history').fetchone()[0],
                                      int(stage in ('renamed', 'after_commit')))
+
+    def test_pause_active_and_queued_then_cancel(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        active, params = self.submit(p, sample)
+        self.assertTrue(sample.started.wait(4))
+        others = []
+        for i in range(3):
+            params['operationId'] = str(i + 3) * 32
+            others.append(self.call(p, 'download', **params)['result'])
+        queued = others.pop()
+        for job in (queued, active):
+            self.assertTrue(self.call(p, 'pause', **job)['result']['accepted'])
+            self.assertIn('error', self.call(p, 'pause', **job))
+        sample.release.set()
+        for job in (queued, active):
+            paused = self.finish(p, job['taskId'])[-1]
+            self.assertEqual(paused['status'], 'paused')
+            self.assertIn('error', self.call(p, 'cancel', **job))
+        for job in others:
+            self.assertEqual(self.finish(p, job['taskId'])[-1]['status'], 'delivered')
+        self.stop(p)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        jobs = self.call(p, 'jobs')['result']['items']
+        self.assertEqual(len(jobs), 2)
+        for job in jobs:
+            self.assertEqual(job['status'], 'paused')
+            result = self.call(p, 'cancel', **job)['result']
+            self.assertEqual(result['job']['status'], 'cancelled')
+        self.assertFalse(self.call(p, 'jobs')['result']['items'])
+        self.assertFalse(list((self.library / '.vd-media').iterdir()))
+        self.assertEqual(len(list(self.dest.iterdir())), 2)
+        self.stop(p)

@@ -348,6 +348,11 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 reply['result'] = core.jobs.page(params)
             except MediaError as exc:
                 error = exc.code
+        elif method in ('pause', 'cancel') and core.jobs:
+            try:
+                reply['result'] = core.jobs.control(core.downloads, params, method)
+            except MediaError as exc:
+                error = exc.code
         elif method == 'cancel':
             if not isinstance(params.get('taskId'), str):
                 error = 'invalid_request'

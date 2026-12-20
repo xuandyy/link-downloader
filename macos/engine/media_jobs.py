@@ -105,6 +105,8 @@ class Jobs:
     def finish(self, ref, event):
         with self.library.transaction() as db:
             job = fetch(db, ref, attempt=True)
+            if 'workspace' in ref:
+                job['workspace'] = ref['workspace']
             if job.get('intent') and event['status'] != 'delivered':
                 event.update(status='failed', code='unknown_outcome', detail='unknown')
             job.update(status=event['status'], version=ref['version'] + 1)
@@ -170,3 +172,29 @@ class Jobs:
             stop.set()
         for _, thread, _ in active:
             thread.join()
+
+    def control(self, downloads, params, method):
+        with self.library.transaction() as db:
+            job = fetch(db, params)
+            if job['status'] == 'active' and params.get('taskId') != job['taskId']:
+                raise MediaError('stale_version')
+            if job['status'] in ('paused', 'failed') and method == 'cancel':
+                job.update(status='cancelled', version=job['version'] + 1)
+                save(db, job)
+            elif job['status'] != 'active':
+                raise MediaError('invalid_task')
+        if job['status'] == 'cancelled':
+            from macos.engine.media_workspace import discard
+            if 'workspace' in job and not discard(self.library.root, job['workspace']):
+                job['code'] = 'ownership_changed'
+            else:
+                with self.library.transaction() as db:
+                    db.execute("UPDATE jobs SET data=NULL WHERE id=? AND status='cancelled'", (job['jobId'],))
+            return dict(accepted=True, job=public(job))
+        with self.lock:
+            check = self.checks.get(job['taskId'])
+            if check and method == 'cancel':
+                check[2].set()
+                return dict(accepted=True)
+        downloads.control(job, method)
+        return dict(accepted=True)

@@ -356,6 +356,7 @@ class Downloads:
         self.extended = False
         self.installed = False
         self.active = {}
+        self.finishing = {}
         self.lock = threading.RLock()
         # Upstream captures the current settings before it launches an expired
         # URL re-extraction on another thread. Keep the snapshot in that copy.
@@ -422,47 +423,86 @@ class Downloads:
             # and completes file operations. 100% can still mean postprocessing.
             storage = task.files.storage
             if task._settled.is_set() and (storage.attempted or task.status in (
-                    core.DONE, core.FAILED, core.CANCELED, core.EXISTS)):
+                    core.DONE, core.FAILED, core.CANCELED, core.EXISTS) or (task.jobs and task.status == core.PAUSED)):
                 self.manager.remove(task)
                 del self.active[task]
-                if storage.attempted:
-                    try:
-                        storage.confirm(for_delivery=True)
-                    except MediaError:
-                        task.files.failure = 'unknown_outcome'
-                if task.files.failure == 'unknown_outcome':
-                    event.update(status='failed', code='unknown_outcome')
-                elif storage.attempted:
-                    # A failed upstream output scan or late cancellation cannot
-                    # undo an exclusive publication verified against its receipt.
-                    name, _, stamp = storage.published
-                    identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
-                                    modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
-                    event.update(status='delivered', path=str(storage.destination / name), identity=identity,
-                                 sha256=base64.b64encode(storage.published_digest).decode('ascii'),
-                                 **media_fragments.summary(task))
-                    if task.files.failure:
-                        event.update(code=task.files.failure)
-                elif task.status == core.CANCELED:
-                    event.update(status="cancelled")
-                    task.files.cleanup()
-                    if task.files.failure == 'ownership_changed':
-                        event.update(code='ownership_changed')
+                done = self.finishing[task] = threading.Event()
+            else:
+                if task.jobs:
+                    event.update(jobId=task.job['jobId'], version=task.job['version'])
+                update(event)
+                return
+
+        try:
+            self._finish(task, storage, event, update)
+        finally:
+            storage.close()
+            with self.lock:
+                self.finishing.pop(task)
+                done.set()
+
+    def _finish(self, task, storage, event, update):
+        if storage.attempted:
+            try:
+                storage.confirm(for_delivery=True)
+            except MediaError:
+                task.files.failure = 'unknown_outcome'
+        if task.files.failure == 'unknown_outcome':
+            event.update(status='failed', code='unknown_outcome')
+        elif storage.attempted:
+            # A failed upstream output scan or late cancellation cannot
+            # undo an exclusive publication verified against its receipt.
+            name, _, stamp = storage.published
+            identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
+                            modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
+            event.update(status='delivered', path=str(storage.destination / name), identity=identity,
+                         sha256=base64.b64encode(storage.published_digest).decode('ascii'),
+                         **media_fragments.summary(task))
+            if task.files.failure:
+                event.update(code=task.files.failure)
+        elif task.jobs and task.status == core.PAUSED:
+            event.update(status='paused')
+        elif task.status == core.CANCELED:
+            event.update(status="cancelled")
+            task.files.cleanup()
+            if task.files.failure == 'ownership_changed':
+                event.update(code='ownership_changed')
+        else:
+            event.update(status='failed', code=task.files.failure or task.network.failure or 'download_failed')
+        if task.jobs and event['status'] in ('paused', 'failed') and not storage.attempted:
+            from macos.engine.media_workspace import snapshot
+            try:
+                task.job['workspace'] = snapshot(storage)
+            except (MediaError, OSError):
+                event.update(status='failed', code='inspect_required')
+        if task.files.extended and event['status'] == 'failed':
+            detail = failure_detail(MediaError(event['code'])) or task.files.detail
+            if detail:
+                event['detail'] = detail
+        if task.jobs:
+            event.update(jobId=task.job['jobId'], version=task.job['version'])
+            try:
+                task.jobs.finish(task.job, event)
+            except MediaError:
+                event.update(status='failed', code='unknown_outcome', version=task.job['version'] + 1)
+        update(event)
+
+    def control(self, ref, action):
+        with self.lock:
+            for task, (key, _) in self.active.items():
+                if not task.jobs or key != ref['taskId']:
+                    continue
+                if task._stop or getattr(task, 'saving', False):
+                    raise MediaError('invalid_task')
+                if action == 'pause':
+                    if task.status not in (core.QUEUED, core.RUNNING) or getattr(task, 'verifying', False):
+                        raise MediaError('invalid_task')
+                    self.manager.pause(task)
                 else:
-                    event.update(status='failed', code=task.files.failure or task.network.failure or 'download_failed')
-                if task.files.extended and event['status'] == 'failed':
-                    detail = failure_detail(MediaError(event['code'])) or task.files.detail
-                    if detail:
-                        event['detail'] = detail
-                storage.close()
-            if task.jobs:
-                event.update(jobId=task.job['jobId'], version=task.job['version'])
-                if event['status'] != 'progress':
-                    try:
-                        task.jobs.finish(task.job, event)
-                    except MediaError:
-                        event.update(status='failed', code='unknown_outcome', version=task.job['version'] + 1)
-            update(event)
+                    self.manager.cancel(task)
+                    _stop_tool(task)
+                return
+        raise MediaError('invalid_task')
 
     def cancel(self, task_id):
         with self.lock:
@@ -487,8 +527,13 @@ class Downloads:
             # Complete the notification here if that callback has not run yet.
             with self.lock:
                 if task in self.active:
-                    if task.status == core.PAUSED and not task.files.storage.attempted:
+                    if not task.jobs and task.status == core.PAUSED and not task.files.storage.attempted:
                         key, update = self.active.pop(task)
                         update(dict(taskId=key, status='failed', code='interrupted'))
                     else:
                         self._updated(task)
+        with self.lock:
+            finalizers = list(self.finishing.values())
+        for done in finalizers:
+            if not done.wait(max(0, deadline - time.monotonic())):
+                raise TimeoutError('Media checkpoint not saved')
