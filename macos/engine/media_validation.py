@@ -7,6 +7,7 @@ import os
 import select
 import stat
 import subprocess
+from time import monotonic
 
 from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
@@ -14,6 +15,25 @@ from macos.engine.media_process import ManagedTool
 # The managed FFmpeg pair supports seekable fd: input. Permit no secondary
 # network/file protocols even if the candidate itself describes other inputs.
 _INPUT = ('-protocol_whitelist', 'fd', '-i', 'fd:')
+
+
+def failure_detail(exc):
+    """Map engine errors to public hints without forwarding tool or network text."""
+    if exc.code == 'invalid_media':
+        reason = exc.details.get('reason')
+        if reason in ('ffmpeg', 'ffprobe'):
+            return 'decode'
+        if reason in ('duration', 'start'):
+            return 'duration'
+        if reason in ('size', 'digest', 'changed'):
+            return 'changed'
+    if exc.code in ('incomplete_media', 'short_range', 'invalid_response', 'range_gap', 'entity_changed'):
+        return 'transfer'
+    if exc.code in ('content_changed', 'ownership_changed', 'short_read'):
+        return 'changed'
+    if exc.code == 'unknown_outcome':
+        return 'unknown'
+    return None
 
 
 def _check_cancelled(cancelled):
@@ -129,6 +149,42 @@ class _TimeRange:
             raise MediaError('invalid_media', reason='duration')
 
 
+class _DecodeProgress:
+    """Estimate decoded time only while every track has a continuous clock."""
+
+    def __init__(self, ranges, duration, header, report):
+        self.ranges = ranges
+        self.report = report
+        self.last = 0
+        self.next_report = monotonic() + .25
+        try:
+            self.total = float(duration or header)
+            if (not math.isfinite(self.total) or self.total <= 0
+                    or header is not None and not abs(float(header) - self.total) <= _TimeRange.tolerance
+                    or any(span.missing_seconds for span in ranges)):
+                self.report = None
+        except (TypeError, ValueError, OverflowError):
+            self.report = None
+
+    def update(self, span, pts, previous_end):
+        if self.report is None:
+            return
+        previous = previous_end if math.isfinite(previous_end) else 0
+        if (not math.isfinite(pts) or abs(pts - previous) > span.tolerance
+                or span.end <= previous_end or span.end > self.total + span.tolerance):
+            if self.last:
+                self.report(None)
+            self.report = None
+            return
+        now = monotonic()
+        if now >= self.next_report:
+            fraction = min(item.end for item in self.ranges) / self.total
+            if self.last < fraction < 1:
+                self.report(fraction)
+                self.last = fraction
+                self.next_report = now + .25
+
+
 def _verify_hash(fd, size, expected, cancelled):
     digest = hashlib.sha256()
     offset = 0
@@ -148,11 +204,12 @@ def _stamp(info):
 
 
 def validate_media(fd, *, container, tracks, duration=None, missing_seconds=0, size=None, sha256=None,
-                   cancelled=lambda: False):
+                   cancelled=lambda: False, progress=None):
     """Check a completed descriptor and restore its position.
 
     Pass the intended final container extension and required stream types.
     An explicitly optional type (e.g. audio?) still undergoes strict decoding.
+    Progress estimates are optional. None withdraws a previous estimate.
     The caller verifies fragment identity, any missing interval and publication.
     """
     candidate = os.fstat(fd)
@@ -172,11 +229,16 @@ def validate_media(fd, *, container, tracks, duration=None, missing_seconds=0, s
                          if isinstance(missing_seconds, dict) else missing_seconds)
             ranges.append(_TimeRange(stream, allowance))
 
+        clock = _DecodeProgress(ranges, duration, metadata['format'].get('duration'), progress)
+
         # Read the muxer's serial reports. Per-encoder reports can interleave
         # partial lines when audio and video are processed concurrently.
         def packet(line):
             index, seconds, size_bytes = line.split()
-            ranges[int(index)].add(float(seconds), int(size_bytes))
+            span, pts = ranges[int(index)], float(seconds)
+            previous_end = span.end
+            span.add(pts, int(size_bytes))
+            clock.update(span, pts, previous_end)
 
         _run('ffmpeg', fd, [
             '-nostdin', '-xerror', '-err_detect', 'explode', '-max_error_rate', '0',

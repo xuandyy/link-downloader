@@ -5,9 +5,10 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from macos.engine.media_core import MediaError, TOOLS
-from macos.engine.media_validation import validate_media
+from macos.engine.media_validation import failure_detail, validate_media
 
 
 class MediaValidationTest(unittest.TestCase):
@@ -23,6 +24,59 @@ class MediaValidationTest(unittest.TestCase):
         with self.assertRaises(MediaError) as error:
             validate_media(fd, container=container, tracks=tracks, **params)
         self.assertEqual(error.exception.code, code)
+        return error.exception
+
+    def test_progress_uses_slowest_track_and_limits_frequency(self):
+        fd = self.media()
+        reports = []
+        now = 0
+
+        def tick():
+            nonlocal now
+            now += .02
+            return now
+
+        # No extractor duration. The MP4 header still provides a usable estimate.
+        with patch('macos.engine.media_validation.monotonic', tick):
+            validate_media(fd, container='mp4', tracks=('video', 'audio'),
+                           progress=lambda value: reports.append((now, value)))
+        self.assertGreater(len(reports), 1)
+        fractions = [value for _, value in reports]
+        self.assertTrue(all(0 < value < 1 for value in fractions))
+        self.assertEqual(fractions, sorted(set(fractions)))
+        for (before, _), (after, _) in zip(reports, reports[1:]):
+            self.assertGreaterEqual(after - before, .25)
+
+    def test_progress_withdrawn_on_timestamp_jump(self):
+        fd = self.media()
+        reports = []
+
+        def run(tool, fd, args, cancelled, parse=None):
+            if tool == 'ffprobe':
+                return json.dumps({'format': {'format_name': 'mp4'},
+                                   'streams': [dict(index=i, codec_type='video', avg_frame_rate='4')
+                                               for i in range(2)]})
+            for line in [b'0 0 100', b'0 0.25 100', b'1 0 100', b'0 0.50 100',
+                         b'0 1.75 100', b'1 1.75 100']:
+                parse(line)
+
+        with patch('macos.engine.media_validation._run', run), patch(
+                'macos.engine.media_validation.monotonic', side_effect=range(100)):
+            for duration in (None, 2):
+                reports.clear()
+                validate_media(fd, container='mp4', tracks=('video',), duration=duration,
+                               progress=reports.append)
+                self.assertEqual(reports, [.125, None] if duration else [])
+
+    def test_only_known_failure_details_leave_the_validator(self):
+        fd = self.media()
+        self.assertEqual(failure_detail(self.rejected(fd, duration=3)), 'duration')
+        self.assertEqual(failure_detail(self.rejected(fd, sha256='0' * 64)), 'changed')
+        self.assertEqual(failure_detail(MediaError('content_changed')), 'changed')
+        self.assertEqual(failure_detail(MediaError('unknown_outcome')), 'unknown')
+        self.assertEqual(failure_detail(MediaError('incomplete_media')), 'transfer')
+        self.assertIsNone(failure_detail(MediaError('invalid_media', reason='private details')))
+        self.assertIsNone(failure_detail(MediaError('private details')))
 
     def test_rejects_text_and_empty_file(self):
         with tempfile.TemporaryFile() as stream:
@@ -53,7 +107,7 @@ class MediaValidationTest(unittest.TestCase):
             '-show_entries', 'packet=pos,size', '-of', 'json', '-i', 'fd:'], stdin=fd, timeout=5))
         packet = packets['packets'][20]
         os.pwrite(fd, bytes(int(packet['size'])), int(packet['pos']))
-        self.rejected(fd)
+        self.assertEqual(failure_detail(self.rejected(fd)), 'decode')
 
     def test_time_range_requires_each_track_after_accounting_for_gaps(self):
         full = self.media()
@@ -69,7 +123,6 @@ class MediaValidationTest(unittest.TestCase):
     def test_cancellation_reaps_blocked_decoder(self):
         from pathlib import Path
         import shlex
-        from unittest.mock import patch
         fd = self.media()
         offset = os.lseek(fd, 7, os.SEEK_SET)
         tools = Path(self.enterContext(tempfile.TemporaryDirectory()))
