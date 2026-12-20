@@ -44,6 +44,7 @@ def _loopback(host):
 
 class Network:
     loopback_only = False
+    probe_hash = None
 
     def __init__(self):
         self.failure = None
@@ -104,6 +105,13 @@ def install(runtime):
 
     class AnonymousRH(RequestsRH):
         def _send(self, request):
+            # GenericIE normally GETs the full resource for its content type.
+            # During re-extraction of a saved direct entity use headers only.
+            if self.network.probe_hash and request.method == 'GET':
+                import hashlib
+                if hashlib.sha256(request.url.encode()).hexdigest() == self.network.probe_hash:
+                    request = request.copy()
+                    request.method = 'HEAD'
             response = super()._send(request)
             read = response.read
             network = self.network

@@ -229,9 +229,9 @@ class _OwnedFiles(TaskFiles):
 
             def prepare(target, fd, expected):
                 intent = publication(self.storage.dest, target, fd, expected, media_fragments.summary(task))
+                # After validation has entered saving, exit drains this
+                # critical section. No pause may strand an unused intent.
                 task.jobs.intent(task.job, intent)
-                if task._stop:
-                    raise MediaError('unknown_outcome')
 
             name = task.basename + path.suffix if task.basename else path.name
             result = self.storage.publish(source, name, validate, prepare if task.jobs else None)
@@ -511,7 +511,8 @@ class Downloads:
         try:
             self._finish(task, storage, event, update)
         finally:
-            storage.close()
+            if not getattr(storage, 'deferred', False):
+                storage.close()
             with self.lock:
                 self.finishing.pop(task)
                 done.set()
@@ -551,7 +552,15 @@ class Downloads:
                 checkpoint = task.files.local or task.files.checkpoint
                 if checkpoint and event['status'] == 'paused':
                     task.job['checkpoint'] = checkpoint
-            except (MediaError, OSError):
+            except (MediaError, OSError) as exc:
+                if event['status'] == 'paused' and getattr(exc, 'code', None) == 'workspace_write':
+                    # Keep the original open handles. A shutdown retry may
+                    # sync them, but must never adopt files from a fresh scan.
+                    storage.deferred = True
+                    task.jobs.defer_sync(task.job, storage, task.files.local or task.files.checkpoint, event)
+                    update(dict(event, status='failed', code='library_write', jobId=task.job['jobId'],
+                                version=task.job['version'] + 1))
+                    return
                 event.update(status='failed', code='inspect_required')
         if task.files.extended and event['status'] == 'failed':
             detail = failure_detail(MediaError(event['code'])) or task.files.detail

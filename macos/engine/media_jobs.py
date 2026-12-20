@@ -37,13 +37,24 @@ def fetch(db, params, *, attempt=False):
     raise MediaError('stale_version')
 
 
+class Stop(threading.Event):
+    # The protocol loop is the sole setter. A timeout or another operation
+    # must not reinterpret an existing stop after the worker returns.
+    reason = None
+
+    def request(self, reason):
+        if not self.is_set():
+            self.reason = reason
+            self.set()
+
+
 class Jobs:
     def __init__(self, library):
         self.library = library
         self.checks = {}
-        self.exiting = False
         self.lock = threading.RLock()
         self.pending = {}
+        self.deferred = {}
         with library.transaction() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS jobs (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, operation TEXT UNIQUE,
@@ -162,7 +173,7 @@ class Jobs:
                 raise MediaError('invalid_task')
             job.update(version=job['version'] + 1, taskId=uuid4().hex, status='active')
             save(db, job)
-        stop = threading.Event()
+        stop = Stop()
         ref = dict(taskId=job['taskId'], jobId=job['jobId'], version=job['version'])
 
         def inspect():
@@ -187,11 +198,10 @@ class Jobs:
         return ref
 
     def stop_checks(self):
-        self.exiting = True
         with self.lock:
             active = list(self.checks.values())
         for _, _, stop in active:
-            stop.set()
+            stop.request('paused')
         deadline = time.monotonic() + 3
         for _, thread, _ in active:
             thread.join(max(0, deadline - time.monotonic()))
@@ -220,7 +230,7 @@ class Jobs:
         with self.lock:
             check = self.checks.get(job['taskId'])
             if check and method == 'cancel':
-                check[2].set()
+                check[2].request('cancelled')
                 return dict(accepted=True)
         downloads.control(job, method)
         return dict(accepted=True)
@@ -264,13 +274,15 @@ class Jobs:
                        started=False, needsConsent=bool(previous or job.get('needsConsent')))
             save(db, job)
         ref = dict(taskId=job['taskId'], jobId=job['jobId'], version=job['version'])
-        stop = threading.Event()
+        stop = Stop()
 
         def launch():
             try:
                 try:
                     from macos.engine.media_requests import Network
                     network = Network()
+                    if checkpoint and not checkpoint.get('local'):
+                        network.probe_hash = checkpoint['requestHash']
                     choices = []
                     for _, video, formats in core.parse(page, network):
                         if stop.is_set():
@@ -278,6 +290,7 @@ class Jobs:
                         for option in formats.values():
                             if selection(video, option, self.library.samples)['selection'] == job['selection']:
                                 choices.append((video, option))
+                    network.probe_hash = None
                     if len(choices) != 1:
                         raise MediaError('selection_changed')
                     video, option = choices[0]
@@ -293,12 +306,12 @@ class Jobs:
                         self.checks.pop(job['taskId'], None)
                     return
                 except MediaError as exc:
-                    code = exc.code
+                    code = ('restart_required' if checkpoint and exc.code == 'parse_failed' else exc.code)
                 except Exception:
                     code = 'parse_failed'
                 event = dict(taskId=job['taskId'], status='failed', code=code)
                 if stop.is_set():
-                    event = dict(taskId=job['taskId'], status='paused' if self.exiting else 'cancelled')
+                    event = dict(taskId=job['taskId'], status=stop.reason)
                 try:
                     self.settle(job, event)
                 except MediaError:
@@ -336,9 +349,13 @@ class Jobs:
                 self.pending[job['jobId']] = (job, event.copy(), False)
             raise
 
+    def defer_sync(self, job, storage, checkpoint, event):
+        with self.lock:
+            self.deferred[job['jobId']] = (job, storage, checkpoint, event.copy(), False)
+
     def unsaved(self):
         with self.lock:
-            keys = set(self.pending)
+            keys = set(self.pending) | set(self.deferred)
             keys.update(ref['jobId'] for ref, _, _ in self.checks.values())
         try:
             with self.library.transaction() as db:
@@ -351,6 +368,17 @@ class Jobs:
         # Repeating shutdown retries only the database transaction. Never
         # repeat a rename. Reopen a published object before recording it.
         from macos.engine.media_storage import reconcile
+        from macos.engine.media_workspace import snapshot
+        for key, (ref, storage, checkpoint, event, reported) in list(self.deferred.items()):
+            if not reported:
+                self.deferred[key] = (ref, storage, checkpoint, event, True)
+                continue
+            ref['workspace'] = snapshot(storage)
+            if checkpoint:
+                ref['checkpoint'] = checkpoint
+            self.finish(ref, event)
+            storage.close()
+            self.deferred.pop(key)
         for key, (ref, event, reported) in list(self.pending.items()):
             if not reported:
                 self.pending[key] = (ref, event, True)
@@ -364,7 +392,7 @@ class Jobs:
                     event = dict(taskId=ref['taskId'], status='failed', code='unknown_outcome')
             self.finish(ref, event)
             self.pending.pop(key)
-        if self.pending:
+        if self.pending or self.deferred:
             raise MediaError('library_write')
         with self.library.transaction() as db:
             if db.execute("SELECT 1 FROM jobs WHERE status='active' LIMIT 1").fetchone():

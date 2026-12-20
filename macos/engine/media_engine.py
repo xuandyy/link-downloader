@@ -318,7 +318,6 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
             except (MediaError, TimeoutError):
                 if not core.jobs:
                     raise
-                core.jobs.exiting = False
                 reply['error'] = dict(code='library_write', jobIds=core.jobs.unsaved())
                 write_frame(replies.fileno(), reply)
                 continue

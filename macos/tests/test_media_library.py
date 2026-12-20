@@ -632,6 +632,8 @@ Jobs.finish = fault
                 patches = [(r['start'], r['end']) for r in sample.requests[marker:]
                            if r['method'] == 'GET' and r['ifRange']]
                 self.assertTrue(patches)
+                self.assertFalse(any(r['method'] == 'GET' and not r['ifRange']
+                                     for r in sample.requests[marker:]), 'unexpected full GET during resume')
                 cursor = 0
                 for lo, hi in sorted(patches + [(lo, hi) for lo, hi, _ in regions]):
                     self.assertEqual(lo, cursor)
@@ -805,3 +807,123 @@ media_fragments._read = hold
         self.stop(p)
         with closing(sqlite3.connect(self.library / 'library.sqlite')) as db:
             self.assertEqual(db.execute("SELECT data FROM jobs WHERE status='cancelled'").fetchall(), [(None,)])
+
+    def test_same_generic_page_cannot_substitute_another_stream(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        first, params = self.submit(p, sample)
+        self.assertTrue(sample.started.wait(4))
+        for i in (2, 3):
+            self.call(p, 'download', **dict(params, operationId=str(i) * 32))
+        queued, _ = self.submit(p, sample, 'multi.html')
+        self.assertTrue(self.call(p, 'pause', **queued)['result']['accepted'])
+        paused = self.finish(p, queued['taskId'])[-1]
+        sample.release.set()
+        page = sample.root / 'multi.html'
+        page.write_text(page.read_text().replace('clip.mp4', 'replacement.mp4'))
+        (sample.root / 'replacement.mp4').write_bytes((sample.root / 'slow.mp4').read_bytes())
+        task = self.call(p, 'continue', jobId=queued['jobId'], version=paused['version'])['result']
+        terminal = self.finish(p, task['taskId'])[-1]
+        self.assertEqual(terminal.get('code'), 'selection_changed')
+        self.stop(p)
+
+    def test_quit_during_committed_intent_finishes_save(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine(injection="""
+import threading
+from macos.engine.media_jobs import Jobs
+from macos.engine.media_core import MediaCore
+intent = Jobs.intent
+start = MediaCore.__init__
+closing = threading.Event()
+def wait(*args):
+    intent(*args)
+    closing.wait(6)
+def setup(self):
+    start(self)
+    stop = self.downloads.manager.pause_for_exit
+    def signal():
+        stop()
+        closing.set()
+    self.downloads.manager.pause_for_exit = signal
+Jobs.intent = wait
+MediaCore.__init__ = setup
+""")
+        self.call(p, 'openLibrary')
+        first, _ = self.submit(p, sample, 'clip.mp4')
+        while self.read(p).get('stage') != 'saving':
+            pass
+        self.stop(p)
+        self.assertEqual(p.events[-1]['status'], 'delivered')
+        self.assertEqual(len(list(self.dest.iterdir())), 1)
+
+    def test_slow_reparse_exit_never_converts_pause_to_cancel(self):
+        from macos.tests.media_samples import MediaSamples
+        import time
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        first, _ = self.submit(p, sample)
+        self.assertTrue(sample.started.wait(4))
+        self.call(p, 'pause', **first)
+        sample.release.set()
+        paused = self.finish(p, first['taskId'])[-1]
+        self.stop(p)
+        marker = self.home / 'parse'
+        release = self.home / 'unblock'
+        again = self.engine(injection=f"""
+from macos.engine.media_core import MediaCore
+import time
+def hold(*args):
+    open({str(marker)!r}, 'xb').close()
+    for _ in range(800):
+        if os.path.exists({str(release)!r}):
+            break
+        time.sleep(.01)
+    return iter(())
+MediaCore.parse = hold
+""")
+        self.call(again, 'openLibrary')
+        ref = dict(jobId=first['jobId'], version=paused['version'])
+        next_job = self.call(again, 'continue', **ref, fromStart=True)['result']
+        deadline = time.monotonic() + 5
+        while not marker.exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+        reply = self.call(again, 'shutdown')
+        self.assertIn(first['jobId'], reply['error']['jobIds'])
+        release.touch()
+        event = self.finish(again, next_job['taskId'])[-1]
+        self.assertEqual(event['status'], 'paused')
+        self.assertTrue(list(self.library.rglob('*.part')))
+        self.stop(again)
+
+    def test_pause_sync_error_is_reported_until_saved(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine(injection="""
+from macos.engine import media_workspace
+from macos.engine.media_core import MediaError
+original = media_workspace.snapshot
+def once(storage):
+    media_workspace.snapshot = original
+    raise MediaError('workspace_write')
+media_workspace.snapshot = once
+""")
+        self.call(p, 'openLibrary')
+        job, _ = self.submit(p, sample)
+        self.assertTrue(sample.started.wait(4))
+        self.assertIn('result', self.call(p, 'pause', **job))
+        sample.release.set()
+        event = self.finish(p, job['taskId'])[-1]
+        self.assertNotEqual(event['status'], 'paused')
+        self.assertIn(job['jobId'], self.call(p, 'shutdown')['error']['jobIds'])
+        self.stop(p)
+        again = self.engine()
+        self.call(again, 'openLibrary')
+        record, = self.call(again, 'jobs')['result']['items']
+        self.assertEqual(record['status'], 'paused')
+        self.stop(again)
