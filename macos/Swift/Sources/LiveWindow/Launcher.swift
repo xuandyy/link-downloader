@@ -3,6 +3,37 @@ import LiveSession
 
 @main
 enum Launcher {
+    static func runtimeRoot(bundleURL: URL, executable: String) throws -> URL {
+        guard bundleURL.pathExtension.lowercased() == "app" else {
+            guard executable == "live-window" else { throw MissingResource(name: "应用包") }
+            return URL.currentDirectory()
+        }
+        let root = bundleURL.resolvingSymlinksInPath().appendingPathComponent("Contents/Resources/Runtime")
+        let manifest = root.deletingLastPathComponent().appendingPathComponent("RuntimeFiles.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let paths = try? JSONDecoder().decode([String].self, from: data), !paths.isEmpty else {
+            throw MissingResource(name: "运行资源清单")
+        }
+        let files = FileManager.default
+        let executables = [".venv-macos/bin/python", "ffmpeg/ffmpeg", "ffmpeg/ffprobe"]
+        for path in executables + paths {
+            let file = root.appendingPathComponent(path, isDirectory: false)
+            var directory: ObjCBool = false
+            guard file.resolvingSymlinksInPath().path.hasPrefix(root.path + "/"),
+                  files.fileExists(atPath: file.path, isDirectory: &directory), !directory.boolValue,
+                  files.isReadableFile(atPath: file.path),
+                  !executables.contains(path) || files.isExecutableFile(atPath: file.path) else {
+                throw MissingResource(name: "运行文件（\(file.lastPathComponent)）")
+            }
+        }
+        return root
+    }
+
+    struct MissingResource: LocalizedError {
+        let name: String
+        var errorDescription: String? { "应用内的\(name)缺失或不可用。请重新构建，或换用完整的应用副本。" }
+    }
+
     enum InvalidArguments: Error { case downloads }
 
     // 本机走查可用临时目录替代系统 Downloads。输错参数必须在启动会话前停止。
@@ -25,7 +56,21 @@ enum Launcher {
         }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        let session = WindowSession(root: URL.currentDirectory(), downloadsFolder: downloads)
+        let root: URL
+        do {
+            root = try runtimeRoot(bundleURL: Bundle.main.bundleURL,
+                                   executable: Bundle.main.executableURL?.lastPathComponent ?? "")
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "无法启动链接解析下载器"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "退出")
+            app.activate(ignoringOtherApps: true)
+            alert.runModal()
+            exit(1)
+        }
+        let session = WindowSession(root: root, downloadsFolder: downloads)
         let delegate = WindowDelegate(session: session)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
@@ -132,6 +177,23 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         navigation.downloads = true
     }
 
+    static var credits: NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineSpacing = 3
+        let credits = NSMutableAttributedString(
+            string: "个人 Mac 适配 · xuandyy\n原作者 · MoyerZhang-Claude\n",
+            attributes: [.foregroundColor: NSColor.labelColor, .paragraphStyle: style])
+        let source = URL(string: "https://github.com/MoyerZhang-Claude/link-downloader")!
+        credits.append(NSAttributedString(string: "上游开源项目（GPL-3.0）",
+                                          attributes: [.link: source, .paragraphStyle: style]))
+        return credits
+    }
+
+    @objc func showAbout() {
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "链接解析下载器", .credits: Self.credits])
+    }
+
     private func installMenus() {
         let bar = NSMenu()
         func menu(_ title: String) -> NSMenu {
@@ -142,6 +204,8 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return menu
         }
         let app = menu(window.title)
+        app.addItem(withTitle: "关于链接解析下载器", action: #selector(showAbout), keyEquivalent: "").target = self
+        app.addItem(.separator())
         app.addItem(withTitle: "隐藏链接解析下载器", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(withTitle: "退出链接解析下载器", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
