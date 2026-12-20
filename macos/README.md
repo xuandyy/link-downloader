@@ -2,14 +2,20 @@
 
 ## 当前交接
 
-**[Phase 3 任务、恢复与设置](specs/03-tasks.md#验收记录)已验收并合入个人 `codex/macos`。** Finder 本机版保持 `36ad1e4`，阶段集成代码为 `1cf47e7`。后续源码已完成[测试提速与覆盖复核](#测试提速与覆盖复核)。上游仍为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项子任务。
+**[Phase 4 登录、授权画质与外挂字幕](specs/04-login-subtitles.md)已完成规划，尚未实施。** 维护者确认了[三个验证入口](specs/04-login-subtitles.md#testing-decisions)、16 项拆分和直接依赖，授权发布工单、规格与交接。[父单 #68](https://github.com/xuandyy/link-downloader/issues/68) 链接固定版本。负责人、状态和依赖以 [GitHub 里程碑](https://github.com/xuandyy/link-downloader/milestone/7)及原生关系为准。
+
+**已验收基线**　[Phase 3](specs/03-tasks.md#验收记录) 已合入个人 `codex/macos`。Finder 本机版为 `36ad1e4`，阶段集成代码为 `1cf47e7`，[测试提速与覆盖复核](#测试提速与覆盖复核)后规划基线为 `b02d0c5`。上游基线为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项已验收子任务。
 
 - **现在能用**　匿名解析、选格式、设置默认目录与文件名、下载、暂停、继续、取消和重试。关窗继续，退出保存，重开后手动恢复。从历史打开或定位实际成品，清记录保留文件。
 - **还有限制**　可核实的直链能补缺口，其他来源可能要补链或确认重新下载。暂不支持跨卷交付。小红书样本未解析成功。登录、字幕和网盘仍属后续阶段，详见 [M2 路线图](ROADMAP.md#走到-m2)。
 
 ## 维护者下一步
 
-**无需操作。停在 Phase 3。** 维护者批准 A–E 和操作 1–6 后，[另行委托领队验收](specs/03-review.md#验收人变更)。领队已通过 Computer Use 完成 Finder 实包验收。今后由领队自行完成能在授权内执行的验收，详见[协作规则](../AGENTS.md#交付)。是否启动 Phase 4 由维护者另定。
+**在新对话授权 Phase 4 实施后，由 Codex 领队推进整批。** 建单不授予真实账号、私人样本、系统设置或正式同步权限。按[协作规则](../AGENTS.md#交付)由领队用 Computer Use 完成可自行操作的验收。Phase 3 无需重复亲验。
+
+- 先按[上游手册](UPSTREAM.md#何时同步)完成 [#69 基线评估](https://github.com/xuandyy/link-downloader/issues/69)。另外三项没有工单前置，分别为 [#70 隔离钥匙串](https://github.com/xuandyy/link-downloader/issues/70)、[#75 虚构授权下载](https://github.com/xuandyy/link-downloader/issues/75)和 [#77 外挂 SRT](https://github.com/xuandyy/link-downloader/issues/77)。接手时重查状态、负责人和阻塞关系。
+- 获准后，前置行为进入阶段候选并验收，或评估已有可复核结论时，记录原依赖、证据和版本，解除相应阻塞。所有前置满足后才能领取，发生回归则恢复阻塞。待集成保留开放状态。
+- [#83 独立应用验收](https://github.com/xuandyy/link-downloader/issues/83)和 [#84 集成收尾](https://github.com/xuandyy/link-downloader/issues/84)汇总整阶段结果。实际账号或样本未验时单列影响。达到授权停止点后不自动启动 Phase 5 或发布。
 
 [使用本机版](#使用-phase-3-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [源码目录](#架构与源码入口) · [验收与回退](#phase-3-验收与集成) · [M1 原包](#重看-phase-2c-独立应用)
 

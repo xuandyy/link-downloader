@@ -24,6 +24,8 @@
 
 按已批准规格、对应 Issue 和维护者后续决定验收。Phase 1 协议与 CLI 沿用[原规格](specs/01-media-engine-integration.md)，调整处按[重验决定](specs/01-file-safety-draft.md)。[对照上游两端](UPSTREAM.md#行为对齐与差异评估)要区分承诺、行为与断言。上游缺测或有同样缺陷仍须满足既定要求。
 
+[Phase 4 验证入口](specs/04-login-subtitles.md#testing-decisions)沿用窗口会话、引擎与文件、独立应用。下文的匿名样本用于回归。钥匙串与账号另按[凭据保护要求](specs/04-login-subtitles.md#implementation-decisions)验证，分别记录隔离身份和实际交付身份能证明的行为。取证避开二维码、认证画面和账号资料。
+
 探索时记录谁能触发、所需权限、实际损失与未证实部分。人为控制时序可以重现真实损害，不能据此推算日常发生率。已有要求内的缺陷直接补回归。若引入新的威胁假设，先说明日常触发的可能性和长期验证成本，按[决策规则](../AGENTS.md#产品基准与决策)确认后才增加验收要求。
 
 ### 先确定验证什么
