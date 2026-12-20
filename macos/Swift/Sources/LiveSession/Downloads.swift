@@ -379,6 +379,7 @@ extension WindowSession {
         case let .failed(taskID, code), let .cancelled(taskID, code):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
+            if let results = details?.subtitleResults { tasks[i].subtitleResults = results }
             if case .cancelled = event, code == nil, !tasks[i].reconciling {
                 tasks[i].status = .cancelled
                 reportDownload(tasks[i])

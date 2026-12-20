@@ -35,3 +35,28 @@ extension WindowIntegrationTests {
         XCTAssertFalse(repeated)
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testAccountsReopenLockedAndAnonymousWindowRemainsUsable() async throws {
+        let first = try await launch(persistent: true)
+        let phrase = UUID().uuidString
+        let empty = await first.accounts.lockState
+        XCTAssertEqual(empty, .empty)
+        try await first.accounts.create(passphrase: phrase, confirmation: phrase)
+        await first.refreshAccounts()
+        XCTAssertTrue(first.accountsUnlocked)
+        XCTAssertEqual(first.accountStates[.bilibili], .signedOut)
+        await withCheckedContinuation { continuation in first.shutdown { continuation.resume() } }
+        let second = try await connect(persistent: true)
+        await second.refreshAccounts()
+        XCTAssertFalse(second.accountsUnlocked)
+        let locked = await second.accounts.lockState
+        XCTAssertEqual(locked, .locked)
+        let card = try await parse("clip.mp4", in: second)
+        XCTAssertNil(card.revision)
+        try await second.accounts.unlock(passphrase: phrase)
+        await second.refreshAccounts()
+        XCTAssertTrue(second.accountsUnlocked)
+    }
+}

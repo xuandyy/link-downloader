@@ -117,11 +117,24 @@ public final class WindowSession: ObservableObject {
     @Published public internal(set) var settingsMessage = ""
     var presentFile: (URL, Bool) -> Bool = WindowSession.showFile
     var checkingFiles: [UUID: Task<Bool, Never>] = [:]
-    let grants = SessionGrants()
+    let grants: SessionGrants
+    public let accounts: SiteAccounts
+    @Published public internal(set) var accountStates: [AccountSite: AccountStatus] = [:]
+    @Published public internal(set) var accountsUnlocked = false
+    @Published public var useLogin = true
+    @Published public private(set) var supportsGrants = false
+    private var resolvingAccount: Task<Void, Never>?
     var parseRevision: UUID?
     let root: URL
     public init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil,
                 library: URL? = nil, allowLoopbackSamples: Bool = false) {
+        let grants = SessionGrants()
+        self.grants = grants
+        let storage = library.map { $0.deletingLastPathComponent()
+            .appendingPathComponent($0.lastPathComponent + ".accounts", isDirectory: true) }
+        self.accounts = SiteAccounts(directory: storage, verify: { site, cookies in
+            await LoginService.verify(site, cookies)
+        }, didRevoke: { site, version in grants.revoke(site.rawValue, version) })
         self.library = library
         self.allowLoopbackSamples = allowLoopbackSamples
         self.root = root
@@ -201,6 +214,9 @@ public final class WindowSession: ObservableObject {
     }
 
     private func stopped() {
+        resolvingAccount?.cancel()
+        resolvingAccount = nil
+        supportsGrants = false
         grants.attach(nil)
         connection = nil
         ready = false
@@ -270,7 +286,7 @@ public final class WindowSession: ObservableObject {
     public func reparse(_ card: ResultCard) {
         guard ready, !parsing, cards.contains(where: { $0.id == card.id && $0.expired }) else { return }
         discarded = false
-        begin(card.source)
+        resolveAccount(card.source)
     }
 
     func begin(_ url: String, revision: UUID? = nil) {
@@ -313,7 +329,41 @@ public final class WindowSession: ObservableObject {
             finishParsing(code: code ?? "invalid_request")
             return
         }
-        begin(url)
+        resolveAccount(url)
+    }
+
+    private func resolveAccount(_ url: String) {
+        guard accountsUnlocked, useLogin, let host = URL(string: url)?.host,
+              let site = AccountSite.forHost(host), let state = accountStates[site],
+              state != .signedOut, state != .clearFailed else { begin(url); return }
+        guard supportsGrants else {
+            notice = "引擎不支持登录，请关闭使用登录后匿名解析。"
+            return
+        }
+        parsing = true
+        resolvingAccount = Task {
+            let grant = await accounts.authorization(site)
+            var installed = false
+            if let grant, !Task.isCancelled { installed = await grants.install(site.rawValue, grant) }
+            guard !Task.isCancelled, ready else { return }
+            parsing = false
+            guard !discarded else { return }
+            guard installed, let grant else {
+                notice = "本站登录暂不可用。请复查登录，或关闭使用登录后匿名解析。"
+                return
+            }
+            begin(url, revision: grant.version)
+        }
+    }
+
+    public func refreshAccounts() async {
+        var states = [AccountSite: AccountStatus]()
+        let available = await accounts.lockState == .unlocked
+        if available {
+            for site in AccountSite.allCases { states[site] = await accounts.status(site) }
+        }
+        accountsUnlocked = available
+        accountStates = states
     }
 
     public func select(_ card: ResultCard, formatID: String) {
@@ -356,7 +406,8 @@ public final class WindowSession: ObservableObject {
                 connection?.finish()
                 return
             }
-            if capabilities.contains("sessionGrantsV1") { grants.attach(connection?.channel) }
+            supportsGrants = capabilities.contains("sessionGrantsV1") && connection?.channel != nil
+            if supportsGrants { grants.attach(connection?.channel) }
             supportsSubtitles = capabilities.contains("subtitlesV1")
             notice = "正在读取任务资料…"
             connection?.write(Data(#"{"id":18,"method":"openLibrary","params":{}}"#.utf8))
