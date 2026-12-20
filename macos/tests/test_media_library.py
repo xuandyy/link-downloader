@@ -251,3 +251,26 @@ os.fstat = other_volume
             self.assertEqual(library.settings(), saved)
             self.assertEqual(library.db.execute('SELECT * FROM preferences').fetchall(),
                              copy.execute('SELECT * FROM preferences').fetchall())
+
+    def test_names_and_collisions(self):
+        from macos.tests.media_samples import MediaSamples
+        from uuid import uuid4
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        item = self.parse(p, sample.url('clip.mp4'))
+        fmt = item['formats'][0]
+        self.assertIn('[', fmt['basenameQuality'])
+        self.assertNotIn('[', fmt['basenameTitle'])
+        self.assertEqual(fmt['extension'], 'mp4')
+        def submit(name):
+            return self.call(p, 'download', **self.directory(), resultId=item['resultId'],
+                             formatId=fmt['formatId'], basename=name, operationId=str(uuid4()))
+        for name in ('', '.', '..', '../other', 'a:b', 'a\nb', '文' * 67, ' '):
+            self.assertEqual(submit(name)['error']['code'], 'invalid_name')
+        (self.dest / '试片.mp4').write_bytes(b'keep')
+        tasks = [submit('试片')['result']['taskId'] for _ in range(2)]
+        paths = {Path(self.finish(p, task)[-1]['path']) for task in tasks}
+        self.assertEqual({path.name for path in paths}, {'试片 (2).mp4', '试片 (3).mp4'})
+        self.assertEqual((self.dest / '试片.mp4').read_bytes(), b'keep')
+        self.stop(p)

@@ -173,7 +173,7 @@ class _OwnedFiles(TaskFiles):
                 source = self.storage.folder / (uuid4().hex + path.suffix)
                 self.mux(task, [path], source, ['-map', '0:a:0'] if tracks == ('audio',)
                          else ['-map', '0:v:0', '-map', '0:a:0?'])
-            result = self.storage.publish(source, path.name, validate)
+            result = self.storage.publish(source, task.basename + path.suffix if task.basename else path.name, validate)
             task.filepath = task._expected_name = str(result)
             self.storage.confirm()
             self.cleanup()
@@ -346,7 +346,7 @@ class Downloads:
 
         self.manager = _Manager(current_settings, self._updated, lambda *args: None)
 
-    def start(self, video, option, directory, task_id, update, expected=None):
+    def start(self, video, option, directory, task_id, update, expected=None, name=None):
         folder = Path(directory)
         try:
             usable = folder.is_absolute() and folder.is_dir() and os.access(folder, os.W_OK | os.X_OK)
@@ -365,6 +365,7 @@ class Downloads:
                 raise MediaError('busy')
             task.files = _OwnedFiles(str(folder))
             task.files.extended = self.extended
+            task.basename = name
             # The folder may have changed since the window captured the selection.
             if expected is not None:
                 store = task.files.storage

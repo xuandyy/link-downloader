@@ -97,7 +97,7 @@ class MediaCore:
         from macos.engine.media_download import Downloads
         self.downloads = Downloads(self.settings)
 
-    def download(self, result_id, format_id, directory, task_id, update, expected=None):
+    def download(self, result_id, format_id, directory, task_id, update, expected=None, params=None):
         try:
             with self.lock:
                 video, formats = self.results[result_id]
@@ -109,7 +109,11 @@ class MediaCore:
             alias = TOOLS / (name + '.exe')
             if not tool.is_file() or not os.access(tool, os.X_OK) or not alias.is_file() or not alias.samefile(tool):
                 raise MediaError('missing_tool', tool=name)
-        self.downloads.start(video, option, directory, task_id, update, expected)
+        name = None
+        if self.library:
+            from macos.engine.media_selection import basename
+            name = basename(video, option, params, self.library.settings()['naming'])
+        self.downloads.start(video, option, directory, task_id, update, expected, name)
 
     def cancel(self, task_id):
         self.downloads.cancel(task_id)
@@ -152,7 +156,12 @@ class MediaCore:
                                      item.get('duration') or 0, item.get('uploader') or '', choices)
             result_id = uuid4().hex
             formats = {uuid4().hex: option for option in choices}
-            yield _display(video, result_id, formats), video, formats
+            display = _display(video, result_id, formats)
+            if self.library:
+                from macos.engine.media_selection import previews
+                for item in display['formats']:
+                    item.update(previews(video, formats[item['formatId']]))
+            yield display, video, formats
 
     def retain(self, result_id, video, formats):
         with self.lock:
