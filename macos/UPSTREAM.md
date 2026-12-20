@@ -16,6 +16,17 @@ Mac 确需偏离时，在对应设计或补丁记录中写明理由、影响范�
 
 明显超出上游保护范围、显著增加复杂度、改变权限模型或引入长期基础设施时，说明现实触发条件、用户损失、必要性、更简单的替代方案、实施与维护成本、验证和回退条件。可在现有设计或审查记录中说明。需事先确认的事项见[开发入口](../AGENTS.md#产品基准与决策)。
 
+## KlaraGraff 的 Mac 移植
+
+[KlaraGraff 的移植版](https://github.com/KlaraGraff/link-downloader/tree/v2.9.2-apple.2)提供平台案例。同步来源仍只有原作者。对方 Mac 版沿用 Qt 桌面界面，使用 PyInstaller，目标为 Apple Silicon、macOS 15 及以上。这里保留 SwiftUI、独立 Python 进程和 macOS 13 目标。引用时区分[已发布版本](https://github.com/KlaraGraff/link-downloader/releases/tag/v2.9.2-apple.2)、后续 PR 和本项目实测。打包与故障案例见[测试手册](TESTING.md#apple-移植案例)。
+
+对方[同步 v2.9.2](https://github.com/KlaraGraff/link-downloader/pull/28)时处理了十个冲突文件，包括上游拆分后的界面和媒体核心。参考其[补丁表](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/patches/PATCHES.md)和[接口测试](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/tests/test_upstream_contracts.py)，同步时重点核对两件事。
+
+1. 用[同步前](#同步前)的差异命令找出 Mac 目录外的修改，区分协作文件和共享补丁。对照[共享源码修改清单](#共享源码修改清单)，说明仍需保留的行为、冲突处理与撤除条件。以 Git 差异为准，沿用同一份清单。
+2. 上游移动或改名函数时，先找出 Mac 绑定到哪个调用点，再用[实际客户端](#媒体引擎适配复核)验证。优先检查在运行时被替换的函数。即使参数名没变，仍需验证任务结果、成品和进程退出。
+
+例如原作者已合入 [#62 工具名称适配](https://github.com/MoyerZhang-Claude/link-downloader/pull/62)。采用包含该改动的稳定版时，一起复核 [工具安装](media_tools.py)、[引擎预检](media_core.py)和包内资源定位。确认不依赖兼容链接也能发现工具、合并、核验及正确拒绝缺件，再移除对 `.exe` 链接的要求。保留固定版本与校验值。
+
 ## 何时同步
 
 | 触发条件 | 处理方式 |
@@ -47,6 +58,8 @@ git rev-list --left-right --count "origin/main...$target"
 git log --oneline codex/macos..origin/codex/macos
 git log --oneline "codex/macos..$target"
 git diff --stat "codex/macos...$target"
+# 反向查看共同基线以来的本地改动，排除 Mac 专属目录和历史归档
+git diff --name-only "$target"...codex/macos -- . ':(exclude)macos/**' ':(exclude)docs/macos-review/**'
 ```
 
 核对目标提交与发布记录一致、属于上游历史。若标签冲突、任一计数左边非零或个人远端有未整合提交，先核实差异，禁止强制覆盖。目标已在个人开发分支中则无需再次合并。需要额外核对 Android 版本基线时，按目标提交的 `tools/android_baseline.json` 获取上一版标签。即使 Git 合并无冲突，也要检查行为，特别留意测试和发布工作流。
@@ -81,7 +94,9 @@ git diff --cached --check
 若分支已存在，先查上次进度。冲突按行为逐项解决，只暂存核对过的文件。核对作者、提交者及合并范围后，先在临时分支保留原始合并提交。适配补丁先复现失败，单独提交并登记，避免混入上游合并记录。
 
 ```sh
-git commit -m "Merge upstream $tag into the macOS development line"
+git commit -m "Merge upstream $tag into the macOS development line" &&
+# 与目标版本对照，核实合并后的共享差异
+git diff --name-only "$target" HEAD -- . ':(exclude)macos/**' ':(exclude)docs/macos-review/**'
 ```
 
 在临时分支重跑快速和完整检查，核对 [Mac 测试](TESTING.md) 的独立汇总。普通改动沿用原环境，依赖变化时保留旧环境，用独立干净环境验证新组合。对比具体用例、关键成功标记、跳过原因及正式构建标签。记录实际联合结果、接口影响和未验证项，更新交接。确认无新增退化、没有未提交修改后再集成。
@@ -105,9 +120,9 @@ git status -sb
 - [系统代理快照](media_proxy.py)经下载任务的设置副本传入 `base_options` 和 `extract`，包括后台刷新与分段重试。用[受控代理测试](test_media_network.py)核对每跳目的地、匿名请求头和代理变化。复核上游 `_reparse` 恢复旧标题和编号前的作品与选轨核对，防止失效后把其他作品交给原任务。
 - 分享文案先检查原始网址的账号部分，再复用 [extract_urls](../app/core/links.py)。同步时检查[输入和回执](test_window_protocol.py)及[真实窗口联验](Swift/Tests/LiveSessionTests/WindowIntegrationTests.swift)，确认重复链接、格式编号、原目录与打开成品的身份仍一致。
 - 配置导入前的旧资料探测、凭据后端、浏览器读取和运行时更新入口。用虚构资料验证没有扫描或明文降级。
-- `DownloadManager` 的工作线程、`_settled`、`vd_cancel_http` 与文件清单。上游允许本地合并让出下载位，交付和停止都必须等文件操作结束。
+- `DownloadManager` 的工作线程、`_settled`、`vd_cancel_http` 与文件清单。上游允许本地合并让出下载位，交付和停止都必须等文件操作结束。复查 `_finish` 在成品发布后重扫路径的行为。清单为空时按 [Mac 发布回执](media_storage.py)和实际落点判断，禁止误报可直接重试的失败。
 - yt-dlp 的 `FileDownloader.sanitize_open`、`try_rename`、`FFmpegMergerPP.run` 及工具进程启动。检查分片和重试是否绕过文件身份核验，检查合并期间替换输入、停读和进程强退。
-- 对照[分片策略](../app/fragfix.py)与[相关用例](../tools/offline/fragments.py)，复核有限缺片的判定、终态提示和补齐后的提示清除。检查 Python 与 Swift 两端能否按[交付决定](specs/01-file-safety-draft.md#已确认的媒体交付决定)区分完整交付和带缺片提示的交付。
+- 对照[分片策略](../app/fragfix.py)与[相关用例](../tools/offline/fragments.py)，复核有限缺片的判定、终态提示和补齐后的提示清除。升级 yt-dlp 时用[变长 HLS 样本](test_media_fragments.py)核对初始化段、片序和清单时长。另查过滤广告后片序与时长能否一一对应。按[交付决定](specs/01-file-safety-draft.md#已确认的媒体交付决定)分别验证用户看到的估算和每轨实际允许的缺口。
 - 以安全恢复上游直链多连接为目标。Mac 通过 [HttpFD 适配](media_transfer.py)校验强实体标识与区间，保留上游多连接资格判断。继续避免 `FastHttpFD` 按文件名删除的回退。用回环请求证明多连接确实生效，核对资源一致性、分段区间覆盖和整物摘要。在 Range 探测时换入临时文件，验证回退、断流重试和取消都保留换入物，再复核多任务并发。
 
 - 内核升级时复查 [RequestsRH](media_requests.py) 逐跳检查及匿名临时会话、[FragmentFD](media_fragments.py) 的 HLS 初始化段和 DASH 编号、[文件适配](media_download.py) 的 `fd:` 输入输出与 [Darwin 排他发布](media_storage.py)。工具版本变化还要验证 [ffprobe 与严格解码](media_validation.py) 的每轨时间和格式，以及 [工具进程组](media_process.py) 在引擎退出、进程继承写入者和并发取消时的寿命。

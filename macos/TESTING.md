@@ -35,6 +35,21 @@ swift build --package-path macos/Swift --product media-cli
 - [协议](test_window_protocol.py)和[网络](test_media_network.py)覆盖输入边界、超时、显示字段及逐跳选路。旧回环测试通过 `VD_MEDIA_LOOPBACK_ONLY=1` 限制媒体请求，受控代理测试只替换系统配置和解析测试主机的入口。不得把真实系统代理、个人资料或公网样本带入日常回归。
 - 正式阶段在同一候选运行 `./macos/check full`。按 [B14](https://github.com/xuandyy/link-downloader/issues/41) 留存独审与首败证据，修复后复验再按 [B15](https://github.com/xuandyy/link-downloader/issues/42) 授权试真实网页。只有维护者可以确认亲验通过。
 
+### Apple 移植案例
+
+以下是从 [KlaraGraff 的 Mac 移植](UPSTREAM.md#klaragraff-的-mac-移植)整理的测试思路，按对应阶段取用。阶段范围和验收仍看批准的规格。对方的发布说明、构建成功和本机亲验分别记录。
+
+| 何时用 | 值得复用的场景 | 在本项目如何验证 |
+|---|---|---|
+| 2C · 运行资源 | [打包清单](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/build_mac.spec)记录依赖版本，显式收集动态导入、证书和数据文件 | 对照实际用到的 yt-dlp 模块及证书资源。把应用移出项目，路径含中文和空格，限制搜索路径后做一次真实合并。确认解释器、工具监护、FFmpeg 和 ffprobe 都来自应用包。在副本中移走必需工具，应明确报缺件。 |
+| 2C · 应用与退出 | [已安装应用测试](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/uitests/README.md)每次使用独立数据目录 | 选用独立的应用标识，避免与同名移植版混淆。从 Finder 启动最终应用。关窗后任务应继续，从 Dock 回到同一会话。下载同名副本后核对 Finder 实际选中的文件。按 ⌘Q 后同时检查窗口、引擎和工具进程。保留 [C05 真实网页亲验](https://github.com/xuandyy/link-downloader/issues/47)。 |
+| 2C 通知、Phase 3 恢复 | [通知异常与启动中退出](https://github.com/KlaraGraff/link-downloader/pull/60)曾导致队列只保留一部分，成品仍在磁盘 | 通知被拒或发送失败不能改变任务结果。通知不含标题、路径或链接。实现持久化后，用失败和暂停各一项，分别在加载前、只恢复一项、通知失败后退出再启动，核对任务没有被空表或部分列表覆盖。 |
+| Phase 4 · 登录 | [钥匙串读取](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/mac_native.py#L43-L68)区分首次使用和暂时不可读 | 先用虚构资料和替身分别模拟条目不存在、拒绝、锁定。后两种情况下保留旧资料，恢复访问后仍可读取。应用标识、资料目录和钥匙串服务名与其他移植版分开。 |
+| Phase 5 · 网盘 | [网盘引擎启动适配](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/bootstrap.py#L115-L127)区分开发目录和应用包 | 沿用 Swift 直连 Go 的设计。在独立应用副本中移走网盘引擎，确认没有借用开发目录下的程序。用虚构账号检查凭据不可用时的提示和日志，核对媒体任务仍能独立运行。 |
+| 评估移动卷时 | [后续 PR #58](https://github.com/KlaraGraff/link-downloader/pull/58)模拟了文件系统不支持排他操作，未验证真实 exFAT 卷 | 复用中断、编号冲突、同名换入的反例。沿用本项目的排他发布要求，无法保证安全交付时拒绝。模拟故障与真实卷结果分列。 |
+
+构建时使用专属输出目录。[对方的脚本](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/package.sh#L17-L49)有图标留边和生成多尺寸资源的示例，但会清空整个 `build/` 和 `dist/`，直接运行会波及本地验收资料。其[自检入口](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/main_mac.py#L38-L82)会读取浏览器资料并调用凭据后端。这里继续使用匿名引擎和临时样本。
+
 ## 测试要求的依据
 
 正式验收以已批准的阶段规格、对应 Issue 的验收条件及维护者明确决定为据。对照[上游两端](UPSTREAM.md#行为对齐与差异评估)时，分清公开承诺、实际行为和测试断言。上游缺少用例或存在相同缺陷，不免除已有要求。

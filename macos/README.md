@@ -2,13 +2,17 @@
 
 ## 当前交接
 
-**Phase 2B 真实窗口已由维护者验收，并合入本地 `codex/macos`。** 验收代码为 `d49b562`，长期分支快进至含冻结记录的 `0261922`。后续仅修正退出测试并更新交接。本批未推送，未变更远端任务。`main` 仍跟随上游。[范围与验收](specs/02-m1.md) · [父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) · [阶段任务](https://github.com/xuandyy/link-downloader/milestone/4) · [本批核验](#phase-2b-候选核验)
+**Phase 2B 已验收，后续两项修复已在 `codex/macos` 通过完整回归。** 维护者验收的真实窗口为 `d49b562`。后续提交包括[交付回执](https://github.com/xuandyy/link-downloader/commit/7a140cb3c3f5f42649937d314922001388fd5ebd)、[变长 HLS 核验](https://github.com/xuandyy/link-downloader/commit/42b26f9782da2495fed74a98606ff2ef377116f4)和[关键回归登记](https://github.com/xuandyy/link-downloader/commit/6fb5eff8ac1bafa98bd0d7ed57ab39e5bf49ff7b)。[B01–B15](https://github.com/xuandyy/link-downloader/milestone/4) 已关闭，[父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) 仍开放。[冻结验收](specs/02-m1.md#phase-2b-验收记录)及[原始核验](#phase-2b-候选核验)保留当时结论。
+
+本批修复两处误判。成品已经写入时，不会因输出清单为空而提示重新下载。HLS 各片长短不同时，按实际缺口核验，避免放过额外截短的音视频或误拒符合条件的缺片成品。见[交付与缺片复验](#交付与缺片复验)。共享代码未变，上游基线仍为 v2.9.2（`3347acc`）。
 
 从开发目录运行 [live-window](Swift/Sources/LiveWindow/Launcher.swift)，可以匿名解析、选择格式、下载、取消、换目录、处理明确失败和打开成品。关窗后任务继续，退出后不恢复。保留 [2A 模拟窗口](#重看-phase-2a-模拟窗口)和通过[引擎重验](#phase-1-引擎重验)的命令行入口。独立应用、通知和脱离开发目录启动属于 2C。
 
 ## 维护者下一步
 
-**当前停在 2B，维护者无需操作。** 在长期工作树根目录运行 `swift run --package-path macos/Swift live-window` 可直接使用开发窗口。推送、更新远端任务和进入 2C 仍由维护者分别决定。2C 获准后从[路线图](ROADMAP.md#走到-m1)、[统一规格](specs/02-m1.md)和 [C01](https://github.com/xuandyy/link-downloader/issues/43) 接手，先按[上游维护手册](UPSTREAM.md#何时同步)复核稳定版。M1 仍须通过 [C05 独立应用验收](https://github.com/xuandyy/link-downloader/issues/47)。
+**本批到此停止，维护者无需操作。** 当前工作树可运行 `swift run --package-path macos/Swift live-window`。Phase 2C 尚未启动，是否转段由维护者在新对话中决定。
+
+2C 获准后，新对话先按[上游维护手册](UPSTREAM.md#何时同步)复核稳定版，实际同步另行决定。沿[路线图](ROADMAP.md#走到-m1)和[统一规格](specs/02-m1.md)从 [C01](https://github.com/xuandyy/link-downloader/issues/43) 开始，可参考 [KlaraGraff 的打包和实包测试](TESTING.md#apple-移植案例)。M1 在 [C05](https://github.com/xuandyy/link-downloader/issues/47) 由维护者从 Finder 冷启动最终应用，完成真实网页下载和播放后验收。
 
 ## 重看 Phase 2B 真实窗口
 
@@ -95,6 +99,28 @@ Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需�
 - **结果** 返回 0 表示通过，1 表示行为失败，2 表示环境或运行器异常（含混合故障），130 表示用户中断。每条命令单独管理进程组，超时或中断时先请求退出再强制清理。检查输出脱敏汇总、测试标识及耗时。上游关键用例依赖 VD-OK，平台跳过仅接受已知 Windows 原因。Mac 专项核对关键方法的实际成功记录，跳过即报错。
 
 ## 当前验证基线
+
+### 交付与缺片复验
+
+2026-12-20，基于 `84bc0b0` 的后续修复。沿用[文件交付决定 D2、D6](specs/01-file-safety-draft.md#已确认的媒体交付决定)和 [M1 终态规则](specs/02-m1.md#成品取消与异常)。可在已初始化的工作树根目录用以下命令复走八项回归。
+
+```sh
+swift build --package-path macos/Swift --product media-cli
+.venv-macos/bin/python -B -m unittest -v \
+  macos.test_media_storage.StorageTest.test_numbered_path_too_long_before_publication \
+  macos.test_media_cli.CLITest.test_delivered_despite_empty_output_list \
+  macos.test_media_cli.CLITest.test_unknown_when_published_path_unreadable \
+  macos.test_media_fragments.FragmentTest.test_hls_gap_uses_segment_duration \
+  macos.test_media_fragments.FragmentTest.test_hls_gap_requires_unambiguous_duration \
+  macos.test_media_fragments.FragmentTest.test_hls_gap_does_not_mask_truncated_video \
+  macos.test_media_validation.MediaValidationTest.test_short_video_gap_does_not_extend_tail_tolerance \
+  macos.test_media_validation.MediaValidationTest.test_held_frame_is_not_a_second_missing_segment
+```
+
+- **已发布文件。** 原版能用目录句柄写入完整路径过长的文件，却因上游重扫清单失败而允许重试。现在[发布前](media_storage.py)逐个检查含编号的完整路径，仍由排他改名防覆盖。实测 1,020 字节的中文空格目录连续两次拒绝，均未落盘，改选短目录后内容逐字节一致。模拟清单读取短暂失败时，[引擎](media_download.py)按回执、完整路径和文件身份确认交付。若到最终确认仍无法核实，保留成品，返回 `unknown_outcome`，禁止直接重试。此时原暂存可能已清理。独审另测了发布后取消、退出、换入文件和目录及并发同名。
+- **变长 HLS。** 六秒视频分成 1、3、1、1 秒四片，原版缺任一中间片都按 1.5 秒核验。现按[媒体片与 EXTINF 的对应关系](media_fragments.py)逐轨累计，初始化段不占片长，无法确认对应关系时拒绝跳片。界面仍按比例提示。独审发现保留时间戳空洞时还会放过视频尾部截短。[核验](media_validation.py)现防止同一缺口在中间和片尾重复抵扣。实测短音轨、视频少帧、0.2 秒缺片、可变帧率、带初始化段的 fMP4 和重试补齐，另有 17 组本机样本独立复核。视频覆盖时长根据帧间隔和时间戳估算，保留原 0.25 秒容差。
+- **检查结果。** 改动前快速检查 168 项通过。首轮完整检查因独审新增短缺片和可变帧率反例主动中止（32.02 秒，退出码 130）。修复后从头运行 `./macos/check full`，503.33 秒通过。Swift 61 项，Mac Python 177 项无跳过，上游 Python 674 项通过，仅跳过 7 项 Windows 专用用例，Go vet 和 15 个包通过，无超时。上方八项另跑 9.459 秒全部通过。本机 `build/macos/post2b-ark8mL0w/` 保存复验记录、首轮与最终日志、受测代码校验值。
+- **复验范围。** 仅使用 Apple Silicon 上的临时目录、回环服务和自制媒体。未重做公网或维护者窗口体验，未验证外置卷、极端帧率、其他机型。若出现严重回归，先停用受影响的下载并保留现场，可在独立目录从 `84bc0b0` 对照，勿用旧版接管原暂存。
 
 ### Phase 2B 候选核验
 
