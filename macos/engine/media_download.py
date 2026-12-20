@@ -351,8 +351,9 @@ def _install_hooks():
         if selection is not None:
             old, option = selection
             if not _same_selection(old, info, option):
-                opts['mac_network'].failure = 'invalid_selection'
-                raise MediaError('invalid_selection')
+                network = opts['mac_network']
+                network.failure = 'selection_changed' if network.access else 'invalid_selection'
+                raise MediaError(network.failure)
         return info
 
     core.base_options = options
@@ -454,7 +455,15 @@ class Downloads:
         # same selection must never share mutable stream metadata with the first.
         task = core.DownloadTask(copy.deepcopy(video), option, str(folder))
         task.media_settings = copy.copy(self.manager.get_settings())
-        task.network = task.media_settings.mac_network = network or Network()
+        access = getattr(video, 'access', None)
+        if access:
+            access.check()
+            # Recheck permissions and exact selection before consuming a URL
+            # from a card. Resumes already re-extracted the page for this job.
+            task.refresh_source = resume is None
+        if network is not None and network.access is not access:
+            raise MediaError('access_expired')
+        task.network = task.media_settings.mac_network = network or Network(access=access)
         task.media_settings.mac_selection = video.info, option
         with self.lock:
             if len(self.active) >= 32:
