@@ -1,0 +1,114 @@
+"""Deterministic response faults for the direct transfer adapter."""
+import re
+import unittest
+
+
+class CheckpointTest(unittest.TestCase):
+    """Control response boundaries while using real temporary file descriptors."""
+
+    def transfer(self, *, resume=None, pause=None, fault=None):
+        from io import BytesIO
+        from pathlib import Path
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from yt_dlp.downloader.http import HttpFD
+        from yt_dlp.utils import DownloadCancelled
+        from macos.engine import media_transfer
+        from macos.engine.media_core import MediaError
+
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = work / 'stream.mp4.part'
+        data = b'abcdef' * 65536
+        url = 'http://127.0.0.1/file?private'
+        tag = '"private-entity"'
+        calls = []
+
+        def open_resume(tmp):
+            path.write_bytes(self.partial)
+            return path.open('r+b')
+
+        files = SimpleNamespace(extended=True, resume=resume, checkpoint=None, failure=None,
+                                open_part=lambda path, mode: open(path, 'x+b'), open_resume=open_resume,
+                                verify_part=lambda *_: None, record=lambda *_: None, move_part=lambda *_: None)
+        task = SimpleNamespace(files=files, option=SimpleNamespace(streams=['a']), _stop=None,
+                               network=SimpleNamespace(failure=None))
+
+        def urlopen(request):
+            headers = dict(ETag=tag, **{'Content-Length': str(len(data))})
+            calls.append((request.method, request.headers.get('Range')))
+            status, body = 200, data
+            if request.method == 'HEAD':
+                body = b''
+                if fault == 'weak':
+                    headers['ETag'] = 'W/' + tag
+            elif resume:
+                self.assertEqual(request.headers.get('If-Range'), tag)
+                self.assertEqual(request.headers.get('Accept-Encoding'), 'identity')
+                bounds = re.fullmatch(r'bytes=(\d+)-(\d+)', request.headers['Range'])
+                start, end = int(bounds[1]), int(bounds[2]) + 1
+                status, body = 206, data[start:end]
+                headers['Content-Range'] = f'bytes {start}-{end-1}/{len(data)}'
+                headers['Content-Length'] = str(len(body))
+                if fault == 'range':
+                    headers['Content-Range'] = 'bytes 0-1/2'
+                if fault == 'length':
+                    headers['Content-Length'] = str(len(body) + 1)
+                if fault == 'missing_length':
+                    del headers['Content-Length']
+                if fault == 'full':
+                    status, body = 200, data
+                if fault == 'encoding':
+                    headers['Content-Encoding'] = 'gzip'
+                if fault == 'entity':
+                    headers['ETag'] = '"other"'
+            response = BytesIO(body)
+            response.status, response.headers = status, headers
+            response.url = url + ('other' if fault == 'redirect' and status == 206 else '')
+            return response
+
+        def progress(event, info):
+            if pause and event['downloaded_bytes'] >= pause:
+                task._stop = 'pause'
+                raise DownloadCancelled()
+
+        fd = SimpleNamespace(params={}, ydl=SimpleNamespace(urlopen=urlopen),
+                             temp_name=lambda _: str(path), _hook_progress=progress)
+        with patch.object(HttpFD, 'real_download'):
+            media_transfer.install(SimpleNamespace(task=task))
+            def run():
+                HttpFD.real_download(fd, 'stream.mp4', dict(url=url, protocol='http', format_id='a'))
+
+            if pause:
+                with self.assertRaises(DownloadCancelled):
+                    run()
+                self.partial = path.read_bytes()
+                self.assertIsNotNone(files.checkpoint)
+                self.assertNotIn('private', str(files.checkpoint))
+            elif fault:
+                with self.assertRaisesRegex(MediaError, 'restart_required'):
+                    run()
+                self.assertEqual(files.failure, 'restart_required')
+                self.assertIsNone(files.checkpoint)
+                if path.exists():
+                    self.assertEqual(path.read_bytes(), self.partial)
+            else:
+                run()
+                self.assertEqual(path.read_bytes(), data)
+        return files.checkpoint, calls
+
+    def test_second_pause_uses_a_new_verified_checkpoint(self):
+        saved, _ = self.transfer(pause=65536)
+        current, calls = self.transfer(resume=saved, pause=131072)
+        self.assertEqual(calls, [('HEAD', None), ('GET', 'bytes=65536-393215')])
+        _, calls = self.transfer(resume=current)
+        self.assertEqual(calls, [('HEAD', None), ('GET', 'bytes=131072-393215')])
+
+    def test_resume_refuses_changed_server_or_local_evidence(self):
+        saved, _ = self.transfer(pause=65536)
+        for fault in ('weak', 'range', 'length', 'missing_length', 'full', 'encoding', 'entity', 'redirect'):
+            with self.subTest(fault=fault):
+                self.transfer(resume=saved, fault=fault)
+        self.partial = bytes(len(self.partial))
+        _, calls = self.transfer(resume=saved, fault='changed')
+        self.assertNotIn('GET', [method for method, _ in calls])

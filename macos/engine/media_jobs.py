@@ -118,6 +118,8 @@ class Jobs:
             job['unused'] = retained
             if 'workspace' in ref:
                 job['workspace'] = ref['workspace']
+                if 'checkpoint' in ref:
+                    job['checkpoint'] = ref['checkpoint']
             if job.get('intent') and event['status'] != 'delivered':
                 event.update(status='failed', code='unknown_outcome', detail='unknown')
             job.update(status=event['status'], version=ref['version'] + 1)

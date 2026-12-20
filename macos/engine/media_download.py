@@ -51,6 +51,13 @@ class _OwnedFiles(TaskFiles):
         self.detail = None
         self.merged = False
         self.cleaned = False
+        self.resume = self.checkpoint = None
+        self.previous = None
+
+    def open_resume(self, tmp):
+        from macos.engine.media_workspace import copy_part
+        return copy_part(self.storage.folder.parent.parent, self.previous, self.resume['name'],
+                         self.storage, tmp)
 
     def watch(self, ydl, task):
         # Keep the original naming policy. Only the final basename crosses
@@ -387,6 +394,8 @@ class Downloads:
             task.jobs = jobs
             task.files = _OwnedFiles(str(folder), jobs.library.root if jobs else None)
             task.files.extended = self.extended
+            if prior:
+                task.files.previous, task.files.resume = prior
             task.basename = name
             # The folder may have changed since the window captured the selection.
             if expected is not None:
@@ -477,6 +486,8 @@ class Downloads:
             from macos.engine.media_workspace import snapshot
             try:
                 task.job['workspace'] = snapshot(storage)
+                if task.files.checkpoint and event['status'] == 'paused':
+                    task.job['checkpoint'] = task.files.checkpoint
             except (MediaError, OSError):
                 event.update(status='failed', code='inspect_required')
         if task.files.extended and event['status'] == 'failed':
