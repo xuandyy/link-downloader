@@ -45,9 +45,9 @@ media_engine.main()
         self.assertEqual('jobsV1' in hello['capabilities'], library)
         return p
 
-    def read(self, p):
+    def read(self, p, timeout=20):
         while b'\n' not in p.buffer:
-            self.assertTrue(select.select([p.stdout], [], [], 20)[0], 'protocol timeout')
+            self.assertTrue(select.select([p.stdout], [], [], timeout)[0], 'protocol timeout')
             data = os.read(p.stdout.fileno(), 65536)
             self.assertTrue(data, 'unexpected EOF')
             p.buffer.extend(data)
@@ -598,34 +598,52 @@ Jobs.finish = fault
                 library.settings(params)
 
     def test_direct_resume_requests_only_missing_bytes(self):
-        import time
         from macos.tests.resume_samples import ResumeSamples
         from uuid import uuid4
+        # Advance the manager's progress throttle only. Keep real clocks for
+        # the protocol, sockets, file writes and the restarted engine.
+        progress_clock = """
+from itertools import count
+from types import SimpleNamespace
+from macos.engine.media_core import MediaCore
+start = MediaCore.__init__
+def setup(self):
+    start(self)
+    from app.core import manager
+    ticks = count(1.0, 0.25)
+    manager.time = SimpleNamespace(monotonic=ticks.__next__, sleep=manager.time.sleep)
+MediaCore.__init__ = setup
+"""
         for parallel in (False, True):
             gate = 128 * 1024 if parallel else 1024 * 1024
             with self.subTest(parallel=parallel), ResumeSamples(parallel=parallel, seconds=0) as sample:
-                p = self.engine()
+                p = self.engine(injection=progress_clock)
                 self.call(p, 'openLibrary')
                 item = self.parse(p, sample.url)
                 sample.gate_bytes = gate
                 first = self.call(p, 'download', **self.directory(), resultId=item['resultId'],
                                   formatId=item['formats'][0]['formatId'], operationId=str(uuid4()))['result']
                 self.assertTrue(sample.gated.wait(5))
-                deadline = time.monotonic() + 5
-                while not any(part.stat().st_size > 768 * 1024 for part in self.library.rglob('*.part')):
-                    self.assertLess(time.monotonic(), deadline, 'partial download did not write gated bytes')
-                    time.sleep(.01)
-                self.call(p, 'pause', **first)
+                # A high-offset write can grow a sparse file past the threshold
+                # long before the client has actually received that many bytes.
+                while True:
+                    event = self.read(p, timeout=5)
+                    self.assertEqual(event['taskId'], first['taskId'])
+                    self.assertEqual(event['status'], 'progress')
+                    if event.get('downloaded', 0) > 768 * 1024:
+                        break
+                self.assertTrue(self.call(p, 'pause', **first)['result']['accepted'])
                 sample.release.set()
-                events = self.finish(p, first['taskId'])
-                self.assertTrue(all(e['status'] == 'progress' for e in events[:-1]))
-                end = events[-1]
+                end = self.finish(p, first['taskId'])[-1]
                 self.assertEqual(end['status'], 'paused')
                 self.stop(p)
                 with closing(sqlite3.connect(self.library / 'library.sqlite')) as db:
                     record = json.loads(db.execute('SELECT data FROM jobs WHERE id=?', (first['jobId'],)).fetchone()[0])
                 regions = record['checkpoint']['regions']
                 self.assertGreaterEqual(len(regions), 2 if parallel else 1)
+                saved = sum(hi - lo for lo, hi, _ in regions)
+                self.assertGreaterEqual(saved, event['downloaded'])
+                self.assertLess(saved, len(sample.payload))
                 marker = len(sample.requests)
                 again = self.engine()
                 self.call(again, 'openLibrary')

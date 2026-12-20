@@ -324,6 +324,48 @@ sys.stdout.buffer.write({tail!r})
                 for line in out.splitlines():
                     self.assertIsInstance(json.loads(line), dict)
 
+    def assert_blocked_engine_stops(self, script, request=b'', replies=()):
+        root = self.isolated_tools()
+        # Swift tests advance the precise deadlines. Here the real pipe must
+        # disconnect and the real process must disappear before its safety alarm.
+        (root / 'macos/engine/media_engine.py').write_text("""
+import json, os, signal, sys
+from pathlib import Path
+signal.alarm(20)
+assert json.loads(input())['method'] == 'hello'
+print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
+""" + script + """
+Path('blocked').touch()
+signal.pause()
+""")
+        self.start(root)
+        pid = self.engine_pid()
+        out, err = self.cli.communicate(request, timeout=8)
+        self.assertTrue((root / 'blocked').exists(), 'engine did not reach the blocked state')
+        self.assert_gone(pid)
+        self.assertNotEqual(self.cli.returncode, 0)
+        self.assertEqual(json.loads(err), dict(error=dict(code='disconnected', outcome='unknown_outcome')))
+        self.assertEqual([json.loads(line) for line in out.splitlines()], list(replies))
+
+    def test_stalled_engine_input(self):
+        # Drain the first large frame, then leave the second stuck mid-write.
+        def frame(rid):
+            return json.dumps(dict(id=rid, method='future', text='x' * 524288)).encode() + b'\n'
+
+        self.assert_blocked_engine_stops("""
+assert json.loads(input()) == dict(id=72, method='future', text='x' * 524288)
+print('{"id":72,"error":{"code":"unknown_method"}}', flush=True)
+assert os.read(0, 1) == b'{'
+print('private diagnostic', file=sys.stderr, flush=True)
+""", frame(72) + frame(73), [dict(id=72, error=dict(code='unknown_method'))])
+
+    def test_shutdown_eof_without_exit(self):
+        self.assert_blocked_engine_stops("""
+assert json.loads(input()) == dict(id=23, method='shutdown', params={})
+print('{"id":23,"result":true}', flush=True)
+os.close(1)
+""")
+
     def test_missing_tool(self):
         self.start(self.isolated_tools())
         item, = self.parse(self.samples().dash())

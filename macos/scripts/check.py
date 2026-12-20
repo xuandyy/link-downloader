@@ -54,6 +54,8 @@ MAC_REQUIRED = {
         "CLITest.test_kill_engine",
         "CLITest.test_resident_session",
         "CLITest.test_cli_reader_stops",
+        "CLITest.test_stalled_engine_input",
+        "CLITest.test_shutdown_eof_without_exit",
         "CLITest.test_multi_and_release",
         "CLITest.test_single_file",
         "CLITest.test_no_overwrite",
@@ -214,6 +216,7 @@ SWIFT_REQUIRED = {
     f"MediaClientTests.MediaClientTests {name}" for name in (
         "testRealHandshake", "testFragmentAndMultipleLines", "testKilledEngineAndExplicitRestart",
         "testColdLaunchCanFinishAfterOrdinaryCommandDeadline",
+        "testAckRequiresActualExit", "testConcurrentTraffic",
         "testInvalidShutdownIsRejectedAndSessionContinues", "testFrameLimitAlsoAppliesToTerminatedLines",
         "testMissingToolDetails", "testIncompleteDelivery", "testWriteTimeoutRequiresStalledBytes",
     )

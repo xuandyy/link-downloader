@@ -203,6 +203,13 @@ class ParseTimeoutTest(unittest.TestCase):
         events = TaskEvents()
         self.addCleanup(events.close)
         self.assertTrue(events.begin_parse(7))
+
+        def take_end():
+            # Both producers below run synchronously. Never block in take()
+            # with the queue lock held if a terminal event went missing.
+            self.assertTrue(select.select([events.reader], [], [], 0)[0], 'missing parse_end')
+            return list(events.take())
+
         slots = threading.BoundedSemaphore(2)
         self.assertTrue(slots.acquire(blocking=False))
 
@@ -213,6 +220,8 @@ class ParseTimeoutTest(unittest.TestCase):
             daemon=True,
         )
         worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(release.set)
         self.assertTrue(started.wait(5))
         self.assertEqual(len(timers), 1)
         timer = timers[0]
@@ -222,7 +231,7 @@ class ParseTimeoutTest(unittest.TestCase):
         self.assertFalse(timer.cancelled)
 
         timer.fire()
-        self.assertEqual(list(events.take()), [dict(id=7, event='parse_end', count=0, code='timeout')])
+        self.assertEqual(take_end(), [dict(id=7, event='parse_end', count=0, code='timeout')])
         self.assertTrue(events.begin_parse(8))
 
         release.set()
@@ -234,4 +243,4 @@ class ParseTimeoutTest(unittest.TestCase):
         self.assertTrue(slots.acquire(blocking=False))
         self.assertFalse(slots.acquire(blocking=False))
         events.update(dict(id=8, event='parse_end', count=0))
-        self.assertEqual(list(events.take()), [dict(id=8, event='parse_end', count=0)])
+        self.assertEqual(take_end(), [dict(id=8, event='parse_end', count=0)])
