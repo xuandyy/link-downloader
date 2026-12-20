@@ -10,6 +10,7 @@ public struct MediaItem: Decodable {
         public let formatId: String
         public let label: String
         public let kind: String?
+        public let basenameQuality, basenameTitle, `extension`: String?
         public let codec: String?
         public let bitrate: Double?
         public let size: Int64?

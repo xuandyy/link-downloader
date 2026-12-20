@@ -8,9 +8,26 @@ extension WindowSession {
         saveDirectory(nil, identity: nil)
     }
 
-    func saveDirectory(_ url: URL?, identity: DirectoryIdentity?) {
+    public var includesQuality: Bool { preferences?.naming != "title" }
+
+    public func useQualityInName(_ enabled: Bool) {
+        saveDirectory(preferences?.directory, identity: preferences?.identity.map {
+            DirectoryIdentity(device: $0.device, inode: $0.inode)
+        }, naming: enabled ? "quality" : "title")
+    }
+
+    public func basename(_ card: ResultCard) -> String? {
+        card.customName ?? (includesQuality ? card.format?.basenameQuality : card.format?.basenameTitle)
+    }
+
+    public func rename(_ card: ResultCard, to name: String?) {
+        guard library != nil, let index = cards.firstIndex(where: { $0.id == card.id && !$0.expired }) else { return }
+        cards[index].customName = name
+    }
+
+    func saveDirectory(_ url: URL?, identity: DirectoryIdentity?, naming: String? = nil) {
         guard ready, let preferences, !savingSettings else { return }
-        var fields: [String: Any] = ["version": preferences.version, "naming": preferences.naming]
+        var fields: [String: Any] = ["version": preferences.version, "naming": naming ?? preferences.naming]
         if let url, let identity {
             fields["directory"] = url.path
             fields["directoryDevice"] = String(identity.device)

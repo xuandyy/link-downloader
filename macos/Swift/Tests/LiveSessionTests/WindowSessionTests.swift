@@ -51,7 +51,9 @@ final class WindowSessionTests: XCTestCase {
                     continue
                 for k in range(2):
                     send(id=id, event='item', title=p['url'].split('/')[-1] + str(k),
-                         resultId=f'r{id}-{k}', hasCover=k == 1, formats=[dict(formatId=f, label=f) for f in ('v', 'a')])
+                         resultId=f'r{id}-{k}', hasCover=k == 1, formats=[dict(formatId=f, label=f,
+                             basenameQuality='Demo ['+f+']', basenameTitle='Demo', extension='mp4' if f=='v' else '')
+                             for f in ('v', 'a')])
                 send(id=id, event='parse_end', count=2)
             else:
                 number += 1

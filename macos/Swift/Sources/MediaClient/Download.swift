@@ -2,7 +2,8 @@ import Foundation
 
 extension MediaSelection {
     public func downloadRequest(id: Int, directory: URL,
-                                expectedDirectory: (device: Int32, inode: UInt64)? = nil) throws -> Data {
+                                expectedDirectory: (device: Int32, inode: UInt64)? = nil,
+                                basename: String? = nil, operationID: String? = nil) throws -> Data {
         guard directory.isFileURL else { throw ClientError.invalidMessage }
         struct Request: Encodable {
             let id: Int
@@ -10,6 +11,8 @@ extension MediaSelection {
             let params: [String: String]
         }
         var params = ["resultId": resultId, "formatId": formatId, "directory": directory.path]
+        params["basename"] = basename
+        params["operationId"] = operationID
         if let expectedDirectory {
             params["directoryDevice"] = String(expectedDirectory.device)
             params["directoryInode"] = String(expectedDirectory.inode)

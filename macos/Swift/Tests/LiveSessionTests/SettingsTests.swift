@@ -86,3 +86,38 @@ extension WindowSessionTests {
         XCTAssertTrue(s.settingsMessage.contains("重新读取"))
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testTemplatePreviewAndValidatedSingleNameDoNotAffectBatch() async throws {
+        let s = try await session("""
+        if method == 'openLibrary':
+            send(id=id, result=dict(version=1, naming='quality'))
+        elif method == 'settings':
+            assert p['naming'] == 'title'
+            send(id=id, result=dict(version=2, naming='title'))
+        elif method == 'download':
+            assert p.get('basename') == ('作品' if p['resultId'].endswith('-0') else None)
+            send(id=id, result=dict(taskId=tid))
+            send(event='task', taskId=tid, status='cancelled')
+        """, persistent: true)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let first = try XCTUnwrap(s.cards.first)
+        XCTAssertEqual(s.basename(first), "Demo [v]")
+        s.useQualityInName(false)
+        try await waitFor { !s.savingSettings }
+        XCTAssertEqual(s.basename(first), "Demo")
+        for invalid in ["", "   ", ".hidden", "..", "a/b", "a:b", "a\\b", "a\nb", String(repeating: "中", count: 67)] {
+            s.rename(first, to: invalid)
+            XCTAssertFalse(s.canDownload(try XCTUnwrap(s.cards.first)))
+        }
+        s.rename(first, to: " 作品 ")
+        s.download(try XCTUnwrap(s.cards.first))
+        s.rename(try XCTUnwrap(s.cards.last), to: "仅单项")
+        s.downloadAll()
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.map(\.status), [.cancelled, .cancelled])
+    }
+}
