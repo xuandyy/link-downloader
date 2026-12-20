@@ -34,6 +34,8 @@ public struct DownloadTask: Identifiable {
     public internal(set) var reconciling = false
     public internal(set) var jobID, attemptID, basename: String?
     var version = 0
+    var accessSite: String?
+    public var loginRequired: Bool { accessSite != nil }
     public let cardID: UUID
     public let title: String
     public let formatID: String
@@ -96,6 +98,7 @@ public final class WindowSession: ObservableObject {
     var cancellations: [Int: (UUID, DownloadStatus)] = [:]
     var engineTasks: [String: UUID] = [:]
     var pendingAttempts: [Int: DownloadTask] = [:]
+    var preparingAttempts = Set<UUID>()
     var historyRequest: (id: Int, action: HistoryAction)?
     @Published public internal(set) var history: [DownloadTask] = []
     @Published public internal(set) var historyBusy = false
@@ -227,6 +230,7 @@ public final class WindowSession: ObservableObject {
         batch?.disconnect()
         requestIDToTask.removeAll()
         pendingAttempts.removeAll()
+        preparingAttempts.removeAll()
         engineTasks.removeAll()
         cancellations.removeAll()
         covers.removeAll()
@@ -490,7 +494,7 @@ public final class WindowSession: ObservableObject {
         case "empty", "empty_result": notice = "没有可下载的格式，请换一个链接。"
         case "timeout": notice = "解析超时，请检查网络后重试。"
         case "busy": notice = "引擎忙，请稍后重试。"
-        case "access_expired", "access_denied", "selection_changed", "proxy_failed", "proxy_unsupported", "network_failed", "site_restricted":
+        case "access_expired", "access_denied", "share_required", "selection_changed", "proxy_failed", "proxy_unsupported", "network_failed", "site_restricted":
             notice = advice(code ?? "")
         default: notice = "解析失败，请检查链接是否支持匿名访问。"
         }

@@ -119,6 +119,9 @@ struct TaskRow: View {
             HStack(spacing: 12) {
                 Label(status, systemImage: task.status.icon)
                     .foregroundColor(task.status.color)
+                if task.loginRequired && task.canResume {
+                    Text("需原账号").foregroundColor(.detail)
+                }
                 if task.status == .downloading || task.status == .processing {
                     Text(details).foregroundColor(.detail).monospacedDigit()
                 }

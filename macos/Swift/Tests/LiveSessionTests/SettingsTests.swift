@@ -10,9 +10,9 @@ extension WindowSessionTests {
         XCTAssertTrue(old.notice.contains("版本"))
         let held = try await session("""
         assert method == 'openLibrary' and not p
-        assert sys.argv[1:] == ['--library', str(pathlib.Path.cwd() / 'library'), '--allow-loopback-samples'] or (
+        assert sys.argv[1:] == ['--library', str(pathlib.Path.cwd() / 'library'), '--allow-loopback-samples', '--private-channel'] or (
             sys.argv[1] == '--library' and pathlib.Path(sys.argv[2]).resolve() == pathlib.Path.cwd() / 'library'
-            and sys.argv[3:] == ['--allow-loopback-samples'])
+            and sys.argv[3:] == ['--allow-loopback-samples', '--private-channel'])
         send(id=id, error=dict(code='library_busy'))
         """, persistent: true, startupFailure: true)
         XCTAssertFalse(held.ready)

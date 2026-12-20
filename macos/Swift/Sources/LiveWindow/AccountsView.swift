@@ -141,7 +141,11 @@ struct AccountsView: View {
                 Button("复查") {
                     perform {
                         let checked = await accounts.recheck(site)
-                        if checked == .pending { message = "本站暂不支持在线核实，解析时按实际权限判断。" }
+                        if checked == .clearUnrecorded {
+                            message = "无法保存失效状态，重启后原登录可能恢复。请检查写入权限并重试清除。"
+                        } else if checked == .clearFailed {
+                            message = "登录状态已改变，原资料已停用。请重试清除后重新登录。"
+                        } else if checked == .pending { message = "本站暂不支持在线核实，解析时按实际权限判断。" }
                     }
                 }
             }

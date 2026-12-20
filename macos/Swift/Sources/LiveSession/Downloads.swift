@@ -272,6 +272,9 @@ extension WindowSession {
         }
         var task = DownloadTask(cardID: card.id, title: card.item.title, formatID: card.formatID,
                                 label: format.label, directory: folder, directoryIdentity: identity)
+        if card.revision != nil {
+            task.accessSite = URL(string: card.source)?.host.flatMap(AccountSite.forHost)?.rawValue ?? ""
+        }
         task.subtitles = supportsSubtitles && saveSubtitles && format.kind == "video"
         task.size = format.size
         task.basename = customName ?? (includesQuality ? format.basenameQuality : format.basenameTitle)
@@ -466,7 +469,8 @@ extension WindowSession {
         case "proxy_failed": return "经代理的请求失败，请检查系统代理与网络连接后重试。"
         case "proxy_unsupported": return "暂不支持当前代理，请检查系统的 HTTP 和 HTTPS 代理配置。"
         case "network_failed": return "网络请求失败，请检查连接后重试。"
-        case "site_restricted": return "网站限制访问或要求登录，请改用允许匿名访问的链接。"
+        case "site_restricted": return "网站限制访问或要求登录。请在网站账号中复查登录，或尝试其他公开内容。"
+        case "share_required": return "小红书未返回笔记内容。请从“分享”重新复制完整链接，或复查本站登录和作品权限。"
         case "invalid_media", "incomplete_media", "content_changed":
             return "媒体不完整或未通过核验，请检查来源后重新解析。"
         case "unknown_outcome": return "结果未知，请先核对保存目录和保留材料，勿重复下载。"

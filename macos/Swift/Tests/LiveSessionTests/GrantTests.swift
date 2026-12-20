@@ -60,3 +60,25 @@ extension WindowIntegrationTests {
         XCTAssertTrue(second.accountsUnlocked)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testOldPeerCannotResumeAccountJobAnonymously() async throws {
+        let s = try await session("""
+        if method == 'openLibrary':
+            send(id=id, result=dict(version=1, naming='quality'))
+        elif method == 'jobs':
+            send(id=id, result=dict(items=[dict(jobId='job', taskId='attempt', title='作品', label='1080p',
+                version=2, status='paused', directory=str(pathlib.Path.cwd()), accessSite='bilibili',
+                directoryDevice=str(os.stat('.').st_dev), directoryInode=str(os.stat('.').st_ino), basename='文件名')]))
+        else:
+            raise AssertionError()
+        """, persistent: true, scriptedJobs: true)
+        try await waitFor { !s.tasks.isEmpty }
+        let record = try XCTUnwrap(s.tasks.first)
+        s.resume(record)
+        XCTAssertEqual(s.activeCount, 0)
+        XCTAssertEqual(s.tasks.first?.status, .paused)
+        XCTAssertTrue(s.notice.contains("账号"))
+    }
+}

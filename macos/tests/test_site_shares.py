@@ -103,6 +103,10 @@ def controlled(home, data, high):
                 results[problem] = 'unexpected_success'
             except MediaError as exc:
                 results[problem] = exc.code
+        try:
+            list(core.parse(public + '?xsec_token=synthetic-query'))
+        except MediaError as exc:
+            results['missing_with_query'] = exc.code
         return results
 
 
@@ -147,7 +151,8 @@ class SiteShareTests(unittest.TestCase):
                         self.assertEqual((sent, matched), (wanted, wanted))
 
     def test_missing_note_does_not_imply_expired_login(self):
-        self.assertEqual(self.results['missing'], 'parse_failed')
+        self.assertEqual(self.results['missing'], 'share_required')
+        self.assertEqual(self.results['missing_with_query'], 'parse_failed')
         self.assertEqual(self.results['login'], 'site_restricted')
 
 

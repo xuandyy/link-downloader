@@ -14,7 +14,7 @@ struct JobRecord: Decodable {
     let jobId, taskId, title, label, directory, directoryDevice, directoryInode, basename: String
     let version: Int
     let status: Status
-    let code, detail: String?
+    let code, detail, accessSite: String?
     let size: Int64?
     let deliveredAt, missingSeconds: Double?
     let missingFragments: Int?
@@ -71,6 +71,7 @@ extension WindowSession {
         task.attemptID = record.taskId
         task.basename = record.basename
         task.size = record.size
+        task.accessSite = record.accessSite
         task.subtitles = record.subtitles ?? false
         task.subtitleResults = record.subtitleResults ?? []
         task.requireRecovery(record.code)
@@ -124,7 +125,26 @@ extension WindowSession {
             options["directoryDevice"] = String(identity.device)
             options["directoryInode"] = String(identity.inode)
         }
-        startAttempt(task, method: task.status == .paused ? "continue" : "retry", options: options)
+        let method = task.status == .paused ? "continue" : "retry"
+        guard let key = current.accessSite else {
+            startAttempt(current, method: method, options: options)
+            return
+        }
+        guard supportsGrants, let site = AccountSite(rawValue: key), accountsUnlocked else {
+            notice = "请先在网站账号解锁并登录原账号，再继续。"
+            return
+        }
+        guard preparingAttempts.insert(current.id).inserted else { return }
+        Task {
+            defer { preparingAttempts.remove(current.id) }
+            guard let grant = await accounts.authorization(site), await grants.install(key, grant) else {
+                notice = advice("access_expired")
+                return
+            }
+            guard preparingAttempts.contains(current.id), ready else { return }
+            options["accessRevision"] = grant.version.uuidString
+            startAttempt(current, method: method, options: options)
+        }
     }
 
     func startAttempt(_ task: DownloadTask, method: String, options: [String: Any] = [:]) {

@@ -156,8 +156,13 @@ class MediaCore:
             # 200. Missing or withdrawn notes are a different failure.
             from app.login_check import key_of
             reason = network.failure
-            if not reason and key_of(url) == 'xiaohongshu.com' and core.needs_login(str(exc)):
-                reason = 'site_restricted'
+            if not reason and key_of(url) == 'xiaohongshu.com':
+                from urllib.parse import parse_qs, urlsplit
+                if core.needs_login(str(exc)):
+                    reason = 'site_restricted'
+                elif ('小红书没有返回笔记内容' in str(exc)
+                      and not parse_qs(urlsplit(url).query).get('xsec_token')):
+                    reason = 'share_required'
             raise MediaError(reason or 'parse_failed') from exc
         entries = info.get('entries') if info.get('_type') == 'playlist' else [info]
         for item in (entries or [])[:64]:
