@@ -199,3 +199,192 @@ Network.proxies = lambda self, url: ({{}} if url.startswith('https://api.bilibil
         self.assertEqual(bad['status'], 'failed')
         self.assertEqual(len(list(self.client.dest.glob('*.srt'))), 1)
         self.client.stop(p)
+
+    def two_tracks(self):
+        self.sample.root.joinpath('zh.vtt').write_text('WEBVTT\n\n00:00.001 --> 00:00.900\n中文')
+        self.sample.root.joinpath('en.vtt').write_text('WEBVTT\n\n00:00.001 --> 00:00.900\nEnglish')
+        return f"""
+from macos.engine.media_core import MediaCore
+retain = MediaCore.retain
+def tracks(core, result_id, video, formats):
+    video.info.update(language='en')
+    video.info['subtitles']['en'] = [dict(url={self.sample.url('en.vtt')!r}, ext='vtt')]
+    retain(core, result_id, video, formats)
+MediaCore.retain = tracks
+"""
+
+    def test_receipt_loss_inspects_each_file_without_republishing(self):
+        client = self.client
+        for stage in ('before', 'after', 'replaced', 'changed', 'video_moved', 'commit'):
+            with self.subTest(stage=stage):
+                client.library = client.home / stage
+                client.dest = client.home / ('out-' + stage)
+                client.dest.mkdir()
+                p = self.open(self.two_tracks() + f"""
+from macos.engine import media_storage, media_jobs
+rename = media_storage._exclusive
+finish = media_jobs.Jobs.finish
+def crash(src_fd, src, dst_fd, dst):
+    if dst.endswith('.en.srt') and '{stage}' == 'before':
+        os._exit(78)
+    rename(src_fd, src, dst_fd, dst)
+    if dst.endswith('.en.srt') and '{stage}' not in ('before', 'commit'):
+        os._exit(78)
+def lost(*args):
+    finish(*args)
+    os._exit(78)
+media_storage._exclusive = crash
+media_jobs.Jobs.finish = lost
+""")
+                params = self.selection(p)
+                self.assertIn('result', client.call(p, 'download', **params, operationId=uuid4().hex, subtitles=True))
+                self.assertEqual(p.wait(timeout=10), 78)
+                video = client.dest / '课程.mp4'
+                zh, en = client.dest / '课程.zh.srt', client.dest / '课程.en.srt'
+                self.assertEqual(video.read_bytes(), (self.sample.root / 'clip.mp4').read_bytes())
+                self.assertIn('中文', zh.read_text())
+                if stage == 'video_moved':
+                    elsewhere = video.rename(client.dest / 'moved.mp4')
+                if stage == 'replaced':
+                    moved = en.rename(client.dest / 'moved.srt')
+                    en.write_bytes(moved.read_bytes())
+                if stage == 'changed':
+                    en.chmod(0o600)
+                    en.write_bytes(b'x' * en.stat().st_size)
+                before = {f: (f.stat().st_ino, f.read_bytes()) for f in client.dest.iterdir()}
+                p = self.open()
+                jobs = client.call(p, 'jobs')['result']['items']
+                if stage == 'commit':
+                    self.assertFalse(jobs)
+                else:
+                    job, = jobs
+                    self.assertEqual(job['status'], 'unknown')
+                    ref = dict(jobId=job['jobId'], version=job['version'])
+                    self.assertIn('error', client.call(p, 'retry', **ref, fromStart=True))
+                    receipt = client.call(p, 'reconcile', **ref)['result']
+                    end = client.finish(p, receipt['taskId'])[-1]
+                    if stage == 'video_moved':
+                        self.assertEqual(end['code'], 'unknown_outcome')
+                        self.assertEqual([t['status'] for t in end['subtitleResults']], ['delivered'] * 2)
+                        self.assertFalse(client.call(p, 'history')['result']['items'])
+                        elsewhere.rename(video)
+                        before[video] = before.pop(elsewhere)
+                        ref['version'] = end['version']
+                        receipt = client.call(p, 'reconcile', **ref)['result']
+                        end = client.finish(p, receipt['taskId'])[-1]
+                    self.assertEqual(end['status'], 'delivered')
+                    self.assertIn('error', client.call(p, 'reconcile', **ref))
+                history, = client.call(p, 'history')['result']['items']
+                first, second = history['subtitleResults']
+                self.assertEqual((first['status'], first['path']), ('delivered', str(zh)))
+                if stage in ('after', 'video_moved', 'commit'):
+                    self.assertEqual((second['status'], second['path']), ('delivered', str(en)))
+                    self.assertEqual(base64.b64decode(second['sha256']), hashlib.sha256(en.read_bytes()).digest())
+                else:
+                    self.assertEqual(second['status'], 'unknown')
+                    self.assertNotIn('path', second)
+                if stage == 'commit':
+                    client.call(p, 'clearHistory')
+                else:
+                    client.call(p, 'removeHistory', jobId=history['jobId'])
+                self.assertFalse(client.call(p, 'history')['result']['items'])
+                client.stop(p)
+                self.assertEqual(before, {f: (f.stat().st_ino, f.read_bytes()) for f in client.dest.iterdir()})
+
+    def test_cancel_waits_for_blocked_second_track(self):
+        client = self.client
+        p = self.open(self.two_tracks().replace('en.vtt', 'blocked'))
+        params = self.selection(p)
+        ref = client.call(p, 'download', **params, operationId=uuid4().hex, subtitles=True)['result']
+        self.assertTrue(self.sample.blocked.wait(5))
+        self.assertTrue(client.call(p, 'cancel', **ref)['result']['accepted'])
+        self.assertFalse(list(client.dest.iterdir()))
+        self.sample.release.set()
+        end = client.finish(p, ref['taskId'])[-1]
+        self.assertEqual(end['status'], 'cancelled')
+        self.assertFalse(client.call(p, 'history')['result']['items'])
+        self.assertFalse(client.call(p, 'jobs')['result']['items'])
+        self.assertFalse(list((client.library / '.vd-media').iterdir()))
+        client.stop(p)
+        self.assertFalse(list(client.dest.iterdir()))
+
+    def test_paused_choice_survives_restart(self):
+        client = self.client
+        p = self.open()
+        item = client.parse(p, self.sample.url('slow.mp4'))
+        params = dict(client.directory(), basename='暂停', resultId=item['resultId'],
+                      formatId=item['formats'][0]['formatId'])
+        ref = client.call(p, 'download', **params, operationId=uuid4().hex, subtitles=True)['result']
+        self.assertTrue(self.sample.started.wait(5))
+        self.assertTrue(client.call(p, 'pause', **ref)['result']['accepted'])
+        self.sample.release.set()
+        self.assertEqual(client.finish(p, ref['taskId'])[-1]['status'], 'paused')
+        client.stop(p)
+        p = self.open()
+        job, = client.call(p, 'jobs')['result']['items']
+        self.assertTrue(job['subtitles'])
+        self.assertFalse(list(client.dest.iterdir()))
+        resumed = client.call(p, 'continue', jobId=job['jobId'], version=job['version'],
+                              fromStart=True, subtitles=False)['result']
+        event = client.finish(p, resumed['taskId'])[-1]
+        self.assertEqual(event['subtitleResults'], [dict(status='missing')])
+        self.assertEqual(Path(event['path']).read_bytes(), (self.sample.root / 'slow.mp4').read_bytes())
+        client.stop(p)
+
+    def test_first_receipt_rechecked_before_reporting_second(self):
+        client = self.client
+        p = self.open(self.two_tracks() + f"""
+from pathlib import Path
+from macos.engine import media_storage
+rename = media_storage._exclusive
+def swap(src_fd, src, dst_fd, dst):
+    if dst.endswith('.en.srt'):
+        first = Path({str(client.dest / '课程.zh.srt')!r})
+        first.rename(first.with_name('moved.srt'))
+        first.write_bytes(b'user replacement')
+    rename(src_fd, src, dst_fd, dst)
+media_storage._exclusive = swap
+""")
+        first, second = self.download(p, self.selection(p))['subtitleResults']
+        self.assertEqual(first['status'], 'unknown')
+        self.assertNotIn('path', first)
+        self.assertEqual(second['status'], 'delivered')
+        self.assertEqual((client.dest / '课程.zh.srt').read_bytes(), b'user replacement')
+        self.assertIn('中文', (client.dest / 'moved.srt').read_text())
+        client.stop(p)
+
+    def test_shutdown_during_second_save_drains_then_confirms_history(self):
+        client = self.client
+        p = self.open(self.two_tracks() + """
+import threading
+from macos.engine import media_storage
+closed = threading.Event()
+init = MediaCore.__init__
+rename = media_storage._exclusive
+def setup(self):
+    init(self)
+    pause = self.downloads.manager.pause_for_exit
+    def signal():
+        pause()
+        closed.set()
+    self.downloads.manager.pause_for_exit = signal
+def wait(src_fd, src, dst_fd, dst):
+    if dst.endswith('.en.srt') and not closed.wait(5):
+        raise OSError('shutdown deadline')
+    rename(src_fd, src, dst_fd, dst)
+MediaCore.__init__ = setup
+media_storage._exclusive = wait
+""")
+        params = self.selection(p)
+        ref = client.call(p, 'download', **params, operationId=uuid4().hex, subtitles=True)['result']
+        while client.read(p).get('stage') != 'saving':
+            pass
+        self.assertIn('error', client.call(p, 'cancel', **ref))
+        client.stop(p)
+        self.assertEqual(p.events[-1]['status'], 'delivered')
+        self.assertEqual([r['status'] for r in p.events[-1]['subtitleResults']], ['delivered', 'delivered'])
+        again = self.open()
+        item, = client.call(again, 'history')['result']['items']
+        self.assertEqual(item['subtitleResults'], p.events[-1]['subtitleResults'])
+        self.assertEqual(len(list(client.dest.iterdir())), 3)
+        client.stop(again)
