@@ -390,10 +390,16 @@ class Report:
                 assertion = re.search(r"^--- FAIL:", result.stdout, re.M)
                 diagnostic = verb == "vet" and re.search(r"^.*\.go:\d+:\d+:", result.stdout, re.M)
                 if assertion or diagnostic:
-                    # Subtest names may contain input URLs. Report only Go identifiers.
+                    # Subtest names and arbitrary failure messages can contain URLs.
                     names = sorted(set(re.findall(
                         r"^--- FAIL: (Test[A-Za-z0-9_]+)(?=/| )", result.stdout, re.M)))
                     self.issue(1, f"Go {verb} " + (" ".join(names) or "检查失败"))
+                    if "TestRateLimit" in names:
+                        # The Go test timer includes setup. Only the assertion times the download.
+                        for elapsed in re.findall(
+                                r"^[ \t]+download_test\.go:\d+: 限速不准确：用时 (\d+(?:\.\d+)?(?:ms|s))$",
+                                result.stdout, re.M):
+                            print(f"TestRateLimit 实测下载耗时 {elapsed}")
                 if (not (assertion or diagnostic) or result.returncode < 0 or
                         re.search(r"\[(build|setup) failed\]|module lookup disabled", result.stdout)):
                     self.issue(2, f"Go {verb} 失败，请检查工具链和模块缓存，运行 ./macos/bootstrap")

@@ -24,13 +24,14 @@ class ResponseTest(unittest.TestCase):
         from unittest.mock import patch
         from macos.engine import media_requests
 
-        with patch('requests.Session.send') as send, patch.object(media_requests.Network, 'proxies', return_value={}):
+        with patch('requests.Session.send') as send, patch.object(media_requests, 'system_settings', return_value={}):
             response = send.return_value.__enter__.return_value
             response.is_redirect = False
             response.status_code = 200
             response.headers = {'Content-Length': '-1', 'Content-Type': 'image/png'}
             response.raw.read1.side_effect = [b'abc', b'']
             self.assertIsNone(media_requests.fetch_cover('http://127.0.0.1/cover'))
+            send.assert_called_once()
             response.raw.read1.assert_not_called()
 
     def test_transport_and_hook(self):

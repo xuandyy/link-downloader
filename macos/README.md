@@ -112,7 +112,7 @@ macos/Swift/.build/debug/media-cli </dev/null
 
 | 操作 | 请求、事件与限制 |
 |---|---|
-| 建立和结束会话 | `hello` 核对 `major: 1`、能力列表与 `credentials: false`。首次握手限 30 秒，普通命令写完后等回复限 10 秒。输入结束或 `shutdown` 会停止在途工作，客户端核实未决结果和引擎退出后才确认关机 |
+| 建立和结束会话 | 引擎自检匿名状态，在 `hello` 回复中报告 `major: 1`、能力列表和 `credentials: false`。Swift 校验主版本并解码能力列表。首次握手限 30 秒，普通命令写完后等回复限 10 秒。输入结束或 `shutdown` 会停止在途工作，客户端核实解析和下载终态及引擎退出后才确认关机 |
 | 提取、解析与释放 | `resolve` 从分享文本提取单个 HTTP/HTTPS 网址。`parse` 依次发出 `item` 和 `parse_end`，解析限 90 秒。最多保留 64 项，`release` 释放短期选择。清卡不取消已提交任务，选择过期后须重新解析 |
 | 请求封面 | `cover` 受理后返回同名事件。`data` 是原图最多 512 KiB 的 Base64 文本，获取失败时为 `null` |
 | 下载与取消 | `download` 提交选择，窗口以十进制字符串传入 `directoryDevice` 和 `directoryInode`。最多 [32 个未结束任务](engine/media_download.py)，包含排队项。[调度器](../app/core/manager.py)默认使用 [3 个下载槽](../app/config.py)。`cancel` 按 `taskId` 请求取消 |

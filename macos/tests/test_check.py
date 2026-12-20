@@ -117,6 +117,17 @@ class ReportTest(unittest.TestCase):
         self.assertIn('环境', output)
         self.assertNotIn('private-case', output)
 
+    def test_go_rate_limit_reports_only_the_measured_duration(self):
+        failed = result('--- FAIL: TestRateLimit (1.08s)\n'
+                        '    download_test.go:524: 限速不准确：用时 1.056725958s\n'
+                        '    download_test.go:524: 限速不准确：用时 1.1s secret\n'
+                        '    download_test.go:525: secret\nFAIL pandl/internal/engine\n', 1)
+        with patch.object(check.Report, 'command', side_effect=[result(''), failed]):
+            output = self.run_report(1, lambda report: report.go({'TMPDIR': '.'}))
+        self.assertIn('行为失败 Go test TestRateLimit', output)
+        self.assertIn('1.056725958s', output)
+        self.assertNotIn('1.1s', output)
+
 
 class CheckTest(unittest.TestCase):
     @classmethod
