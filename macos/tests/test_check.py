@@ -1,7 +1,8 @@
 """Exercise the public command with disposable stand-ins for external suites."""
+from contextlib import redirect_stdout
+from io import StringIO
 import os
 from pathlib import Path
-import runpy
 import shutil
 import signal
 import subprocess
@@ -9,11 +10,123 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+
+from macos.scripts import check
 
 MAC = Path(__file__).resolve().parents[1]
+MODULES = {**check.MAC_REQUIRED, 'test_extra': ('Example.test_new',)}
+TOTAL = sum(map(len, MODULES.values()))
+
+
+def swift_log(names, count=None):
+    lines = ["Test Suite 'All tests' started at noon"]
+    for name in names:
+        lines.extend([f"Test Case '-[{name}]' started.", f"Test Case '-[{name}]' passed (0.1 seconds)."])
+    lines.extend(["Test Suite 'All tests' passed at noon",
+                  f"    Executed {len(names) if count is None else count} tests, "
+                  "with 0 failures (0 unexpected) in 1.000 (1.000) seconds"])
+    return '\n'.join(lines) + '\n'
+
+
+def result(output, code=0):
+    return subprocess.CompletedProcess([], code, output)
+
+
+class ReportTest(unittest.TestCase):
+    def run_report(self, status, action):
+        report = check.Report(None)
+        with redirect_stdout(StringIO()) as log:
+            action(report)
+        output = log.getvalue()
+        self.assertEqual(report.status, status, output)
+        self.assertNotIn('secret', output)
+        return output
+
+    def test_missing_modules(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(check, 'ROOT', Path(tmp)):
+            output = self.run_report(2, lambda report: report.mac_suites({}, quick=False))
+            for name in check.MAC_REQUIRED:
+                self.assertIn(f'Mac {name} 缺少测试模块', output)
+
+    def test_missing_methods(self):
+        for name, required in check.MAC_REQUIRED.items():
+            for missing in required:
+                with self.subTest(missing=missing):
+                    cases = [case for case in required if case != missing] + ['Example.test_other']
+                    log = ''.join(f"{case.split('.')[-1]} ({name}.{case}) ... ok\n" for case in cases)
+                    run = result(log + f'Ran {len(cases)} tests in 0.1s\n\nOK')
+                    output = self.run_report(2, lambda report: report.unittest_result(name, run, required, mac=True))
+                    self.assertIn('缺少成功标记 ' + missing + '\n', output)
+
+    def test_python_results(self):
+        for run, status, reason in (
+            (result("FAIL: test_new (extra.Example.test_new)\nsecret\nRan 1 test in 0.1s\nFAILED (failures=1)", 1),
+             1, 'Example.test_new'),
+            (result("ERROR: test_new (extra.Example.test_new)\nImportError: secret\n"
+                    "Ran 1 test in 0.1s\nFAILED (errors=1)", 1), 2, 'ImportError'),
+            (result("... skipped 'Windows 文件权限'\nRan 1 test in 0.1s\nOK (skipped=1)"), 2, '非预期跳过'),
+            (result("Ran 0 tests in 0.1s\nOK"), 2, '无有效测试汇总'),
+        ):
+            follow = result('Ran 1 test in 0.1s\nOK')
+            with patch.object(check.Report, 'command', side_effect=[run, follow]) as command, \
+                    patch.object(check, 'MAC_REQUIRED', {}):
+                output = self.run_report(status, lambda report: report.mac_suites(
+                    {}, modules={'test_media_engine', 'test_runner'}))
+                self.assertEqual(command.call_args.args[0], 'Mac test_runner')
+            self.assertIn(reason, output)
+            if status == 2:
+                self.assertNotIn('行为失败', output)
+
+    def test_upstream_skip_and_truncation(self):
+        for run, message in (
+            (result("... skipped '没有 node'\nRan 1 test in 0.1s\nOK (skipped=1)"), 'test_kernel 非预期跳过'),
+            (result("Ran 1 test in 0.1s"), '无有效测试汇总'),
+        ):
+            output = self.run_report(2, lambda report: report.unittest_result('test_kernel', run, ()))
+            self.assertIn(message, output)
+
+    def swift(self, run, status=2):
+        with patch.object(check.Report, 'command', side_effect=[result(''), run]):
+            return self.run_report(status, lambda report: report.swift({}))
+
+    def test_swift_evidence(self):
+        names = sorted(check.SWIFT_REQUIRED)
+        for missing in names:
+            with self.subTest(missing=missing):
+                output = self.swift(result(swift_log(check.SWIFT_REQUIRED - {missing})))
+                self.assertIn('Swift 构建失败或缺少关键用例成功证据', output)
+        log = swift_log(names)
+        for invalid in ('', log.replace(names[0], 'Other.Test testOther'), log.rsplit('Test Suite', 1)[0],
+                        swift_log(names, len(names)+1), swift_log(names + names[:1]),
+                        log.replace('passed ', 'skipped ', 1), log.replace('started.', 'missing.', 1)):
+            self.assertIn('Swift', self.swift(result(invalid)))
+
+    def test_swift_failures(self):
+        names = sorted(check.SWIFT_REQUIRED)[:2]
+        log = ''.join(f"Test Case '-[{name}]' failed (0.1 seconds).\n/secret https://secret\n" for name in names)
+        output = self.swift(result(log, 1), 1)
+        for name in names:
+            self.assertIn(f'行为失败 Swift {name}\n', output)
+
+    def test_go_mixed(self):
+        failed = result('--- FAIL: TestA/private-case (0s)\nFAIL pandl/b [build failed]', 1)
+        with patch.object(check.Report, 'command', side_effect=[result(''), failed]):
+            output = self.run_report(2, lambda report: report.go({'TMPDIR': '.'}))
+        self.assertIn('行为失败 Go test TestA', output)
+        self.assertIn('环境', output)
+        self.assertNotIn('private-case', output)
 
 
 class CheckTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.commands = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        shutil.copy(MAC / 'check', cls.commands)
+        fake = cls.commands / 'fake'
+        fake.write_text(FAKE)
+        fake.chmod(0o755)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -22,99 +135,21 @@ class CheckTest(unittest.TestCase):
         mac = self.root / 'macos'
         (mac / 'tests').mkdir(parents=True)
         (mac / 'scripts').mkdir()
-        shutil.copy(MAC / 'check', mac)
+        (mac / 'check').hardlink_to(self.commands / 'check')
         shutil.copy(MAC / 'scripts/runner.py', mac / 'scripts')
-        for module, case in (
-            ('bootstrap', 'BootstrapTest.test_failed_rebuild_restores_previous_environment'),
-            ('bundle_runtime', 'BundleRuntimeTest.test_relocated_merge test_missing_probe test_moved_launch'),
-            ('build_app', 'BuildAppTest.test_signed_bundle test_refuse_foreign_outputs '
-             'test_rebuild_preserves_last_verified_app'),
-            ('check', 'CheckTest.test_failure_and_mixed'),
-            ('runner', 'RunnerTests.test_timeout_survives_group_probe_permission_race test_persistent_group_permission_error_is_reported '
-             'test_timeout_kills_stubborn_descendant_but_spares_sibling'),
-            ('media_tools', 'MediaToolsTest.test_check_does_not_install'),
-            ('media_engine',
-             'MediaEngineTest.test_eof test_eof_after_hello test_shutdown_without_eof '
-             'test_invalid_input_diagnostic_is_private test_incompatible_handshake '
-             'test_request_errors_are_correlated '
-             'test_ambiguous_shutdown_is_rejected_and_session_survives '
-             'test_parse_terminal_before_next_acceptance test_real_request_examples '
-             'test_stalled_reader_disconnects'),
-            ('anonymous', 'AnonymousTest.test_no_legacy_access'),
-            ('media_cli',
-             'CLITest.test_bad_directory_preserves_active_download '
-             'test_kill_client test_kill_engine test_resident_session '
-             'test_cli_reader_stops test_multi_and_release test_single_file '
-             'test_no_overwrite test_unsafe_destination test_merge '
-             'test_delivered_despite_empty_output_list test_unknown_when_published_path_unreadable '
-             'test_invalid_frames_cannot_confirm_shutdown test_ambiguous_optional_shutdown_fields '
-             'test_write_timeout_requires_stalled_bytes test_missing_tool '
-             'test_control_during_merge test_failed_merge_keeps_streams test_cancel_merge '
-             'test_cancel_replaced_part test_cancel_and_retry '
-             'test_cancel_preserves_unowned_sidecar test_parallel_same_name '
-             'test_cancel_one_of_two test_disconnect_while_merging '
-             'test_invalid_request_during_download test_stalled_parse_allows_cancellation '
-             'test_cancel_before_shutdown test_restart_invalidates_selection '
-             'test_shutdown_during_parse test_replaced_before_delivery '
-             'test_occupied_before_delivery test_replaced_merge_input '
-             'test_replaced_before_network_retry test_no_unsafe_range_fallback '
-             'test_directory_replaced_during_transfer test_changed_prefix_during_transfer'),
-            ('media_concurrency', 'ConcurrencyTest.test_mux_output_cannot_be_reopened_for_writing '
-                                  'test_cancel_after_real_mux_write '
-                                  'test_failed_task_does_not_stop_peer'),
-            ('media_storage',
-             'StorageTest.test_same_inode_edit_before_confirmation test_validation_only_inherits_read_access '
-             'test_cleanup_last_replacement test_replacement_before_cleanup '
-             'test_first_publication test_directory_changed_after_commit '
-             'test_numbered_path_too_long_before_publication '
-             'test_cross_device_failure test_change_after_cleanup_is_unknown '
-             'test_transfer_rejects_occupied_target test_unrelated_root '
-             'test_interrupted_cleanup_root_reopens'),
-            ('media_transfer',
-             'TransferTest.test_entity_change test_short_range test_parallel_ranges '
-             'test_resume'),
-            ('media_selection',
-             'SelectionTest.test_dash_audio_then_video test_nested_credentials_and_redirect '
-             'test_redirect_does_not_forward_cookies_between_origins test_oldest_selection_expires'),
-            ('media_fragments',
-             'FragmentTest.test_byte_ranges_share_one_entity test_dash_gaps_are_charged_only_to_the_affected_track '
-             'test_remux test_missing_middle test_missing_last '
-             'test_hls_gap_uses_segment_duration test_hls_gap_requires_unambiguous_duration '
-             'test_hls_gap_does_not_mask_truncated_video '
-             'test_retry_fills_gap test_limited test_too_many_missing '
-             'test_missing_initialization test_first_after_initialization '
-             'test_success_preserves_external_segments '
-             'test_cancel_preserves_external_segments'),
-            ('media_validation',
-             'MediaValidationTest.test_rejects_text_and_empty_file '
-             'test_container_and_selected_tracks test_strict_decode_includes_second_audio '
-             'test_time_range_requires_each_track_after_accounting_for_gaps '
-             'test_cancellation_reaps_blocked_decoder test_input_integrity_and_offset '
-             'test_changed_during_validation test_duration_header_cannot_hide_missing_audio '
-             'test_short_video_gap_does_not_extend_tail_tolerance test_held_frame_is_not_a_second_missing_segment '
-             'test_readable_header_with_truncated_tail'),
-            ('media_lifecycle',
-             'MediaLifecycleTest.test_shutdown_during_cold_probe test_eof_during_cold_probe '
-             'test_client_death_during_cold_probe test_engine_death_during_cold_probe'),
-            ('media_lifecycle', 'ToolShutdownTest.test_unverifiable_group_has_a_deadline'),
-            ('media_lifecycle', 'InheritedWriterTest.test_delivered_requires_writer_exit'
-             ' test_cancel_requires_writer_exit'
-             ' test_engine_death_stops_inherited_writer'
-             ' test_cancel_does_not_stop_parallel_mux'),
-            ('window_protocol', 'WindowProtocolTest.test_resolve_share test_display_choices '
-             'test_cover_is_separate test_timeout_frees_parser_and_discards_late_result '
-             'test_slow_transfer_reports_rate_and_verification test_resolve_does_not_truncate_authority '
-             'test_unspaced_links_in_share_are_not_forwarded test_directory_replaced_before_acceptance'),
-            ('media_network', 'NetworkTest.test_redirect test_reject test_tunnel '
-             'test_download_snapshot test_fragments test_expired test_changed_selection test_numeric_loopback '
-             'test_latest_failure test_proxy_disconnect'),
-            ('extra', 'Example.test_new'),
-        ):
-            cls, method = case.split('.')
-            with (self.root / f'macos/tests/test_{module}.py').open('a') as fixture:
-                fixture.write(
-                    f'import unittest\nclass {cls}(unittest.TestCase):\n' +
-                    ''.join(f'    def {name}(self): pass\n' for name in method.split()))
+        shutil.copy(MAC / 'scripts/check.py', mac / 'scripts')
+        (self.root / 'swift.log').write_text(swift_log(check.SWIFT_REQUIRED))
+        for module, cases in MODULES.items():
+            classes = {}
+            for case in cases:
+                cls, method = case.split('.')
+                classes.setdefault(cls, []).append(method)
+            with (mac / 'tests' / (module + '.py')).open('w') as fixture:
+                fixture.write('import unittest\n')
+                for cls, methods in classes.items():
+                    fixture.write(f'class {cls}(unittest.TestCase):\n')
+                    for method in methods:
+                        fixture.write(f'    def {method}(self): pass\n')
         (self.root / 'pan').mkdir()
         (self.root / 'tools').mkdir()
         (self.root / 'tools/test_kernel.py').write_text(KERNEL)
@@ -122,13 +157,11 @@ class CheckTest(unittest.TestCase):
         bin_dir = self.root / '.venv-macos/bin'
         bin_dir.mkdir(parents=True)
         for name in ('python', 'go', 'node', 'swift'):
-            command = bin_dir / name
-            command.write_text('#!/usr/bin/env python3\n' + FAKE)
-            command.chmod(0o755)
+            (bin_dir / name).hardlink_to(self.commands / 'fake')
 
     def environment(self, mode):
         path = str(self.root / ".venv-macos/bin") + os.pathsep + os.environ["PATH"]
-        env = dict(os.environ, PATH=path, HTTP_PROXY='bad', https_proxy='bad', All_Proxy='bad',
+        env = dict(os.environ, PATH=path, PYTHONPATH='bad', HTTP_PROXY='bad', https_proxy='bad', All_Proxy='bad',
                    no_proxy='localhost', NO_PROXY='localhost', SCENARIO=mode,
                    REAL_PYTHON=sys.executable, RECORD=str(self.root / 'calls'))
         return env
@@ -153,56 +186,103 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 137', result.stdout)
+        self.assertIn(f'Mac 通过 {TOTAL}，', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
 
-    def test_mac_failure_skip_and_empty_module_are_visible(self):
-        path = self.root / 'macos/tests/test_extra.py'
-        for body, status, message in (
-                ("self.fail('secret')", 1, "Example.test_new"),
-                ("self.skipTest('Windows 文件权限')", 2, "非预期跳过"),
-                (None, 2, "无有效测试汇总")):
-            with self.subTest(body=body):
-                path.write_text("import unittest\nclass Example(unittest.TestCase):\n"
-                                f"    def test_new(self): {body}\n" if body else "")
-                result = self.check('', 'mac')
-                self.assertEqual(result.returncode, status, result.stdout)
-                self.assertIn(message, result.stdout)
-                self.assertIn('Mac test_runner', result.stdout)
-                self.assertNotIn('secret', result.stdout + result.stderr)
+    def test_missing_environment(self):
+        (self.root / '.venv-macos').rename(self.root / 'disabled')
+        run = self.check()
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('环境或检查器异常 请先运行 ./macos/bootstrap', run.stdout + run.stderr)
 
-    def test_mac_import_error_is_not_a_behavior_failure(self):
-        (self.root / 'macos/tests/test_extra.py').write_text("raise ImportError('secret')\n")
-        result = self.check('', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('ImportError', result.stdout)
-        self.assertNotIn('secret', result.stdout + result.stderr)
+    def test_minimal_path(self):
+        run = subprocess.run(['./macos/check', 'test_check'], cwd=self.root,
+                             env=dict(self.environment(''), PATH='/usr/bin:/bin'),
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('Mac test_check', run.stdout)
+        self.assertIn('关键用例成功', run.stdout)
+        self.assertNotIn('test_kernel', run.stdout)
+        self.assertNotIn('Swift', run.stdout)
 
-    def test_missing_media_protocol_suite(self):
-        (self.root / "macos/tests/test_media_engine.py").unlink()
-        result = self.check("", "mac")
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn("test_media_engine", result.stdout)
+    def test_modules(self):
+        path = self.root / 'macos/tests/test_check.py'
+        method = check.MAC_REQUIRED['test_check'][0].split('.')[-1]
+        path.write_text(path.read_text().replace(method, 'test_other'))
+        run = self.check('', 'test_check', 'test_extra')
+        self.assertEqual(run.returncode, 2)
+        self.assertIn(check.MAC_REQUIRED['test_check'][0], run.stdout)
+        self.assertIn('Mac test_extra', run.stdout)
+        self.assertNotIn('test_runner', run.stdout)
+        for args in [('unknown',), ('test_missing',), ('test_*',), ('test_check', 'mac')]:
+            run = self.check('', *args)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn('用法', run.stdout)
 
-    def test_missing_mac_module_or_critical_method(self):
-        path = self.root / 'macos/tests/test_runner.py'
-        path.rename(path.with_suffix('.disabled'))
-        result = self.check('', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('test_runner', result.stdout)
-        path.write_text('import unittest\nclass RunnerTests(unittest.TestCase):\n    def test_other(self): pass\n')
-        result = self.check('', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('test_timeout_kills_stubborn_descendant_but_spares_sibling', result.stdout)
+    def test_selected_cli_modules_share_a_fresh_build(self):
+        run = self.check('', 'test_media_cli', 'test_window_protocol')
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertEqual(run.stdout.count('== Swift CLI =='), 1)
+        self.assertLess(run.stdout.index('== Swift CLI =='), run.stdout.index('== Mac test_media_cli =='))
+        self.assertIn('== Mac test_window_protocol ==', run.stdout)
+        self.assertNotIn('== Swift ==', run.stdout)
 
-    def test_isolation_and_single_core(self):
-        result = self.check('', 'full')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([line for line in self.calls() if 'core_offline' in line],
-                         ['-B tools/test_core_offline.py -v'])
-        self.assertFalse(any('--cases' in line for line in self.calls()))
+    def test_missing_delivery_evidence(self):
+        # Keep these examples independent of the list used to generate the fixtures.
+        missing = {
+            'test_media_cli': 'CLITest.test_delivered_despite_empty_output_list',
+            'test_media_validation': 'MediaValidationTest.test_strict_decode_includes_second_audio',
+        }
+        for module, case in missing.items():
+            path = self.root / 'macos/tests' / (module + '.py')
+            path.write_text(path.read_text().replace(case.split('.')[1], 'test_other'))
+        run = self.check('', *missing)
+        self.assertEqual(run.returncode, 2)
+        for case in missing.values():
+            self.assertIn('缺少成功标记 ' + case, run.stdout)
+
+    def test_failed_build_never_runs_tests_with_an_old_cli(self):
+        run = self.check('build-fail', 'test_media_network', 'test_media_transfer', 'test_runner')
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.stdout.count('== Swift CLI =='), 1)
+        self.assertNotIn('== Mac test_media_network ==', run.stdout)
+        self.assertNotIn('== Mac test_media_transfer ==', run.stdout)
+        self.assertIn('== Mac test_runner ==', run.stdout)
+
+    def test_swift_and_go(self):
+        for mode, expected, other in [('swift', 'Swift CLI', 'Go test'), ('go', 'Go test', 'Swift')]:
+            run = self.check('', mode)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            self.assertIn(expected, run.stdout)
+            self.assertNotIn(other, run.stdout)
+            self.assertNotIn('test_kernel', run.stdout)
+            self.assertNotIn('Mac test_', run.stdout)
+        self.assertEqual(sum(line.startswith('swift test ') for line in self.calls()), 1)
+        self.assertTrue(any('build --product media-cli' in line for line in self.calls()))
+        name = min(check.SWIFT_REQUIRED)
+        (self.root / 'swift.log').write_text(f"Test Case '-[{name}]' failed (0.1 seconds).\nsecret")
+        run = self.check('', 'swift')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(f'行为失败 Swift {name}', run.stdout)
+        self.assertNotIn('secret', run.stdout + run.stderr)
+
+    def test_language_groups_report_broken_dependencies(self):
+        for group in ('swift', 'go'):
+            with self.subTest(group=group):
+                run = self.check('mixed', group)
+                self.assertEqual(run.returncode, 2, run.stdout)
+                self.assertIn('== Python 3.13 ==', run.stdout)
+                self.assertIn('环境或检查器异常 pip', run.stdout)
+
+    def test_handshake_from_another_class_cannot_replace_the_required_test(self):
+        path = self.root / 'swift.log'
+        path.write_text(path.read_text().replace('MediaClientTests.MediaClientTests testRealHandshake',
+                                                 'MediaClientTests.Other testRealHandshake'))
+        run = self.check('', 'swift')
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('Swift 构建失败或缺少关键用例成功证据', run.stdout)
 
     def test_suite_and_total_elapsed_time(self):
         result = self.check('fail')
@@ -211,112 +291,23 @@ class CheckTest(unittest.TestCase):
         self.assertRegex(result.stdout, r'Mac test_media_tools 耗时 [0-9]+[.][0-9]+ 秒')
         self.assertRegex(result.stdout, r'总耗时 [0-9]+[.][0-9]+ 秒')
 
-    def test_swift_suite_runs_once_and_reports_failure(self):
-        result = self.check('swift-fail', 'mac')
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertEqual(sum(line.startswith('swift test ') for line in self.calls()), 1)
-        self.assertIn('Swift', result.stdout)
-        self.assertNotIn('secret', result.stdout)
-
-    def test_swift_missing_evidence(self):
-        self.assertEqual(self.check('swift-empty', 'mac').returncode, 2)
-
-    def test_swift_requires_complete_summary_and_critical_class(self):
-        for mode in ('swift-other-class', 'swift-truncated', 'swift-count', 'swift-omit'):
-            with self.subTest(mode=mode):
-                result = self.check(mode, 'mac')
-                self.assertEqual(result.returncode, 2, result.stdout)
-                self.assertIn('Swift', result.stdout)
-
-    def test_missing_live_window_regressions(self):
-        result = self.check('swift-without-window', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        for name in ('window_protocol', 'media_network'):
-            module = self.root / ('macos/tests/test_' + name + '.py')
-            module.rename(module.with_suffix('.disabled'))
-            result = self.check('', 'mac')
-            self.assertEqual(result.returncode, 2, result.stdout)
-            self.assertIn('test_' + name, result.stdout)
-            module.with_suffix('.disabled').rename(module)
-
-    def test_missing_notification_evidence(self):
-        result = self.check('swift-without-notifications', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('Swift 构建失败或缺少关键用例成功证据', result.stdout)
-
-    def test_missing_app_evidence(self):
-        path = self.root / 'macos/tests/test_build_app.py'
-        case = 'test_rebuild_preserves_last_verified_app'
-        path.write_text(path.read_text().replace(case, 'test_other'))
-        result = self.check('swift-without-app', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('Swift 构建失败或缺少关键用例成功证据', result.stdout)
-        self.assertIn('BuildAppTest.' + case, result.stdout)
-
-    def test_missing_bundle_evidence(self):
-        path = self.root / 'macos/tests/test_bundle_runtime.py'
-        path.write_text(path.read_text().replace('test_relocated_merge', 'test_other')
-                        .replace('test_moved_launch', 'test_other_launch'))
-        result = self.check('', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('BundleRuntimeTest.test_relocated_merge', result.stdout)
-        self.assertIn('BundleRuntimeTest.test_moved_launch', result.stdout)
-
-    def test_missing_publication_regression(self):
-        path = self.root / 'macos/tests/test_media_storage.py'
-        if path.exists():
-            path.write_text(path.read_text().replace('test_first_publication', 'test_other'))
-        result = self.check('', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('StorageTest.test_first_publication', result.stdout)
-
-    def test_missing_delivery_evidence(self):
-        path = self.root / 'macos/tests/test_media_cli.py'
-        path.write_text(path.read_text().replace('test_single_file', 'test_other'))
-        result = self.check('', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('CLITest.test_single_file', result.stdout)
-
-    def test_missing_delivery_and_gap_regressions(self):
-        missing = (
-            ('cli', 'CLITest.test_delivered_despite_empty_output_list'),
-            ('storage', 'StorageTest.test_numbered_path_too_long_before_publication'),
-            ('fragments', 'FragmentTest.test_hls_gap_uses_segment_duration'),
-            ('fragments', 'FragmentTest.test_hls_gap_does_not_mask_truncated_video'),
-            ('validation', 'MediaValidationTest.test_short_video_gap_does_not_extend_tail_tolerance'),
-        )
-        for module, case in missing:
-            path = self.root / f'macos/tests/test_media_{module}.py'
-            name = case.split('.')[1]
-            path.write_text(path.read_text().replace(name, name + '_renamed'))
-        result = self.check('', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        for _, case in missing:
-            self.assertIn(case, result.stdout)
-
-    def test_missing_resident_session_evidence(self):
-        path = self.root / 'macos/tests/test_media_cli.py'
-        path.write_text(path.read_text().replace('test_resident_session', 'test_other'))
-        result = self.check('', 'mac')
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn('CLITest.test_resident_session', result.stdout)
-
     def test_coverage(self):
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 1', result.stdout)
+        self.assertIn(f"Mac 通过 {len(MODULES['test_media_tools'])}，", result.stdout)
         self.assertIn('Mac test_media_tools', result.stdout)
         self.assertTrue(any('audit_281' in line for line in self.calls()))
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 137', result.stdout)
-        for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli',
-                     'media_storage', 'media_transfer', 'media_selection', 'media_fragments', 'media_concurrency',
-                     'media_validation', 'media_lifecycle', 'media_network', 'window_protocol', 'extra'):
-            self.assertEqual(result.stdout.count('== Mac test_' + name + ' =='), 1)
+        self.assertIn(f'Mac 通过 {TOTAL}，', result.stdout)
+        for name in MODULES:
+            self.assertEqual(result.stdout.count('== Mac ' + name + ' =='), 1)
+        self.assertEqual([line for line in self.calls() if 'core_offline' in line],
+                         ['-B tools/test_core_offline.py -v'])
+        self.assertFalse(any('--cases' in line for line in self.calls()))
         self.assertTrue(any('app_update' in line for line in self.calls()))
-        tags = runpy.run_path(str(self.root / 'tools/release_check.py'))['TAGS']
+        tags = check.TAGS
         for verb in ('vet', 'test'):
             args, = [line for line in self.calls() if line.startswith(verb + ' ')]
             flags = args.split()
@@ -336,25 +327,12 @@ class CheckTest(unittest.TestCase):
                 self.assertIn('环境', result.stdout)
                 self.assertIn('行为', result.stdout)
 
-    def test_missing_success_or_unexpected_skip(self):
-        for mode in ('omit', 'skip', 'truncated'):
-            result = self.check(mode, 'full')
-            self.assertEqual(result.returncode, 2, result.stdout)
-            self.assertIn('Go test', result.stdout)
-            if mode == 'skip':
-                self.assertIn('test_kernel 非预期跳过', result.stdout)
-
     def test_mixed_within_one_suite(self):
-        for mode in ('suite-mixed', 'go-mixed'):
-            result = self.check(mode, 'full')
-            self.assertEqual(result.returncode, 2, result.stdout)
-            self.assertIn('行为失败', result.stdout)
-            self.assertIn('环境', result.stdout)
-            if mode == 'go-mixed':
-                self.assertIn('Go test TestA', result.stdout)
-                self.assertNotIn('private-case', result.stdout)
-            if mode == 'suite-mixed':
-                self.assertIn('通过 0，失败 2', result.stdout)
+        result = self.check('suite-mixed')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('行为失败', result.stdout)
+        self.assertIn('环境', result.stdout)
+        self.assertIn('通过 0，失败 2', result.stdout)
 
     def test_timeout_continues(self):
         (self.root / 'tools/test_kernel.py').write_text("import time; time.sleep(4)\n")
@@ -373,6 +351,12 @@ class CheckTest(unittest.TestCase):
         self.assertIn('test_core_offline', result.stdout)
         self.assertIn('Go test', result.stdout)
 
+    def test_missing_core_success_still_runs_go(self):
+        run = self.check('omit-core', 'full')
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('缺少成功标记 FragFixTest.test_lost_network_is_not_missing', run.stdout)
+        self.assertIn('Go 通过 1 个包', run.stdout)
+
     def test_outer_interrupt_waits_for_nested_process(self):
         (self.root / 'macos/tests/test_extra.py').write_text("""
 import os, sys, unittest
@@ -385,7 +369,7 @@ class Nested(unittest.TestCase):
                 "pathlib.Path('ready').write_text(str(os.getpid())); time.sleep(6)")
         run([sys.executable, '-c', code], cwd='.', env=os.environ, timeout=10)
 """)
-        with subprocess.Popen(['./macos/check', 'mac'], cwd=self.root, env=self.environment(''),
+        with subprocess.Popen(['./macos/check', 'test_extra'], cwd=self.root, env=self.environment(''),
                               stdout=subprocess.DEVNULL) as proc:
             try:
                 deadline = time.monotonic() + 8
@@ -431,89 +415,39 @@ unittest.main()
 """
 
 
-FAKE = r"""
-import os, sys
-with open(os.environ['RECORD'], 'a') as f:
-    print(*(['swift'] if '--package-path' in sys.argv else []), *sys.argv[1:], file=f)
-assert {k:v for k,v in os.environ.items() if k.lower().endswith('_proxy')} == {'NO_PROXY':'*', 'no_proxy':'*'}
-if sys.argv[1:3] == ['-B', '-m'] and sys.argv[3] == 'unittest':
-    os.execv(os.environ['REAL_PYTHON'], [os.environ['REAL_PYTHON'], *sys.argv[1:]])
-mode = os.environ['SCENARIO']
-if mode == 'node' and sys.argv[1:] == ['--version']:
-    sys.exit(1)
-if '--package-path' in sys.argv:
-    if 'build' in sys.argv:
-        sys.exit()
-    if mode == 'swift-empty':
-        sys.exit()
-    if mode == 'swift-fail':
-        print("Test Case '-[MediaClientTests.MediaClientTests testRealHandshake]' failed (0.082 seconds).")
-        print("secret")
-        sys.exit(1)
-    names = ['testRealHandshake', 'testFragmentAndMultipleLines', 'testKilledEngineAndExplicitRestart',
-             'testColdLaunchCanFinishAfterOrdinaryCommandDeadline',
-             'testInvalidShutdownIsRejectedAndSessionContinues', 'testFrameLimitAlsoAppliesToTerminatedLines',
-             'testMissingToolDetails', 'testIncompleteDelivery']
-    if mode == 'swift-omit':
-        names.pop()
-    print("Test Suite 'All tests' started at 2026-01-01 01:02:03.000.")
-    for name in names:
-        cls = 'Other' if mode == 'swift-other-class' else 'MediaClientTests'
-        print(f"Test Case '-[MediaClientTests.{cls} {name}]' started.")
-        print(f"Test Case '-[MediaClientTests.{cls} {name}]' passed (0.082 seconds).")
-    window = [] if mode == 'swift-without-window' else [
-        'LiveSessionTests.WindowIntegrationTests testRealSelectionAndPublication',
-        'LiveSessionTests.WindowIntegrationTests testAudioAfterMetadataChange',
-        'LiveSessionTests.WindowIntegrationTests testTamperedOrReplacedDelivery',
-        'LiveSessionTests.WindowIntegrationTests testBothFormatsStayBound',
-        'LiveSessionTests.WindowIntegrationTests testCancelWhilePeerDelivers',
-        'LiveSessionTests.WindowIntegrationTests testCancelFirstOfTwoActiveTransfers',
-        'LiveSessionTests.WindowIntegrationTests testCancelSecondOfTwoActiveTransfers',
-        'LiveSessionTests.WindowIntegrationTests testDisconnectPreservesOnlyConfirmedOutcomes',
-        'LiveSessionTests.WindowIntegrationTests testGapIsVisibleOnlyOnAffectedFile',
-        'LiveSessionTests.WindowIntegrationTests testChangeDirectoryAndCopyWithoutReplacing',
-        'LiveSessionTests.WindowSessionTests testRetryRequiresExplicitChoiceForReplacedDirectory',
-        'LiveSessionTests.WindowSessionTests testReplacedBeforeReceiptIsNotAdopted',
-        'LiveSessionTests.WindowSessionTests testReparseOldCardsReusesCompleteReplacement',
-        'LiveSessionTests.WindowSessionTests testSecondBatchTapPreservesFirstPendingResults',
-        'LiveWindowTests.WindowTests testQuitAllowsGoingBackAndWaitsForShutdown',
-        'LiveWindowTests.BundleLaunchTests testMissingRuntimeNeverUsesWorkingDirectory',
-        'LiveWindowTests.BundleLaunchTests testMovedBundleRequiresItsOwnToolsAndModules',
-        'LiveSessionTests.WindowSessionTests testNotificationsFollowSubmittedTasksThroughDisconnect',
-        'LiveWindowTests.NotificationTests testDeniedPermissionDoesNotRepeat',
-        'LiveWindowTests.NotificationTests testOnlyBackgroundResultsUseAnonymousNotifications',
-        'LiveWindowTests.NotificationTests testNotificationOpensOnlyMatchingTask',
-    ]
-    if mode == 'swift-without-notifications':
-        window.remove('LiveWindowTests.NotificationTests testOnlyBackgroundResultsUseAnonymousNotifications')
-    if mode == 'swift-without-app':
-        window.remove('LiveWindowTests.BundleLaunchTests testMissingRuntimeNeverUsesWorkingDirectory')
-    for name in window:
-        print(f"Test Case '-[{name}]' started.")
-        print(f"Test Case '-[{name}]' passed (0.082 seconds).")
-    if mode != 'swift-truncated':
-        count = len(names) + len(window) + (mode == 'swift-count')
-        print("Test Suite 'All tests' passed at 2026-01-01 01:02:04.000.")
-        print(f"    Executed {count} tests, with 0 failures (0 unexpected) in 1.000 (1.000) seconds")
-    sys.exit()
-if sys.argv[1] in ('vet', 'test'):
-    if mode == 'go-mixed' and sys.argv[1] == 'test':
-        print('--- FAIL: TestA/private-case (0s)\nFAIL pandl/b [build failed]')
-        sys.exit(1)
-    assert os.environ['GOPROXY'] == 'off'
-    print('ok\tpandl/internal/example\t0.1s')
-    sys.exit()
-if 'pip' in sys.argv and mode == 'mixed':
-    sys.exit(1)
-if 'tools/test_kernel.py' in sys.argv:
-    if mode == 'interrupt':
-        import signal
-        os.kill(os.getppid(), signal.SIGINT)
-    if mode != 'truncated':
-        os.execv(os.environ['REAL_PYTHON'], [os.environ['REAL_PYTHON'], *sys.argv[1:]])
-if mode != 'omit' or 'tools/test_core_offline.py' not in sys.argv:
-    for name in os.environ.get('VD_REQUIRED', '').split():
-        print('VD-OK', name)
-if mode != 'truncated':
-    print('Ran 100 tests in 0.1s\n\nOK')
+FAKE = r"""#!/bin/sh
+set -eu
+if [ "${2:-}" = macos/scripts/check.py ]; then
+    exec "$REAL_PYTHON" "$@"
+fi
+case "$0" in
+    */swift) echo "swift $*" >> "$RECORD" ;;
+    *) echo "$*" >> "$RECORD" ;;
+esac
+[ -z "${PYTHONPATH+x}" ] && [ "$NO_PROXY" = '*' ] && [ "$no_proxy" = '*' ] || exit 2
+if env | grep -i '_proxy=' | grep -vE '^(NO_PROXY|no_proxy)='; then exit 2; fi
+case "$1" in
+    build) [ "$SCENARIO" != build-fail ]; exit ;;
+    test|vet)
+        if [ "$2" = --package-path ]; then cat swift.log; exit 0; fi
+        [ "$GOPROXY" = off ] || exit 2
+        echo "ok pandl/internal/example 0.1s"
+        exit 0 ;;
+    --version) [ "$SCENARIO" != node ]; exit ;;
+esac
+case "$2" in
+    -m)
+        if [ "$3" = unittest ]; then exec "$REAL_PYTHON" "$@"; fi
+        if [ "$3" = pip ] && [ "$SCENARIO" = mixed ]; then exit 1; fi ;;
+    tools/test_kernel.py)
+        if [ "$SCENARIO" = interrupt ]; then kill -INT "$PPID"; fi
+        exec "$REAL_PYTHON" "$@" ;;
+esac
+for name in ${VD_REQUIRED:-}; do
+    if [ "$SCENARIO" = omit-core ] && [ "$name" = FragFixTest.test_lost_network_is_not_missing ]; then continue; fi
+    echo "VD-OK $name"
+done
+echo 'Ran 100 tests in 0.1s
+
+OK'
 """

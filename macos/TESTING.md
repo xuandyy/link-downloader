@@ -11,12 +11,13 @@
 | 单项 | 每次先复现再修复 | `.venv-macos/bin/python -B -m unittest macos.tests.test_runner.RunnerTests.test_failed_start` | 1–5 秒 |
 | 模块 | 一个行为完成后 | `.venv-macos/bin/python -B -m unittest macos.tests.test_runner` | 30 秒内 |
 | 快速 | 小改动交付时加跑相关用例 | `./macos/check` | 30 秒内 |
+| 快捷子组 | 隔离环境单跑 Swift、Go 或指定 Mac Python 模块 | `./macos/check swift`、`./macos/check go`、`./macos/check test_media_storage test_media_transfer` | 按子组记录，Go 每次重建构建缓存 |
 | Mac 专项 | 多个工程模块一起验证 | `./macos/check mac` | — |
 | 完整 | 集成、阶段验收、同步上游，或涉及下载、依赖、进程、并发、文件、数据 | `./macos/check full` | 10 分钟内 |
 
-[检查器](check)三种模式都检查 Python 环境与 pip 依赖。快速检查跑上游一致性、内核、历史审计和 Mac 的 `test_media_tools`。Mac 专项构建 Swift CLI，执行 XCTest 和全部 Mac Python 测试，不跑上游套件或 Go。完整检查合并前两组并去重，另查软件更新、Node.js、FFmpeg/ffprobe、上游核心离线套件、Go vet 和测试。Windows 与 Android 的[发布检查](../tools/release_check.py)另有范围。
+[检查入口](check)通过工作树内的 `.venv-macos/bin/python` 调用 [check.py](scripts/check.py)，不依赖宿主系统 `python3` 版本。所有模式都检查 Python 环境与 pip 依赖。快速检查跑上游一致性、内核、历史审计和 Mac 的 `test_media_tools`。Mac 专项构建 Swift CLI，执行 XCTest 和全部 Mac Python 测试，不跑上游套件或 Go。完整检查合并前两组并去重，另查软件更新、Node.js、FFmpeg/ffprobe、上游核心离线套件、Go vet 和测试。Windows 与 Android 的[发布检查](../tools/release_check.py)另有范围。
 
-- Swift 单跑用 `swift test --package-path macos/Swift --disable-swift-testing`，只停用 Swift Testing，保留 XCTest。单跑 `.venv-macos/bin/python -B -m unittest macos.tests.test_media_cli` 前先用 `swift build --package-path macos/Swift --product media-cli` 更新客户端。真实进程测试需本机回环和查询自有进程的权限。
+- 选跑 Python 模块时，依赖 Swift CLI 的模块共用一次增量构建。构建失败会标明未执行的模块并返回失败，独立模块继续。新增依赖 CLI 的模块须登记在 [CLI_MODULES](scripts/check.py)。直接用 unittest 运行这些模块前先执行 `swift build --package-path macos/Swift --product media-cli`。Swift 选用例见[真实窗口联验](#真实窗口联验)。真实进程测试需本机回环和查询自有进程的权限。
 - 同机、同依赖和缓存条件下比较多次耗时（含启动和回收），优先排查重复工作、固定等待和初始化。超出目标不能跳过验证、缩短必要等待或放宽断言。仅诊断超时时用 `MAC_CHECK_TIMEOUT` 缩短单条命令时限（整数 1–999999 秒），正常回归不设置。
 
 ## 测试要求的依据
@@ -48,7 +49,7 @@
 
 ## 发现、变更与故障处理
 
-- Python 用 unittest。将 `test_*.py` 直接放在 [macos/tests/](tests/)，其中的 `test_*` 方法自动进入 Mac 专项与完整检查。关键用例另在 [check](check) 的 `MAC_REQUIRED`、`SWIFT_REQUIRED` 分别登记 Python、Swift 方法，并更新[检查器样例](tests/test_check.py)。不靠固定总数防漏。
+- Python 用 unittest。将 `test_*.py` 直接放在 [macos/tests/](tests/)，其中的 `test_*` 方法自动进入 Mac 专项与完整检查。关键用例仅在 [check.py](scripts/check.py) 的 `MAC_REQUIRED`、`SWIFT_REQUIRED` 单处登记，[检查器测试](tests/test_check.py)自动同步读取，无需双处抄录。不靠固定总数防漏。
 - 缺少登记模块或成功证据、空套件、异常跳过、汇总不全均不通过。Mac 用例不得跳过。XCTest 按完整类名、方法名逐套核对起止、结果和汇总。上游关键项核对 `VD-OK`，逐项核实平台跳过。Go 补丁随包使用上游正式构建标签测试。
 - 新语言、目录或框架先证明能发现用例、传播失败、识别跳过且不重复执行。优先补 Mac 差异与接口测试。改名、删除或合并用例时交代保护去向，复核登记表。同步上游时比较具体行为和跳过原因。
 - 检查器返回 0 表示通过，1 表示行为失败，2 表示环境或检查器异常（含混合故障），130 表示主动中断。失败后继续独立套件，中断时先清理。仅留安全标识，隐藏个人路径、凭据和完整分享链接。
@@ -73,7 +74,7 @@ swift build --package-path macos/Swift --product media-cli
 
 - [窗口联验](Swift/Tests/LiveSessionTests/WindowIntegrationTests.swift)检查一链多项、并发同名、双格式、换目录、取消、断连、缺片、清卡及切换代理后手动重试。分别核对窗口、实际成品和进程。
 - [协议](tests/test_window_protocol.py)和[网络](tests/test_media_network.py)覆盖输入、超时、显示字段和逐跳选路。旧回环测试用 `VD_MEDIA_LOOPBACK_ONLY=1` 限制媒体请求，代理测试只替换系统配置与测试主机解析入口。日常回归不使用真实系统代理或公网样本。
-- 2B 按 [B14](https://github.com/xuandyy/link-downloader/issues/41) 完整回归、留存独审和首败复验，再按 [B15](https://github.com/xuandyy/link-downloader/issues/42) 授权试真实网页。亲验结论由维护者确认。
+- 2B 已按 [B14](https://github.com/xuandyy/link-downloader/issues/41) 完成完整回归、独审与首败复验，并按 [B15](https://github.com/xuandyy/link-downloader/issues/42) 完成授权真实网页亲验。
 
 ## 独立应用联验
 
@@ -88,7 +89,7 @@ swift test --package-path macos/Swift --disable-swift-testing --filter 'BundleLa
 - [运行资源](tests/test_bundle_runtime.py)在含中文和空格的路径、空搜索路径下验证解释器、证书、扩展、工具、合并后的音视频、监护退出与缺件。仅在副本跟踪真实写入者。延迟握手另测首次导入超过普通命令时限。
 - [构建入口](tests/test_build_app.py)用小型 Swift 工程和替代资源验证签名、图标、拒绝接管外来输出和保留旧成品。[窗口启动](Swift/Tests/LiveWindowTests/BundleLaunchTests.swift)核对缺件和指向包外的路径。
 - [通知](Swift/Tests/LiveWindowTests/NotificationTests.swift)用受控回复与结果检查提示、隐私和定位。独立标识的本地签名副本配合[本机样本](tests/window_samples.py)只验证下载。最终应用的真实权限、后台投递和点击定位单列，禁止重置权限来补测。
-- 整包核对签名、包内路径、合并解码、双任务取消、关窗恢复、定位、退出及缺件。记录机型、系统、包体积、冷启动计时起止、内存口径与未验项。[C05](https://github.com/xuandyy/link-downloader/issues/47) 由维护者用最终应用走通获准的真实网页并核对成品，详见[M1 亲验要求](specs/02-m1.md#testing-decisions)。
+- 整包核对签名、包内路径、合并解码、双任务取消、关窗恢复、定位、退出及缺件。记录机型、系统、包体积、冷启动计时起止、内存口径与未验项。M1 的 [C05](https://github.com/xuandyy/link-downloader/issues/47) 已由维护者用最终应用走通获准真实网页并验收通过，详见[M1 亲验要求](specs/02-m1.md#testing-decisions)。
 
 ## Apple 移植案例
 
