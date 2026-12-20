@@ -88,8 +88,12 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
     durations = []
     if 'mac_hls_init' in info:
         init = info['mac_hls_init']
-        if info.get('mac_duration'):
+        durations = info['mac_hls_durations']
+        if info['mac_duration']:
             task.manifest_duration = max(getattr(task, 'manifest_duration', 0), info['mac_duration'])
+        # yt-dlp counts media URIs only and can omit ads. Never use the
+        # original indices as a gap allowance after filtering.
+        can_skip = bool(durations) and not ctx.get('ad_frags') and len(durations) == total
     else:
         # DASH counts the initialization object in total_frags. If it is
         # ambiguous never let the second object count as a skippable segment.
@@ -103,7 +107,7 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
                                    for n in lengths):
                     durations = lengths
                     task.manifest_duration = max(getattr(task, 'manifest_duration', 0), sum(lengths))
-    can_skip = bool(total and info.get('mac_sequence_known', True))
+        can_skip = bool(total)
     state = task._frag
     state.seen(stream, total)
     decrypt = fd.decrypter(info)
@@ -191,6 +195,38 @@ def _multiple(fd, *streams, **kwargs):
             ctx['dest_stream'].close()
 
 
+def _hls_timing(text, info):
+    # Each media URI needs its own EXTINF, even when tags such as
+    # EXT-X-BYTERANGE intervene. EXT-X-MAP has no media duration.
+    durations = []
+    media = 0
+    aligned = True
+    init = end = False
+    for line in map(str.strip, text.splitlines()):
+        if line.startswith('#EXTINF:'):
+            value = line.removeprefix('#EXTINF:').partition(',')[0]
+            seconds = float(value) if re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', value) else 0
+            if 0 < seconds < math.inf:
+                durations.append(seconds)
+            else:
+                aligned = False
+        elif line.startswith('#EXT-X-MAP:'):
+            init = True
+        elif line == '#EXT-X-ENDLIST':
+            end = True
+        elif line and not line.startswith('#'):
+            media += 1
+            if media != len(durations):
+                aligned = False
+    total = sum(durations)
+    if not math.isfinite(total):
+        aligned = False
+        total = 0
+    info['mac_hls_init'] = int(init)
+    info['mac_duration'] = total
+    info['mac_hls_durations'] = durations if end and aligned and media == len(durations) else []
+
+
 def install():
     from yt_dlp.downloader.external import FFmpegFD
     from yt_dlp.downloader.fragment import FragmentFD
@@ -199,13 +235,7 @@ def install():
     can_download = HlsFD.can_download
 
     def manifest(text, info, *args, **kwargs):
-        info['mac_hls_init'] = int('#EXT-X-MAP:' in text)
-        info['mac_sequence_known'] = '#EXT-X-ENDLIST' in text
-        durations = re.findall(r'(?m)^#EXTINF:([\d.]+)', text)
-        if durations:
-            seconds = sum(map(float, durations))
-            if math.isfinite(seconds) and seconds > 0:
-                info['mac_duration'] = seconds
+        _hls_timing(text, info)
         return can_download(text, info, *args, **kwargs)
 
     def external(fd, filename, info):

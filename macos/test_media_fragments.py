@@ -70,6 +70,70 @@ class FragmentTest(unittest.TestCase):
         self.assertEqual(result['missingFragments'], 1)
         self.assertAlmostEqual(result['missingSeconds'], 1, delta=.25)
 
+    def variable_hls(self, name, *, audio=6, video=6, mapped=False):
+        # A 6 s playlist split at 1, 4 and 5 s, with optional fMP4 initialization.
+        folder = self.samples.root / name
+        folder.mkdir()
+        subprocess.run([
+            media_samples.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+            f'testsrc2=size=160x90:rate=10:duration={video}', '-f', 'lavfi', '-i',
+            f'sine=sample_rate=48000:duration={audio}', '-c:v', 'libx264', '-bf', '0',
+            '-g', '120', '-sc_threshold', '0', '-force_key_frames', '1,4,5', '-c:a', 'aac',
+            '-f', 'hls', '-hls_segment_type', 'fmp4' if mapped else 'mpegts',
+            '-hls_time', '1', '-hls_playlist_type', 'vod', 'sample.m3u8',
+        ], cwd=folder, check=True, timeout=12)
+        self.item, = self.client.parse(self.samples.url(name + '/sample.m3u8'))
+        self.out = self.client.home / name
+        self.out.mkdir()
+        return folder
+
+    def test_hls_gap_uses_segment_duration(self):
+        # A 1.5 s average would hide a short audio tail or reject a valid 3 s gap.
+        for audio, missing, remaining in ((5.55, 'sample2.ts', None), (6, 'sample1.ts', 3),
+                                          (6, 'sample2.ts', 5), (6, 'sample1.m4s', 3)):
+            with self.subTest(audio=audio, missing=missing):
+                folder = self.variable_hls(f'hls-{audio}-{missing}', audio=audio, mapped=missing.endswith('.m4s'))
+                (folder / missing).unlink()
+                result = self.run_task()
+                if remaining is not None:
+                    self.check_movie(result)
+                    self.assertEqual(result['missingFragments'], 1)
+                    self.assertAlmostEqual(result['missingSeconds'], 1.5)
+                    pcm = subprocess.check_output([
+                        media_samples.FFMPEG, '-nostdin', '-v', 'error', '-i', result['path'],
+                        '-map', '0:a:0', '-f', 's16le', '-',
+                    ], timeout=10)
+                    self.assertAlmostEqual(len(pcm) / (2 * 48000), remaining, delta=.1)
+                else:
+                    self.assertEqual(result['status'], 'failed')
+                    self.assertEqual(result['code'], 'invalid_media')
+                    self.assertFalse(list(self.out.iterdir()))
+
+    def test_hls_gap_does_not_mask_truncated_video(self):
+        # The remaining timestamps still span the 3 s hole. Shorten just
+        # the final video by nine frames, leaving audio and playlist intact.
+        short = self.variable_hls('short', video=5.1)
+        full = self.variable_hls('full')
+        (short / 'sample3.ts').replace(full / 'sample3.ts')
+        (full / 'sample1.ts').unlink()
+        result = self.run_task()
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['code'], 'invalid_media')
+        self.assertFalse(list(self.out.iterdir()))
+
+    def test_hls_gap_requires_unambiguous_duration(self):
+        # Move one EXTINF past its URI. The total time and tag count still
+        # match, but the missing segment has no duration of its own.
+        root = self.samples.root
+        manifest = (root / 'sample.m3u8').read_text().splitlines()
+        index = manifest.index('sample2.ts')
+        manifest[index-1], manifest[index] = manifest[index], manifest[index-1]
+        (root / 'ambiguous.m3u8').write_text('\n'.join(manifest) + '\n')
+        (root / 'sample2.ts').unlink()
+        self.item, = self.client.parse(self.samples.url('ambiguous.m3u8'))
+        self.assertEqual(self.run_task()['status'], 'failed')
+        self.assertFalse(list(self.out.iterdir()))
+
     def test_missing_last(self):
         (self.samples.root / 'sample5.ts').unlink()
         self.assertEqual(self.run_task()['status'], 'failed')
@@ -79,17 +143,22 @@ class FragmentTest(unittest.TestCase):
         requests = []
 
         def retry(path):
-            if path == '/sample2.ts':
+            if path == missing:
                 requests.append(path)
                 if len(requests) <= 2:
                     return 404
 
         self.route(retry)
-        result = self.run_task()
-        self.check_movie(result)
-        self.assertEqual(len(requests), 3)
-        self.assertNotIn('missingFragments', result)
-        self.assertNotIn('missingSeconds', result)
+        for missing in ('/sample2.ts', '/variable/sample1.ts'):
+            with self.subTest(missing=missing):
+                if missing.startswith('/variable/'):
+                    self.variable_hls('variable')
+                requests.clear()
+                result = self.run_task()
+                self.check_movie(result)
+                self.assertEqual(len(requests), 3)
+                self.assertNotIn('missingFragments', result)
+                self.assertNotIn('missingSeconds', result)
 
     def test_limited(self):
         self.route(lambda path: 429 if path == '/sample2.ts' else None)

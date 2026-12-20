@@ -120,6 +120,20 @@ class MediaValidationTest(unittest.TestCase):
         self.rejected(fd, duration=2, missing_seconds=.2)
         validate_media(fd, container='mp4', tracks=('video', 'audio'), duration=2, missing_seconds=.8)
 
+    def test_short_video_gap_does_not_extend_tail_tolerance(self):
+        # At 12 fps the skipped interval is only 1/6 s. Four additional
+        # missing frames at the end exceed the total 0.25 s tolerance.
+        fd = self.media('-vf', "select='not(between(n,6,7))*lt(n,20)'",
+                        '-fps_mode', 'passthrough', '-bf', '0')
+        self.rejected(fd, duration=2, missing_seconds={'video': 2 / 12})
+
+    def test_held_frame_is_not_a_second_missing_segment(self):
+        # A variable-rate shot holds one frame, followed by a 0.5 s gap.
+        fd = self.media('-vf', "select='not(between(n,1,5)+between(n,12,17))'",
+                        '-fps_mode', 'passthrough', '-bf', '0')
+        validate_media(fd, container='mp4', tracks=('video', 'audio'),
+                       duration=2, missing_seconds={'video': .5})
+
     def test_readable_header_with_truncated_tail(self):
         fd = self.media('-movflags', '+frag_keyframe+empty_moov')
         os.ftruncate(fd, os.fstat(fd).st_size - 3000)

@@ -83,15 +83,22 @@ def _streams(metadata, container, tracks):
 class _TimeRange:
     """Record decoded output timestamps without retaining per-frame data."""
 
-    def __init__(self, stream):
+    tolerance = .25
+
+    def __init__(self, stream, missing_seconds):
         self.start, self.end = math.inf, -math.inf
+        self.missing_seconds = missing_seconds
         self.audio = stream['codec_type'] == 'audio'
         self.decoded_audio = 0
+        self.video_gaps = 0
         if self.audio:
             # The null muxer receives uncompressed signed 16-bit samples.
             self.byte_rate = 2 * int(stream['channels']) * int(stream['sample_rate'])
         else:
             rate = stream.get('avg_frame_rate')
+            # A preserved gap lowers the average rate without lengthening frames.
+            if missing_seconds and stream.get('r_frame_rate') not in (None, '0/0'):
+                rate = stream['r_frame_rate']
             self.frame_duration = float(1 / Fraction(rate)) if rate and rate != '0/0' else 0
 
     def add(self, pts, size):
@@ -100,19 +107,25 @@ class _TimeRange:
             self.decoded_audio += length
         else:
             length = self.frame_duration
+            # Remuxing may preserve or close a skipped segment's timestamp
+            # jump. A preserved hole must not also excuse a shortened tail.
+            if self.missing_seconds and math.isfinite(self.end) and pts - self.end > length / 2:
+                self.video_gaps += pts - self.end
         self.start = min(self.start, pts)
         self.end = max(self.end, pts + length)
 
-    def verify(self, expected, missing_seconds):
+    def verify(self, expected):
         # Allow short encoder delay and rounding. The gap budget comes only
         # from verified missing fragments, never from the candidate itself.
-        tolerance = .25
-        if not math.isfinite(expected) or not 0 <= missing_seconds < expected:
+        if not math.isfinite(expected) or not 0 <= self.missing_seconds < expected:
             raise MediaError('invalid_media', reason='duration')
-        if not math.isfinite(self.start) or abs(self.start) > tolerance:
+        if not math.isfinite(self.start) or abs(self.start) > self.tolerance:
             raise MediaError('invalid_media', reason='start')
-        minimum = expected - missing_seconds - tolerance
-        if not minimum <= self.end <= expected + tolerance or self.audio and self.decoded_audio < minimum:
+        minimum = expected - self.missing_seconds - self.tolerance
+        # A variable frame rate can also leave long intervals. Only debit
+        # the confirmed segment allowance, never all pauses in the picture.
+        covered = self.decoded_audio if self.audio else self.end - min(self.video_gaps, self.missing_seconds)
+        if not minimum <= self.end <= expected + self.tolerance or covered < minimum:
             raise MediaError('invalid_media', reason='duration')
 
 
@@ -149,11 +162,15 @@ def validate_media(fd, *, container, tracks, duration=None, missing_seconds=0, s
     try:
         metadata = json.loads(_run('ffprobe', fd, [
             *_INPUT, '-show_entries',
-            'format=format_name,duration:stream=index,codec_type,avg_frame_rate,sample_rate,channels'
+            'format=format_name,duration:stream=index,codec_type,avg_frame_rate,r_frame_rate,sample_rate,channels'
             ':stream_disposition=attached_pic', '-of', 'json'], cancelled))
         streams = _streams(metadata, container, tracks)
         mapping = [arg for stream in streams for arg in ('-map', f"0:{stream['index']}")]
-        ranges = [_TimeRange(stream) for stream in streams]
+        ranges = []
+        for stream in streams:
+            allowance = (missing_seconds.get(stream['codec_type'], 0)
+                         if isinstance(missing_seconds, dict) else missing_seconds)
+            ranges.append(_TimeRange(stream, allowance))
 
         # Read the muxer's serial reports. Per-encoder reports can interleave
         # partial lines when audio and video are processed concurrently.
@@ -169,9 +186,7 @@ def validate_media(fd, *, container, tracks, duration=None, missing_seconds=0, s
             cancelled, parse=packet)
         expected = duration or metadata['format'].get('duration') or max(span.end for span in ranges)
         for span in ranges:
-            kind = 'audio' if span.audio else 'video'
-            allowance = missing_seconds.get(kind, 0) if isinstance(missing_seconds, dict) else missing_seconds
-            span.verify(float(expected), allowance)
+            span.verify(float(expected))
         if sha256 is not None:
             _verify_hash(fd, candidate.st_size, sha256, cancelled)
         _check_cancelled(cancelled)
