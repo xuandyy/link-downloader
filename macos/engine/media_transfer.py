@@ -132,13 +132,15 @@ def install(current):
             for lo, end, expected in regions:
                 if lo != cursor:
                     raise MediaError('range_gap')
-                actual = hashlib.sha256()
+                # Even one connection can split into several regions on retry.
+                actual = whole if len(regions) == 1 else hashlib.sha256()
                 while cursor < end:
                     data = os.pread(handle, min(end - cursor, BLOCK), cursor)
                     if not data:
                         raise MediaError('short_read')
                     whole.update(data)
-                    actual.update(data)
+                    if actual is not whole:
+                        actual.update(data)
                     cursor += len(data)
                 if actual.digest() != expected:
                     raise MediaError('content_changed')

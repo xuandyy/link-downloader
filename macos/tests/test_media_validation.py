@@ -187,6 +187,33 @@ class MediaValidationTest(unittest.TestCase):
         validate_media(fd, container='mp4', tracks=('video', 'audio'),
                        duration=2, missing_seconds={'video': .5})
 
+    def test_authored_tail_and_equal_trim_require_independent_evidence(self):
+        # A 250 fps clock represents a 388 ms video tail exactly. PCM avoids
+        # encoder padding when comparing a 400 ms audio tail.
+        for track, length in (('audio', 1.6), ('video', 1.612)):
+            for trimmed in (False, True):
+                with self.subTest(track=track, trimmed=trimmed), tempfile.TemporaryFile() as stream:
+                    audio = length if track == 'audio' and not trimmed else 2
+                    video = length if track == 'video' and not trimmed else 2
+                    options = ['-af', f'atrim=duration={length}'] if track == 'audio' else [
+                        '-vf', f'trim=duration={length}']
+                    subprocess.run([
+                        TOOLS / 'ffmpeg', '-nostdin', '-v', 'error',
+                        '-f', 'lavfi', '-i', f'testsrc2=size=64x48:rate=250:duration={video}',
+                        '-f', 'lavfi', '-i', f'sine=duration={audio}',
+                        *(options if trimmed else []), '-c:a', 'pcm_s16le',
+                        '-c:v', 'libx264', '-threads', '1', '-f', 'mov', 'fd:'],
+                        stdout=stream, check=True, timeout=10)
+                    stream.seek(0)
+                    observed = json.loads(subprocess.check_output([
+                        TOOLS / 'ffprobe', '-v', 'error', '-show_entries',
+                        'stream=codec_type,duration', '-of', 'json', '-i', 'fd:'], stdin=stream, timeout=5))
+                    times = {item['codec_type']: float(item['duration']) for item in observed['streams']}
+                    self.assertEqual(times[track], length)
+                    self.assertEqual(max(times.values()), 2)
+                    error = self.rejected(stream.fileno(), container='mov', duration=2)
+                    self.assertEqual(error.details['reason'], 'duration')
+
     def test_readable_header_with_truncated_tail(self):
         fd = self.media('-movflags', '+frag_keyframe+empty_moov')
         os.ftruncate(fd, os.fstat(fd).st_size - 3000)
