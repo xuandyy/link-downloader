@@ -2,12 +2,9 @@
 import base64
 from contextlib import closing
 import hashlib
-from io import BytesIO
 import json
-import os
 from pathlib import Path
 import queue
-import socket
 import subprocess
 import sys
 import tempfile
@@ -21,24 +18,11 @@ CLIP = '1' * 19
 
 
 def controlled(home, data, high):
-    # Everything below runs in a dedicated interpreter. Deny socket access
-    # even if the extractor switches to a different networking library.
-    def offline(event, args):
-        if event in ('socket.connect', 'socket.getaddrinfo'):
-            os._exit(77)
-    def no_lookup(*args, **kwargs):
-        raise socket.gaierror()
-    socket.getaddrinfo = no_lookup
-    sys.addaudithook(offline)
     sys.path.insert(0, str(ROOT))
-    from macos.engine import media_requests
+    from macos.tests import offline_http
     from macos.engine.media_core import MediaCore, MediaError
     from macos.engine.media_engine import resolve
     from macos.engine.media_process import ToolGroup
-    from requests.adapters import HTTPAdapter
-    from requests import Response
-    from urllib3.response import HTTPResponse
-
     observed = []
     problem = None
     public = 'https://www.xiaohongshu.com/explore/' + NOTE
@@ -79,17 +63,7 @@ def controlled(home, data, high):
         body = f'<html><script>{assignment}{json.dumps(state)}</script></html>'
         return 200, {'Content-Type': 'text/html'}, body.encode()
 
-    def send(adapter, request, **kwargs):
-        status, headers, body = respond(request)
-        result = Response()
-        result.request, result.url, result.status_code = request, request.url, status
-        result.headers.update(headers)
-        result.headers['Content-Length'] = str(len(body))
-        result.raw = HTTPResponse(body=BytesIO(body), status=status, headers=result.headers, preload_content=False)
-        return result
-
-    HTTPAdapter.send = send
-    media_requests.system_settings = lambda: {}
+    offline_http.install(respond)
     with closing(ToolGroup()), closing(MediaCore()) as core:
         results = {}
         for site, direct, short, name, domain in (
