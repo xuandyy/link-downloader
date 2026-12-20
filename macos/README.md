@@ -2,7 +2,7 @@
 
 ## 当前交接
 
-**M1 基础可用版已验收，Phase 2C 已合入本地 `codex/macos`。** 维护者确认通过的独立应用基于 `1cd94b4`。从 Finder 打开后，可匿名解析公开媒体网页、选择格式和目录、下载、取消、打开成品并在 Finder 定位。关窗后下载继续，退出后不恢复。
+**M1 基础可用版已验收，Phase 2C 已合入 `codex/macos`。** 维护者确认通过的独立应用基于 `1cd94b4`。从 Finder 打开后，可匿名解析公开媒体网页、选择格式和目录、下载、取消、打开成品并在 Finder 定位。关窗后下载继续，退出后不恢复。
 
 本机可直接使用仓库同级的 `link-downloader-acceptance/phase2c/1cd94b4 体验/链接解析下载器.app`，无需终端。其他开发工作树见[构建独立应用](#构建独立应用)。本批保留[原作者稳定版 v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`），未修改共享代码。
 
@@ -12,7 +12,7 @@
 
 **无需操作。本批停在 M1，Phase 3 未启动。** 后续由维护者决定何时转段。若另行授权，下一位领队先按[上游手册](UPSTREAM.md#何时同步)复核稳定版，再按[路线图](ROADMAP.md#phase-3-规划时重新评估)评估任务恢复与数据兼容。当前没有选定存储方案或授权迁移。
 
-本次仅本地交付，未推送或修改远程任务。[M1 父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) 及 [2C 工单](https://github.com/xuandyy/link-downloader/milestone/5) 的线上状态可能落后于本页。后续整理远端需单独授权。
+在 [M1 父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) 查看阶段结论，在 [2C 工单](https://github.com/xuandyy/link-downloader/milestone/5) 查看各项验收依据。GitHub 上的 `codex/macos` 保存源码和文档，应用与验收包保留在本机。
 
 ## 构建独立应用
 
