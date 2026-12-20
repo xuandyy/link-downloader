@@ -108,15 +108,27 @@ class Access:
                     raise MediaError('access_denied')
         return cookies
 
-    def authorize(self, request):
-        self.guard(request.url, *request.headers.values(), request.body or '')
-        target = urlsplit(request.url)
+    def _target(self, url):
+        target = urlsplit(url)
         if target.scheme != 'https' and self.site != 'loopback':
-            return False
+            return None
         # Requests decodes escaped dots after normalization, while a lower
         # layer may still remove dot segments. Do not guess the server path.
         if (re.search(r'(?i)%(?:2f|5c|25)', target.path)
                 or any(segment in ('.', '..') for segment in target.path.split('/'))):
+            return None
+        return target
+
+    def has_cookie(self, url, name):
+        """Tell a site extractor whether its request qualifies, without disclosing a value."""
+        target = self._target(url)
+        return target is not None and any(c.name == name and c.value and c.matches(target)
+                                          for c in self.store.cookies(self))
+
+    def authorize(self, request):
+        self.guard(request.url, *request.headers.values(), request.body or '')
+        target = self._target(request.url)
+        if target is None:
             return False
         # Validation may be slow. Serialize only the final grant check and
         # header assignment with revoke(), never the request or response I/O.

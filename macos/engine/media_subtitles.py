@@ -62,6 +62,16 @@ def install():
     """Keep the extractor's exact episode selection but defer CC I/O until opt-in."""
     from yt_dlp.extractor.bilibili import BilibiliBaseIE
 
+    original_login = BilibiliBaseIE.is_logged_in
+
+    def logged_in(self):
+        # The upstream extractor otherwise asks for a preview even when the
+        # play endpoint receives SESSDATA. Keep actual credentials out of its jar.
+        network = self.get_param('mac_network')
+        if network and network.access:
+            return network.access.has_cookie('https://api.bilibili.com/x/player/wbi/playurl', 'SESSDATA')
+        return original_login.fget(self)
+
     def deferred(self, video_id, cid, aid=None):
         if not cid:
             return {}
@@ -69,6 +79,7 @@ def install():
         url = 'https://api.bilibili.com/x/player/wbi/v2?' + urlencode(dict(params, cid=cid))
         return {'bili-cc': [dict(url=url, ext='json', cid=str(cid))]}
 
+    BilibiliBaseIE.is_logged_in = property(logged_in)
     BilibiliBaseIE.extract_subtitles = deferred
 
 
