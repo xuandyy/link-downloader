@@ -2,20 +2,21 @@
 
 ## 当前交接
 
-**[Phase 4 登录、授权画质与外挂字幕](specs/04-login-subtitles.md)已完成规划，尚未实施。** 维护者确认了[三个验证入口](specs/04-login-subtitles.md#testing-decisions)、16 项拆分和直接依赖，授权发布工单、规格与交接。[父单 #68](https://github.com/xuandyy/link-downloader/issues/68) 链接固定版本。负责人、状态和依赖以 [GitHub 里程碑](https://github.com/xuandyy/link-downloader/milestone/7)及原生关系为准。
+**2026-12-20 交接 · [Phase 4 登录、授权画质与外挂字幕](specs/04-login-subtitles.md)已开工，中途暂停。** 代码尚未集成到日用版。先看[维护者与协作方式](../AGENTS.md#先认识项目和维护者)、[长期开发条件](../AGENTS.md#长期开发条件)和[一条下载路径](#架构与源码入口)。最新进度、负责人和依赖以[父单 #68](https://github.com/xuandyy/link-downloader/issues/68) 和[里程碑](https://github.com/xuandyy/link-downloader/milestone/7)为准。
 
 **已验收基线**　[Phase 3](specs/03-tasks.md#验收记录) 已合入个人 `codex/macos`。Finder 本机版为 `36ad1e4`，阶段集成代码为 `1cf47e7`，[测试提速与覆盖复核](#测试提速与覆盖复核)后规划基线为 `b02d0c5`。上游基线为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项已验收子任务。
 
 - **现在能用**　匿名解析、选格式、设置默认目录与文件名、下载、暂停、继续、取消和重试。关窗继续，退出保存，重开后手动恢复。从历史打开或定位实际成品，清记录保留文件。
-- **还有限制**　可核实的直链能补缺口，其他来源可能要补链或确认重新下载。暂不支持跨卷交付。小红书样本未解析成功。登录、字幕和网盘仍属后续阶段，详见 [M2 路线图](ROADMAP.md#走到-m2)。
+- **还有限制**　可核实的直链能补缺口，其他来源可能要补链或确认重新下载。暂不支持跨卷交付。小红书样本未解析成功。日用版尚无登录、字幕和网盘，详见 [M2 路线图](ROADMAP.md#走到-m2)。
 
 ## 维护者下一步
 
-**在新对话授权 Phase 4 实施后，由 Codex 领队推进整批。** 建单不授予真实账号、私人样本、系统设置或正式同步权限。按[协作规则](../AGENTS.md#交付)由领队用 Computer Use 完成可自行操作的验收。Phase 3 无需重复亲验。
+**下次明确恢复后由 Codex 领队接续，维护者无需先准备证书。** [上次开工记录](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7888860745)和本次恢复指令一起核对。按[交付规则](../AGENTS.md#交付)自行验收。不得据此操作真实账号、个人资料、系统设置或正式同步上游。
 
-- 先按[上游手册](UPSTREAM.md#何时同步)完成 [#69 基线评估](https://github.com/xuandyy/link-downloader/issues/69)。另外三项没有工单前置，分别为 [#70 隔离钥匙串](https://github.com/xuandyy/link-downloader/issues/70)、[#75 虚构授权下载](https://github.com/xuandyy/link-downloader/issues/75)和 [#77 外挂 SRT](https://github.com/xuandyy/link-downloader/issues/77)。接手时重查状态、负责人和阻塞关系。
-- 获准后，前置行为进入阶段候选并验收，或评估已有可复核结论时，记录原依赖、证据和版本，解除相应阻塞。所有前置满足后才能领取，发生回归则恢复阻塞。待集成保留开放状态。
-- [#83 独立应用验收](https://github.com/xuandyy/link-downloader/issues/83)和 [#84 集成收尾](https://github.com/xuandyy/link-downloader/issues/84)汇总整阶段结果。实际账号或样本未验时单列影响。达到授权停止点后不自动启动 Phase 5 或发布。
+1. **先保护现场。** 用 `git worktree list` 找 `codex/p4-stage`、`codex/p4-vault`、`codex/p4-access`、`codex/p4-captions`。逐树看状态、差异及未跟踪文件。后三棵在暂停时均有未提交源码，勿重建、清空或重复认领。本机另存 `build/macos/phase4-paused-4376c16.zip`，只含当时 13 份改动源码和清单，按分支、原提交和摘要核对，不能覆盖当前现场。
+2. **复用证据。** [#69 上游评估](https://github.com/xuandyy/link-downloader/issues/69)在候选提交 `0b80c39`，保留 v2.9.2。[#70 钥匙串](https://github.com/xuandyy/link-downloader/issues/70)在本机临时签名下未通过换包与访问隔离验证。禁止启用真实凭据。先看[验证记录与重评条件](specs/04-login-subtitles.md#当前签名条件与验证记录)，不要反复询问证书。
+3. **接着做可独验的部分。** 继续 [#77 外挂 SRT](https://github.com/xuandyy/link-downloader/issues/77)、[#75 虚构授权](https://github.com/xuandyy/link-downloader/issues/75)，协调两线共同修改的请求和协议入口。账号流程可用虚构资料，站点可先查匿名路径。按父单区分开工、受控验证、真实验收与关单。
+4. **验收和停止点。** [#83 实包验收](https://github.com/xuandyy/link-downloader/issues/83)与 [#84 集成收尾](https://github.com/xuandyy/link-downloader/issues/84)保留整阶段要求。保护未过或必需实证缺失时明确列出缺口，保留候选，不提前关单、进入 Phase 5 或发布。
 
 [使用本机版](#使用-phase-3-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [源码目录](#架构与源码入口) · [验收与回退](#phase-3-验收与集成) · [M1 原包](#重看-phase-2c-独立应用)
 
@@ -52,7 +53,7 @@
 
 ## 构建独立应用
 
-在已初始化的工作树中退出上次构建的应用，执行 `./macos/build-app`。默认产物 `build/macos/链接解析下载器.app` 使用本机版标识，启动后会访问个人应用资料根。自动验收时先按[独立应用联验](TESTING.md#独立应用联验)准备独立标识的副本，再从 Finder 冷启动该副本。构建使用 SwiftPM、系统图标和签名工具，无需管理员权限、开发者证书或修改钥匙串。
+在已初始化的工作树中退出上次构建的应用，执行 `./macos/build-app`。默认产物 `build/macos/链接解析下载器.app` 使用本机版标识，启动后会访问个人应用资料根。自动验收时先按[独立应用联验](TESTING.md#独立应用联验)准备独立标识的副本，再从 Finder 冷启动该副本。按[当前签名条件](../AGENTS.md#长期开发条件)，构建脚本只对本机产物临时签名，无需管理员权限、开发者证书或修改钥匙串设置。
 
 - [包内资源](scripts/bundle_runtime.py)需要可移动的独立 arm64 Python 3.13 和仅依赖系统库的扩展。实测使用 uv 管理的 CPython 3.13.18。外链 Homebrew 或 Python.framework 的开发环境可能无法打包。已安装合适解释器时用 `PYTHON313="/独立解释器的绝对路径/python3.13" ./macos/bootstrap --rebuild-python`。运行应用无需 uv。
 - [构建入口](scripts/build_app.py)验证新包签名后，将可验证的旧应用保留在同级 `previous-*/`。位置被其他文件或链接占用时先核对。启动时清单或资源缺失请换完整副本。严重回归时先退出，保留成品和待核对材料，从 Finder 打开完整旧版或用[开发窗口](#重看-phase-2b-真实窗口)对照，勿让旧版接管未知暂存。
@@ -72,7 +73,13 @@
 
 ## 架构与源码入口
 
-在 `macos/` 下按用途查找。顶层保留手册和三个命令入口 `bootstrap`、`check`、`build-app`。
+从上游 Windows 和 Android 下载器复用站点能力，Mac 保留原生窗口和独立媒体引擎。先读这一条下载路径，再按工单选择下表中的入口。
+
+1. 用户粘贴分享文案。Swift 窗口通过[媒体协议](#媒体协议与交付契约)请求常驻 Python 引擎解析。解析卡片是临时选择，提交后才有可恢复的任务。
+2. Python 复用上游调度，把媒体写入私有暂存。一个任务允许多次尝试，继续时重核身份和材料。SQLite 由引擎单写，重开不会自动重放请求。
+3. 收齐字节后还要合并、核验和保存。确认交付才写历史，结果不明先查成品。删除历史不删除文件。见[任务与交付决定](specs/03-design.md#技术决定-4-发布与历史)。
+
+**从问题找入口。** 界面和协议先看前两行，恢复或文件问题看后两行。登录先看 [I2–I5](specs/04-login-subtitles.md#implementation-decisions) 和 [#70](https://github.com/xuandyy/link-downloader/issues/70)，字幕先看 I6 和 [#77](https://github.com/xuandyy/link-downloader/issues/77)。对照[测试入口](specs/04-login-subtitles.md#testing-decisions)，只读相关调用路径和用例。网盘是后续规划。
 
 - [Swift/](Swift/) 放窗口、客户端及其 XCTest，[engine/](engine/) 放 Python 媒体引擎。
 - [scripts/](scripts/) 放开发环境、检查和打包工具及依赖约束，[tests/](tests/) 放 Python 测试、回环样本和两端共用的协议示例，[specs/](specs/) 放阶段规格。
