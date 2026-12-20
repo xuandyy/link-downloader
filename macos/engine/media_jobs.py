@@ -25,7 +25,8 @@ def save(db, job):
 
 
 def fetch(db, params, *, attempt=False):
-    if not isinstance(params.get('jobId'), str) or type(params.get('version')) is not int:
+    if (not isinstance(params.get('jobId'), str) or type(params.get('version')) is not int
+            or not 0 < params['version'] < 2**63 - 1):
         raise MediaError('invalid_request')
     row = db.execute('SELECT data FROM jobs WHERE id=? AND version=?',
                      (params['jobId'], params['version'])).fetchone()
@@ -139,6 +140,8 @@ class Jobs:
                 job = public(job)
                 db.execute('INSERT INTO history(id) VALUES (?)', (job['jobId'],))
             save(db, job)
+            if job['status'] == 'cancelled':
+                db.execute('UPDATE jobs SET data=NULL WHERE id=?', (job['jobId'],))
         event.update(jobId=job['jobId'], version=job['version'])
 
     def intent(self, ref, intent):
@@ -153,6 +156,8 @@ class Jobs:
         from macos.engine.media_storage import reconcile
         with self.library.transaction() as db:
             job = fetch(db, params)
+            if db.execute("SELECT count(*) FROM jobs WHERE status='active'").fetchone()[0] >= 32:
+                raise MediaError('busy')
             if job['status'] != 'unknown' or not job.get('intent'):
                 raise MediaError('invalid_task')
             job.update(version=job['version'] + 1, taskId=uuid4().hex, status='active')

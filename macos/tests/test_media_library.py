@@ -790,3 +790,18 @@ media_fragments._read = hold
             self.assertTrue(self.call(p, 'cancel', **ref)['result']['accepted'])
             self.assertFalse(part.exists())
             self.stop(p)
+
+    def test_cancel_active_erases_metadata_and_large_versions_are_rejected(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        first, _ = self.submit(p, sample)
+        self.assertTrue(sample.started.wait(5))
+        self.assertIn('error', self.call(p, 'cancel', **dict(first, version=2**63)))
+        self.assertTrue(self.call(p, 'cancel', **first)['result']['accepted'])
+        sample.release.set()
+        self.assertEqual(self.finish(p, first['taskId'])[-1]['status'], 'cancelled')
+        self.stop(p)
+        with closing(sqlite3.connect(self.library / 'library.sqlite')) as db:
+            self.assertEqual(db.execute("SELECT data FROM jobs WHERE status='cancelled'").fetchall(), [(None,)])

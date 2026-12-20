@@ -38,13 +38,13 @@ def destination(params, root):
         fd = os.open(folder, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         try:
             st = os.fstat(fd)
+            if st.st_dev != root.stat().st_dev:
+                raise MediaError('cross_device')
             if (params.get('directoryDevice') != str(st.st_dev) or params.get('directoryInode') != str(st.st_ino)
                     or not os.access(path, os.W_OK | os.X_OK)
                     or not os.path.samestat(os.lstat(folder), st)
                     or any(part.samefile(root) for part in (folder, *folder.resolve().parents))):
                 raise MediaError('unsafe_destination')
-            if st.st_dev != root.stat().st_dev:
-                raise MediaError('cross_device')
             return identity(fd)
         finally:
             os.close(fd)
