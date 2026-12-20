@@ -102,6 +102,14 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 
 每次同步核对[上游同名测试](../pan/internal/fsutil/rename_test.go)及 [Mac 并发、目录和失效链接测试](../pan/internal/fsutil/rename_darwin_test.go)。上游等效实现通过同组验证后再撤除补丁及兜底条件改动。上游覆盖相同场景后再删重复测试。
 
+### Go 限速测试
+
+`92b4018` 只改 [download_test.go](../pan/internal/engine/download_test.go)。[原作者 v2.9.2 用例](https://github.com/MoyerZhang-Claude/link-downloader/blob/3347acc56c25b237f0263e81448e91c920afc4c8/pan/internal/engine/download_test.go#L511-L526) 用真实耗时判断四连接合计限速，假设末次读取各不超过 256 KiB。`MinSplit` 控制分段，读取缓冲默认 1 MiB，实际可能超过该假设。原有产品限速逻辑保持不变。
+
+测试沿用上游 [worker_wait_test.go](../pan/internal/engine/worker_wait_test.go) 的虚拟时钟，用内存 HTTP 响应固定四段，分别覆盖显式 256 KiB 和默认缓冲。保留原 1.2–4 秒区间及文件字节校验，另核首次等待、末段欠账上限及总额度。真实网络路径仍由回环用例覆盖。此测试不承诺任意短文件的真实完成时间。
+
+同步时核对 [分段和读取](../pan/internal/engine/download.go)、[限速器](../pan/internal/engine/ratelimit.go)、探测和默认缓冲。若上游已稳定覆盖等价行为，验证后撤销本补丁。若产品改变末段等待策略，按新承诺重新推导边界。单独回退测试不影响应用或资料库，旧用例可能重新出现波动。
+
 ## 媒体引擎适配复核
 
 同步上游或升级 yt-dlp 后，即使 Git 无冲突，也要从[匿名环境](engine/media_core.py)和[下载适配器](engine/media_download.py)追踪实际调用。重点检查运行时替换的函数，用[真实 CLI](tests/test_media_cli.py)、[窗口联验](TESTING.md#真实窗口联验)和完整回归验证。上游提供等效保护时，先在候选上移除相应适配，复跑同组用例并通过后再集成。
@@ -124,7 +132,7 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 - 上游内部变化影响用户承诺时，在适配层隔离差异，承担转换与回归成本。例如上游继续调度，Mac 用回执核实交付。
 - 同一模块反复失效、长期阻碍日用或上游停维时，比较继续适配和自行维护的代价，包括兼容修复、新旧并存、迁移和验证。说明可独立验证的行为、调用入口、旧数据保护、退出旧实现的条件及程序与数据回退办法。
 
-证据不足时保留现状。按[Phase 3 规划](ROADMAP.md#phase-3-规划时重新评估)先评估任务恢复，涉及架构、安全或验收变化仍遵循[决策规则](../AGENTS.md#产品基准与决策)。
+证据不足时保留现状。参考[Phase 3 任务恢复决定](ROADMAP.md#phase-3-规划时重新评估)，涉及架构、安全或验收变化仍遵循[决策规则](../AGENTS.md#产品基准与决策)。
 
 ## KlaraGraff 的 Mac 移植
 

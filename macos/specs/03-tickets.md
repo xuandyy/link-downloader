@@ -2,7 +2,7 @@
 
 [一次审阅](03-review.md) · [规格与故事](03-tasks.md) · [技术方案](03-design.md) · [上游评估](03-upstream.md)
 
-2026-12-20 获批。下列 P 编号用于关联正式工单。GitHub 为正式跟踪入口，目标仓库 [xuandyy/link-downloader](https://github.com/xuandyy/link-downloader/issues)。历史 #20、#27、#47 已关闭，不重开、不修改。首次发布前用获批版本的永久链接替换相对链接，各子单关联新父单，对应故事、验收和实测结果分别保留。
+**2026-12-20 已完成并冻结。** [父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 下的 P01–P19 对应 #49–#67，实时状态与证据见 GitHub。下文保留原工单内容和开工依赖，复选框是建单模板。有关维护者本人体验的条款按[后续决定](03-review.md#验收人变更)执行。
 
 ## 父工单
 
@@ -300,6 +300,8 @@
 **Blocked by**　P03、P08、P09、P10、P11、P12、P13
 
 ### P19
+
+[实际验收记录](03-tasks.md#验收记录) · [工单 #67](https://github.com/xuandyy/link-downloader/issues/67)。以下原条件中的验收人已改为领队。
 
 **维护者一次亲验，按结论收尾**　·　故事 41、42 · T3
 

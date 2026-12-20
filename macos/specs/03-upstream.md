@@ -1,5 +1,7 @@
 # Phase 3 上游评估
 
+**规划期评估，已归档。** 后续在独立克隆完成演练并回退，详见[阶段记录](../README.md#phase-3-验收与集成)和 [P01](https://github.com/xuandyy/link-downloader/issues/49)。
+
 2026-12-20 · 对照 Mac `e679a19`。本次只读核实，在决定是否吸收更新、如何复用恢复逻辑后停止。未取回 Git 引用、试合并或执行回归。后续见[技术方案](03-design.md)和[工单 P01](03-tickets.md#p01)。
 
 ## 版本结论

@@ -2,20 +2,27 @@
 
 ## 当前交接
 
-**M1 基础可用版（Phase 2C）已验收并合入 `codex/macos`。** 验收应用基于 `1cd94b4`，上游基线为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。这里记录最近一次产品交付，并行开发另查[工单](https://github.com/xuandyy/link-downloader/issues)、负责人和工作树。
+**[Phase 3 任务、恢复与设置](specs/03-tasks.md#验收记录)已验收并合入个人 `codex/macos`。** 应用基于 `36ad1e4`，集成代码为 `1cf47e7`，后续 `92b4018` 仅更新 Go 测试。上游仍为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项子任务。
 
-- **现在能用**　从 Finder 启动，匿名解析公开视频网页，选格式和目录，下载、取消、打开和定位成品。关窗后任务继续，退出后不恢复。
-- **距日用版还差**　暂停继续、重启恢复、历史与设置、登录、字幕、百度和夸克网盘。各项最低要求见 [M2 路线图](ROADMAP.md#走到-m2)。
+- **现在能用**　匿名解析、选格式、设置默认目录与文件名、下载、暂停、继续、取消和重试。关窗继续，退出保存，重开后手动恢复。从历史打开或定位实际成品，清记录保留文件。
+- **还有限制**　可核实的直链能补缺口，其他来源可能要补链或确认重新下载。暂不支持跨卷交付。小红书样本未解析成功。登录、字幕和网盘仍属后续阶段，详见 [M2 路线图](ROADMAP.md#走到-m2)。
 
 ## 维护者下一步
 
-**2026-12-20 维护者在本次委托中确认第二批调查已验收，批准 [Phase 3 方案 A–E 和操作 1–6](specs/03-review.md)，无额外排除项。** 目前无需操作。Codex 领队负责协作、工单、独审、回归与独立应用准备，进度见[个人仓库工单](https://github.com/xuandyy/link-downloader/issues)。仅治理和规划先行合入并推送。实现留在本地阶段候选，收到维护者对该候选的明确亲验通过结论后才可集成、推送和结案。
+**无需操作。停在 Phase 3。** 维护者批准 A–E 和操作 1–6 后，[另行委托领队验收](specs/03-review.md#验收人变更)。领队已通过 Computer Use 完成 Finder 实包验收。今后由领队自行完成能在授权内执行的验收，详见[协作规则](../AGENTS.md#交付)。是否启动 Phase 4 由维护者另定。
 
-[第一批修复](#第一批工程整理)已合入，第二批基于 `e679a19` [完成评估](#第二批日用体验与性能评估)，没有新产品代码或安装包。原 Finder 验收包仍为 `1cd94b4`，请保留。当前使用能力不变。
+[使用本机版](#使用-phase-3-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [源码目录](#架构与源码入口) · [验收与回退](#phase-3-验收与集成) · [M1 原包](#重看-phase-2c-独立应用)
 
-[上游评估](specs/03-upstream.md)沿用 v2.9.2，仅在独立克隆演练指定快照。由 Codex 领队按[规格](specs/03-tasks.md)、[技术方案](specs/03-design.md)和[工单](specs/03-tickets.md)推进，内部逐项验证，统一交付一个可从 Finder 体验的候选。维护者在阶段末亲验，按授权收尾后停在 Phase 3。不得自动转段、发布、变更系统权限、使用真实账号或接触个人下载和真实外置盘。
+## 使用 Phase 3 独立应用
 
-[使用独立应用](#重看-phase-2c-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [源码目录](#架构与源码入口) · [验收依据](#当前验证基线) · [M1 复盘](#m1-复盘)
+本机从 Finder 打开仓库同级的 `link-downloader-acceptance/phase3/36ad1e4 本机版/链接解析下载器.app`。本机临时签名，未经公证，仅供个人使用。其他工作树可[自行构建](#构建独立应用)。同级「体验」「联验」使用独立标识和临时资料，可保留本轮受控回环样本地址，不申请系统通知。
+
+1. 按 ⌘, 选择默认保存位置和命名方式，初始位置为系统下载目录下的「链接解析下载器」。按 ⌘L 粘贴获准的视频地址或分享文案。单项可改基名，实际封装决定扩展名，重名自动编号。批量使用模板。设置只影响新任务。
+2. 按 ⌘J 管理任务。排队和传输时可暂停，合并和核验时可取消，保存时等待结果。⌘W 收窗不停止任务。⌘Q 确认退出，若未能保存，先检查空间和目录权限。引擎就绪时选「重试保存并退出」，断连时先返回窗口重启引擎，核对未完成任务。下次启动手动继续，不会自动联网重下。
+3. 本机版不保存普通媒体直链，重启后需要重新粘贴原链接。部分公开作品可按编号重建来源。不能确认原选择时另建任务。无法确认服务器内容未变、已下载区间或本地材料时，会提示确认从头下载。结果未知时先打开原目录查看并使用「重新核对」，不要直接重下。下载到 100% 仍须等待核验和保存。
+4. 按 ⌘Y 查看历史，核对标题、格式、缺片提示与实际路径。历史页已打开时可点「刷新」。打开或定位前会核实文件。移除记录和确认清空都保留成品与未完成的任务。
+
+本机版在用户 Application Support 下的 `io.github.xuandyy.LinkDownloader` 中保存 SQLite 资料库和私有暂存。标题、时间和路径属于本机资料，不承诺加密或物理擦除。不导入 M1 和其他端资料。不要手工清理尚未确认的暂存或将旧快照覆盖现库。
 
 ## 重看 Phase 2C 独立应用
 
@@ -25,7 +32,7 @@
 2. 关窗后从 Dock 返回原任务。等确认交付，打开成品核对内容、画面和声音，在 Finder 定位，按 ⌘Q 退出。缺片时留意不完整提示。结果未知时先核对磁盘，勿直接重试。
 3. 首次主动下载才询问通知权限。拒绝后仍能下载，前台不提醒。若要复核后台提醒，在已初始化的工作树只运行 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`。从 Finder 打开独立应用，下载终端给出的 `slow.mp4`。出现进度后关窗，在 45 秒内回终端输入 `release` 回车，结束时输入 `quit`。通知应隐藏媒体信息，点击只定位原任务。不要重置系统权限。
 
-目前只支持匿名 HTTP/HTTPS 和普通无认证系统代理及其例外。依赖登录、特定浏览器模拟、认证代理、自动代理或 SOCKS 的场景可能无法使用。独立应用无法安全交付到其他卷。第一批源码已在受理时检查目标卷，仍需重新构建才能体验新提示。
+目前只支持匿名 HTTP/HTTPS 和普通无认证系统代理及其例外。依赖登录、特定浏览器模拟、认证代理、自动代理或 SOCKS 的场景可能无法使用。独立应用无法安全交付到其他卷。Phase 3 已在受理前检查目标卷，提示另选同卷目录。
 
 ## 在仓库根目录运行
 
@@ -39,7 +46,7 @@
 
 ## 构建独立应用
 
-在已初始化的工作树中退出上次构建的应用，执行 `./macos/build-app`。将整个 `build/macos/链接解析下载器.app` 移出开发目录，从 Finder 冷启动，按[独立应用联验](TESTING.md#独立应用联验)核对。构建使用 SwiftPM、系统图标和签名工具，无需管理员权限、开发者证书或修改钥匙串。
+在已初始化的工作树中退出上次构建的应用，执行 `./macos/build-app`。默认产物 `build/macos/链接解析下载器.app` 使用本机版标识，启动后会访问个人应用资料根。自动验收时先按[独立应用联验](TESTING.md#独立应用联验)准备独立标识的副本，再从 Finder 冷启动该副本。构建使用 SwiftPM、系统图标和签名工具，无需管理员权限、开发者证书或修改钥匙串。
 
 - [包内资源](scripts/bundle_runtime.py)需要可移动的独立 arm64 Python 3.13 和仅依赖系统库的扩展。实测使用 uv 管理的 CPython 3.13.18。外链 Homebrew 或 Python.framework 的开发环境可能无法打包。已安装合适解释器时用 `PYTHON313="/独立解释器的绝对路径/python3.13" ./macos/bootstrap --rebuild-python`。运行应用无需 uv。
 - [构建入口](scripts/build_app.py)验证新包签名后，将可验证的旧应用保留在同级 `previous-*/`。位置被其他文件或链接占用时先核对。启动时清单或资源缺失请换完整副本。严重回归时先退出，保留成品和待核对材料，从 Finder 打开完整旧版或用[开发窗口](#重看-phase-2b-真实窗口)对照，勿让旧版接管未知暂存。
@@ -70,10 +77,13 @@
 |---|---|
 | [SwiftUI 与 AppKit](Swift/Sources/LiveWindow/Launcher.swift) → [窗口会话](Swift/Sources/LiveSession/WindowSession.swift) → [Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift) | 独立应用从 `Contents/Resources/Runtime` 启动，开发窗口使用工作树。一次会话共用引擎和队列。[通知](Swift/Sources/LiveWindow/DownloadNotifications.swift)只传本次会话的任务标识与状态 |
 | [Python 协议](engine/media_engine.py) → [匿名环境](engine/media_core.py) → [下载适配](engine/media_download.py) | 导入配置前隔离资料与标准流。复用上游[解析](../app/core/parser.py)、选轨和[调度](../app/core/manager.py)。新操作取[代理快照](engine/media_proxy.py)，在途重试沿用原配置，[重定向逐跳判断](engine/media_requests.py) |
-| [直链](engine/media_transfer.py)和[分片](engine/media_fragments.py) → [工具进程组](engine/media_process.py) → [成品核验](engine/media_validation.py) → [排他交付](engine/media_storage.py) | 等待写入者退出，核实独立副本的摘要和全部预期音视频轨，向原选目录发布，重名编号。临时卷的 `.vd-media` 可能同时存分段、完成流与核验副本。失败保留材料供核对，系统可能清理临时区 |
-| 后续任务恢复及网盘 | 参考[上游宿主](../app/task_events.py)与 [Android 解析对象](../android/app/src/main/python/parse_results.py)。网盘规划由 Swift 直连 [Go 协议](../pan/protocol.json)。[Darwin 共享补丁](UPSTREAM.md#共享源码修改清单)保护 Go 改名，Python 媒体另验 |
+| [直链](engine/media_transfer.py)和[分片](engine/media_fragments.py) → [工具进程组](engine/media_process.py) → [成品核验](engine/media_validation.py) → [排他交付](engine/media_storage.py) | 等待写入者退出，核实独立副本的摘要和全部预期音视频轨，向原选目录发布，重名编号。资料根下的 `.vd-media` 可同时保留分段、完成流与独立核验副本。旧协议使用临时区 |
+| [资料库与偏好](engine/media_library.py) → [任务和历史](engine/media_jobs.py) → [选择依据](engine/media_selection.py)与[停稳清单](engine/media_workspace.py) | 启动参数指定资料根，单写者互斥。受理、意图与回执分开落盘。旧尝试不能覆盖当前任务，停稳后才可复用，未知结果须核对。窗口入口见[任务](Swift/Sources/LiveSession/Jobs.swift)和[历史](Swift/Sources/LiveSession/History.swift) |
+| 后续网盘 | 参考[上游宿主](../app/task_events.py)与 [Android 解析对象](../android/app/src/main/python/parse_results.py)。网盘规划由 Swift 直连 [Go 协议](../pan/protocol.json)。[Darwin 共享补丁](UPSTREAM.md#共享源码修改清单)保护 Go 改名，Python 媒体另验 |
 
 ## 重看 Phase 2B 真实窗口
+
+以下沿用 2B 样本。当前窗口增加了任务恢复、历史和设置，精确复现旧版请查[历史记录](#phase-2b-候选核验)。
 
 在已初始化的工作树开两个终端。先运行 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`，再在另一终端启动开发窗口。保存临时目录路径，体验结束退出窗口后按[清理规则](#磁盘空间与清理)核对。开发窗口不申请系统通知。
 
@@ -83,8 +93,8 @@ printf '%s\n' "$sample_dir" &&
 swift run --package-path macos/Swift live-window --downloads-folder "$sample_dir"
 ```
 
-- `--downloads-folder` 指定已有的绝对父目录，窗口在其下使用「链接解析下载器」子目录。省略参数则用系统下载目录作父目录。
-- 粘贴样本终端给出的 `multi.html` 网址，点「全部下载」，核对两秒测试图和三秒青绿色画面。清卡后按 ⌘J 查看本次会话记录。
+- `--downloads-folder` 指定已有的绝对父目录，窗口在其下使用「链接解析下载器」子目录。当前开发版同时使用其下的 `.vd-development` 资料根。省略参数则以系统下载目录作父目录，开发资料根每次启动随机分配。复验跨重启必须使用同一隔离目录。
+- 粘贴样本终端给出的 `multi.html` 网址，点「全部下载」，核对两秒测试图和三秒青绿色画面。清卡后按 ⌘J 查看任务，按 ⌘Y 查看已交付历史。
 - 按 ⌘L 解析 `manifest.mpd`，分别下载推荐画质和仅音频。选「再下载一份」检查编号且原件未覆盖。试听可用 Finder 空格预览，Apple Music 打开音频可能加入资料库。`sample.m3u8` 应提示缺一片、约一秒。
 - 下载 `slow.mp4`，按 ⌘Q 选「返回」，⌘W 收窗。在样本终端输入 `release` 回车放行，点 Dock 恢复。重开样本服务后用新网址另试取消，等到「已取消」。输入 `quit` 结束服务。
 
@@ -102,7 +112,7 @@ macos/Swift/.build/debug/media-cli </dev/null
 .venv-macos/bin/python -B -m unittest -v macos.tests.test_media_cli.CLITest.test_single_file macos.tests.test_media_selection.SelectionTest.test_dash_audio_then_video macos.tests.test_media_fragments.FragmentTest.test_missing_middle macos.tests.test_media_concurrency
 ```
 
-交互时去掉 `</dev/null`。从[协议样例](tests/media_protocol.json)中只取所需的 `request` 对象，每行发一个 JSON，替换为本机样本地址、实际返回的编号和可写的绝对目录。CLI 自动使用 17、23 握手与关机。直接运行 `.venv-macos/bin/python -I -B macos/engine/media_engine.py` 则先发 `hello`。
+以下 CLI 示例使用未协商持久任务的会话。交互时去掉 `</dev/null`。从[协议样例](tests/media_protocol.json)中只取所需的 `request` 对象，每行发一个 JSON，替换为本机样本地址、实际返回的编号和可写的绝对目录。CLI 自动使用 17、23 握手与关机。直接运行 `.venv-macos/bin/python -I -B macos/engine/media_engine.py` 则先发 `hello`。
 
 1. `parse` 每次一链，等 `item` 和 `parse_end`。用同一结果的 `resultId` 和 `formatId` 提交 `download`，按 `taskId` 跟踪，清卡可 `release`。
 2. 进度到顶仍须等 `delivered` 并使用回执路径。显示 `missingFragments` 和可用的 `missingSeconds`。`cancel` 受理后仍须等终态。归属变化或 `unknown_outcome` 保留现场，断连后只对未确认项按未知处理，禁止自动重放。
@@ -118,11 +128,28 @@ macos/Swift/.build/debug/media-cli </dev/null
 | 提取、解析与释放 | `resolve` 从分享文本提取单个 HTTP/HTTPS 网址。`parse` 依次发出 `item` 和 `parse_end`，解析限 90 秒。最多保留 64 项，`release` 释放短期选择。清卡不取消已提交任务，选择过期后须重新解析 |
 | 请求封面 | `cover` 受理后返回同名事件。`data` 是原图最多 512 KiB 的 Base64 文本，获取失败时为 `null` |
 | 下载与取消 | `download` 提交选择，窗口以十进制字符串传入 `directoryDevice` 和 `directoryInode`。最多 [32 个未结束任务](engine/media_download.py)，包含排队项。[调度器](../app/core/manager.py)默认使用 [3 个下载槽](../app/config.py)。`cancel` 按 `taskId` 请求取消 |
-| 进度和交付 | `task` 事件用 `taskId` 关联。`progress` 可附阶段、已下载及总字节数、字节每秒、剩余秒数和后处理进度。终态为 `delivered`、`failed` 或 `cancelled`。交付回执含 `path`、`identity`（设备、inode、大小、纳秒级修改和状态变更时间）、Base64 编码的 `sha256`。缺片另报数量和可估算的时长 |
+| 进度和交付 | `task` 事件用 `taskId` 关联。`progress` 可附阶段、已下载及总字节数、字节每秒、剩余秒数和后处理进度。旧会话终态为 `delivered`、`failed` 或 `cancelled`。交付回执含 `path`、`identity`（设备、inode、大小、纳秒级修改和状态变更时间）、Base64 编码的 `sha256`。缺片另报数量和可估算的时长 |
+
+**持久会话扩展。** 窗口启动时传入 `--library` 和绝对路径。`hello` 返回 `jobsV1` 后显式发送 `openLibrary`，失败时提示用户，不接管损坏或更高版本的资料。未协商会话沿用上表。详见[协议样例](tests/media_protocol.json)。
+
+- `settings` 读取或按版本更新偏好。首次 `download` 附唯一 `operationId` 和可选 `basename`。持久受理后返回 `jobId`、当前 `taskId`、`version`。同任务继续或重试会更换尝试号，旧版本被拒绝。
+- `pause`、`cancel` 对活动任务还要核对尝试号。收到 `paused` 才表示该次尝试停稳并保存。`continue`、`retry` 可按需附原链接、目录或显式同意重取的 `fromStart`。未决交付使用 `reconcile`。保存失败时 `shutdown` 返回受影响任务并允许重试保存。
+- `jobs` 与 `history` 按游标分页。`removeHistory` 和 `clearHistory` 移除可见记录，保留必要防重标识。已暂停任务和历史不占用活动任务名额。
 
 单帧最多 1 MiB。引擎拒绝重复键、非有限浮点数、超深嵌套与孤立代理字符，合并同一任务的进度，待发队列最多 256 条，单帧写入限 3 秒。受理上限返回 `busy`。跨卷返回 `cross_device`，空间不足返回 `insufficient_space`。遇到 `ownership_changed` 或 `unknown_outcome` 先核对现场。详见[错误提示](Swift/Sources/LiveSession/Downloads.swift)、[文件边界 B1–B3](specs/01-file-safety-draft.md#已确认的文件安全边界)和[缺片及解码决定 D2、D6](specs/01-file-safety-draft.md#已确认的媒体交付决定)。
 
 ## 当前验证基线
+
+### Phase 3 验收与集成
+
+2026-12-20，Apple M5、16 GiB、macOS 26.6.2。按[原始批准](https://github.com/xuandyy/link-downloader/blob/6265e745ce0415076954fa1885648a2cf93529a3/macos/specs/03-review.md)和[后续委托](specs/03-review.md#验收人变更)，领队验收独立应用 `36ad1e4` 通过。`1cf47e7` 只修正网络测试夹具，已快进合入并推送到个人 `codex/macos`。[规格冻结与实机证据](specs/03-tasks.md#验收记录) · [独立应用联验](https://github.com/xuandyy/link-downloader/issues/66) · [阶段收尾](https://github.com/xuandyy/link-downloader/issues/67)
+
+- **实机与未验项**　包约 191 MiB。联验轮从 Finder 发出打开操作到可读取首窗约 0.84 秒，含工具耗时，此时引擎仍在启动。重开约 36 秒时应用与引擎的 RSS 分别为 118416、106240 KiB，未测峰值。独立标识的验收副本与本机版使用相同运行资源。真实流程走通原生选目录、改名、暂停退出、手动续传、历史定位、同名另存和清空后保留两份文件。移包复测 11 项通过。B 站、抖音各一条匿名样本返回 7、4 个格式，小红书一条提链后解析失败，原因未确定。三站均未下载，另用开放许可样片验证下载和播放画面。真实系统通知、默认播放器内播放、个人资料根、实体外置盘和 macOS 13 实机未验。
+- **回归与独审**　首次完整回归仅网络测试用空请求对象失败。换用实际请求并增加 HEAD 探测范围断言，原错误断言保留。候选复跑 572.73 秒通过。合入后首轮 570.64 秒，仅下述 Go 限速用例失败。原样复跑 572.41 秒通过，覆盖 Swift 104 项、Mac Python 245 项、上游 Python 674 项、Go vet 及 15 个包。仅跳过 7 项 Windows 专属测试。agy 只读审查设计和开发片段，后续调用超时，由未参与实现的独立审查者复核稳定候选和增量。换源、过早清理旧材料、退出超时误取消、写入失败误报等反例均已修复并复测。
+- **取舍**　同址直链通过 HEAD 和强 ETag 确认资源，按已核实区间补缺。网页重新解析和重定向可能有额外流量。单完整区间复用回读摘要，保留独立核验副本。短测未证实限制解码并行度有整体收益。相同幅度的轨尾差和真实截短无法可靠区分，继续严格逐轨解码。外置卷继续提前拒绝。新证据足以区分安全条件时再评估。
+- **上游**　[独立克隆演练](https://github.com/xuandyy/link-downloader/issues/49)从 `e679a19` 试合并原作者 `7d517bf`，无冲突，已回退。试前复测和试后完整回归通过。试前和合入后均复现同一项间歇性限速失败，网盘代码与阶段前一致。
+- **Go 限速测试**　原回环用例假定每段末次读取不超过 256 KiB，默认缓冲实际允许 1 MiB。实测曾在 0.863 秒和 1.071 秒结束，改成 1 秒仍会偶发失败。按维护者后续要求，[仅测试改用虚拟时钟](UPSTREAM.md#go-限速测试)。两组均保留 1.2–4 秒断言，并核对总额度、首轮等待和末段欠账。12 轮两组用例均通过，每轮实际用时 0.03–0.06 秒，不含构建启动。对 5 种错误的隔离注入均能报错。真实多连接回环与文件校验保留。该测试增量通过独立复核，`./macos/check go` 复验 Go vet 和 15 包通过，耗时 135.67 秒。接入网盘前仍应区分持续速率和短文件收尾行为。
+- **证据与回退**　在本机 `build/macos` 下执行 `shasum -a 256 -c Phase3-1cf47e7.zip.sha256`。正式归档保留首败、复测、独审结论、样本请求区间、成品核对和清理记录。严重回归先退出，保留 Phase 3 资料根、成品和待核对材料，可用 [M1 原包](#重看-phase-2c-独立应用)处理新任务。旧版不能接管 Phase 3 暂存，禁止用旧快照覆盖新资料。
 
 ### 第二批日用体验与性能评估
 
