@@ -15,17 +15,11 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[2]
 NOTE = 'a' * 24
 CLIP = '1' * 19
+PUBLIC = 'https://www.xiaohongshu.com/explore/' + NOTE
 
 
-def controlled(home, data, high):
-    sys.path.insert(0, str(ROOT))
+def install_sites(data, high, observe, problem=lambda: None):
     from macos.tests import offline_http
-    from macos.engine.media_core import MediaCore, MediaError
-    from macos.engine.media_engine import resolve
-    from macos.engine.media_process import ToolGroup
-    observed = []
-    problem = None
-    public = 'https://www.xiaohongshu.com/explore/' + NOTE
     share = 'https://www.iesdouyin.com/share/video/' + CLIP + '/'
     movie = 'https://media.invalid/clip.mp4'
     premium = 'https://media.invalid/high.mp4'
@@ -34,17 +28,17 @@ def controlled(home, data, high):
         host = urlsplit(request.url).hostname
         expected = {'www.xiaohongshu.com': 'web_session', 'v.douyin.com': 'sessionid'}.get(host)
         header = request.headers.get('Cookie')
-        observed.append((host, bool(header), bool(expected and header == expected + '=synthetic-identity')))
+        observe(host, header, expected)
         if host in ('xhslink.cn', 'xhslink.com'):
-            return 302, {'Location': public + '?xsec_token=synthetic-query'}, b''
+            return 302, {'Location': PUBLIC + '?xsec_token=synthetic-query'}, b''
         if host == 'v.douyin.com':
             return 302, {'Location': share}, b''
         if host == 'media.invalid':
             return 200, {'Content-Type': 'video/mp4'}, high if request.url == premium else data
         if host == 'www.xiaohongshu.com':
-            if problem == 'login':
+            if problem() == 'login':
                 return 200, {}, b'<html><meta property="og:title" content="Login"></html>'
-            if problem == 'missing':
+            if problem() == 'missing':
                 return 200, {}, b'<html></html>'
             stream = dict(masterUrl=movie, width=320, height=180, videoCodec='h264', audioCodec='aac')
             streams = [stream]
@@ -64,12 +58,49 @@ def controlled(home, data, high):
         return 200, {'Content-Type': 'text/html'}, body.encode()
 
     offline_http.install(respond)
+
+
+def install_window(work):
+    original = work / 'samples' / 'clip.mp4'
+    high = work / 'high.mp4'
+    if not high.exists():
+        subprocess.run([
+            ROOT / 'ffmpeg/ffmpeg', '-nostdin', '-v', 'error', '-i', original,
+            '-vf', 'scale=640:360', '-c:v', 'libx264', '-c:a', 'copy', high,
+        ], check=True, timeout=15)
+
+    def observe(host, header, expected):
+        # Record only route and fixture class, never the header or query.
+        identity = 'anonymous' if header is None else 'unexpected'
+        if expected:
+            site = 'douyin' if expected == 'sessionid' else 'xiaohongshu'
+            for method in ('import', 'browser'):
+                if header == f'{expected}=synthetic-{method}-{site}':
+                    identity = method
+        with (work / 'share.trace').open('a') as trace:
+            print(host, identity, file=trace)
+
+    install_sites(original.read_bytes(), high.read_bytes(), observe)
+
+
+def controlled(home, data, high):
+    sys.path.insert(0, str(ROOT))
+    from macos.engine.media_core import MediaCore, MediaError
+    from macos.engine.media_engine import resolve
+    from macos.engine.media_process import ToolGroup
+    observed = []
+    problem = None
+
+    def observe(host, header, expected):
+        observed.append((host, bool(header), bool(expected and header == expected + '=synthetic-identity')))
+
+    install_sites(data, high, observe, lambda: problem)
     with closing(ToolGroup()), closing(MediaCore()) as core:
         results = {}
         for site, direct, short, name, domain in (
             ('douyin', 'https://www.douyin.com/video/' + CLIP, 'https://v.douyin.com/fixture/',
              'sessionid', 'douyin.com'),
-            ('xiaohongshu', public, 'https://xhslink.cn/a/fixture', 'web_session', 'xiaohongshu.com')
+            ('xiaohongshu', PUBLIC, 'https://xhslink.cn/a/fixture', 'web_session', 'xiaohongshu.com')
         ):
             revision = str(uuid4())
             core.access.install(site, revision, [dict(domain=domain, path='/', hostOnly=False,
@@ -99,12 +130,12 @@ def controlled(home, data, high):
                     requests=observed.copy())
         for problem in ('login', 'missing'):
             try:
-                list(core.parse(public))
+                list(core.parse(PUBLIC))
                 results[problem] = 'unexpected_success'
             except MediaError as exc:
                 results[problem] = exc.code
         try:
-            list(core.parse(public + '?xsec_token=synthetic-query'))
+            list(core.parse(PUBLIC + '?xsec_token=synthetic-query'))
         except MediaError as exc:
             results['missing_with_query'] = exc.code
         return results
