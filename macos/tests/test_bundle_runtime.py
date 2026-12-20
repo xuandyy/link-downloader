@@ -116,3 +116,11 @@ exec "$0.original" "$@"
         for rel in (PYTHON, 'ffmpeg/ffmpeg', 'ffmpeg/ffprobe'):
             subprocess.run(['/usr/bin/codesign', '--verify', '--strict', self.runtime / rel],
                            check=True, timeout=10)
+
+    def test_relocated_library(self):
+        from macos.tests.test_media_library import LibraryTest
+        client = LibraryTest()
+        self.addCleanup(client.doCleanups)
+        client.setUp()
+        client.runtime = self.runtime
+        client.test_preferences_across_sessions()

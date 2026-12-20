@@ -55,6 +55,7 @@ class MediaCore:
     capabilities = ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel"]
 
     def __init__(self):
+        self.library = None
         self.results = {}
         self.lock = threading.Lock()
         self.home = tempfile.TemporaryDirectory(prefix='link-anonymous-')
@@ -120,6 +121,8 @@ class MediaCore:
 
     def close(self):
         self.stop_downloads()
+        if self.library:
+            self.library.close()
         self.home.cleanup()
 
     def parse(self, url):

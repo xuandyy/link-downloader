@@ -283,7 +283,7 @@ class Covers:
             self.events.update(dict(id=rid, event='cover', resultId=result_id, data=data))
 
 
-def serve(core, commands, replies, events, tools):
+def serve(core, commands, replies, events, tools, library_path=None, samples=False):
     os.set_blocking(replies.fileno(), False)
     from macos.engine.media_core import MediaError
     ready = False
@@ -310,7 +310,7 @@ def serve(core, commands, replies, events, tools):
                 error = 'incompatible_version'
             else:
                 ready = True
-                reply['result'] = {'major': 1, 'capabilities': core.capabilities,
+                reply['result'] = {'major': 1, 'capabilities': core.capabilities + (['jobsV1'] if library_path else []),
                                    'credentials': core.credentials_available}
         elif method == 'shutdown':
             core.stop_downloads()
@@ -321,6 +321,19 @@ def serve(core, commands, replies, events, tools):
             reply['result'] = True
         elif not ready:
             error = 'handshake_required'
+        elif method == 'openLibrary' and library_path:
+            from macos.engine.media_library import Library
+            try:
+                if core.library is None:
+                    core.library = Library(library_path, samples)
+                reply['result'] = core.library.settings()
+            except MediaError as exc:
+                error = exc.code
+        elif method == 'settings' and core.library:
+            try:
+                reply['result'] = core.library.settings(params)
+            except MediaError as exc:
+                error = exc.code
         elif method == 'cancel':
             if not isinstance(params.get('taskId'), str):
                 error = 'invalid_request'
@@ -403,7 +416,9 @@ def main():
             from macos.engine.media_process import ToolGroup
             from macos.engine.media_core import MediaCore
             with closing(ToolGroup()) as tools, closing(TaskEvents()) as events, closing(MediaCore()) as core:
-                serve(core, commands, replies, events, tools)
+                args = sys.argv[1:]
+                path = args[1] if len(args) >= 2 and args[0] == '--library' else None
+                serve(core, commands, replies, events, tools, path, '--allow-loopback-samples' in args[2:])
         except Exception:
             diagnostics.write(b'Media session failed\n')
             raise SystemExit(1) from None

@@ -18,7 +18,7 @@ APP_MODULES = (
     'secure_store', 'task_files',
 )
 MEDIA_MODULES = ('core', 'download', 'engine', 'fragments', 'process', 'proxy', 'requests',
-                 'storage', 'transfer', 'validation')
+                 'storage', 'transfer', 'validation', 'library')
 # Match yt-dlp[default,curl-cffi] and requests from the pinned development wheels.
 PACKAGES = ('yt-dlp', 'yt-dlp-ejs', 'requests', 'certifi', 'urllib3', 'charset-normalizer',
             'idna', 'brotli', 'pycryptodomex', 'mutagen', 'websockets', 'curl-cffi', 'cffi', 'pycparser')
@@ -97,7 +97,16 @@ def build(root):
 import os, sys, ssl
 sys.path.insert(0, os.getcwd())
 from macos.engine.media_core import MediaCore
+home = os.environ["HOME"]
 MediaCore().close()
+from macos.engine.media_library import Library
+from contextlib import closing
+from pathlib import Path
+root = Path(home).resolve() / 'library'
+with closing(Library(root)) as store:
+    store.settings(dict(version=1, naming='title'))
+with closing(Library(root)) as store:
+    assert store.settings() == dict(version=2, naming='title')
 import certifi
 ssl.create_default_context(cafile=certifi.where())
 '''], cwd=root, env=dict(HOME=home, APPDATA=home, TMPDIR=home, PATH='', VD_MEDIA_LOOPBACK_ONLY='1'),
