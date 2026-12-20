@@ -2,13 +2,17 @@
 
 ## 当前交接
 
-**Phase 2B 已有真实窗口候选，待维护者亲验和集成。** 在本机 `codex/phase2b-candidate` 工作树操作。个人长期分支 `codex/macos`、`main` 和远端没有本批改动。[范围与验收](specs/02-m1.md) · [父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) · [阶段任务](https://github.com/xuandyy/link-downloader/milestone/4) · [本批核验](#phase-2b-候选核验)
+**Phase 2B 真实窗口已由维护者验收，待集成。** 代码 `d49b562` 在本机 `codex/phase2b-candidate` 工作树。个人长期分支 `codex/macos`、`main` 和远端没有本批改动。[范围与验收](specs/02-m1.md) · [父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) · [阶段任务](https://github.com/xuandyy/link-downloader/milestone/4) · [本批核验](#phase-2b-候选核验)
 
 从开发目录运行 [live-window](Swift/Sources/LiveWindow/Launcher.swift)，可以匿名解析、选择格式、下载、取消、换目录、处理明确失败和打开成品。关窗后任务继续，退出后不恢复。保留 [2A 模拟窗口](#重看-phase-2a-模拟窗口)和通过[引擎重验](#phase-1-引擎重验)的命令行入口。独立应用、通知和脱离开发目录启动属于 2C。
 
 ## 维护者下一步
 
-在已初始化的候选工作树根目录打开两个终端，分别执行下面两条命令。第一条提供本机网页，第二条启动窗口，临时保存位置只用于本次体验。两者都不需要账号。
+**验收结束，无需再次操作。** 当前停在 2B。需要集成时由维护者明确授权，领队复核候选与长期分支差异，保留本机验收资料后再合入。推送、变更远端任务和进入 2C 分别决定。2C 获准后从[路线图](ROADMAP.md#走到-m1)、[统一规格](specs/02-m1.md)和 [C01](https://github.com/xuandyy/link-downloader/issues/43) 接手，先按[上游维护手册](UPSTREAM.md#何时同步)复核稳定版。M1 仍须通过 [C05 独立应用验收](https://github.com/xuandyy/link-downloader/issues/47)。
+
+## 重看 Phase 2B 真实窗口
+
+如需复走，在已初始化的候选工作树根目录打开两个终端，分别执行下面两条命令。第一条提供本机网页，第二条启动窗口，临时保存位置只用于本次体验。两者都不需要账号。
 
 ```sh
 .venv-macos/bin/python -I -B macos/window_samples.py
@@ -19,11 +23,11 @@ swift run --package-path macos/Swift live-window --downloads-folder "$(mktemp -d
 ```
 
 1. 粘贴第一条命令输出的 `multi.html` 网址，回车后选「全部下载」。两项完成后，分别打开，核对两秒测试图和三秒青绿色画面。清空卡片后按 ⌘J，下载记录和成品仍在。
-2. 用 ⌘L 粘贴 `manifest.mpd`，分别下载推荐画质和仅音频。再点一次相同格式，选「再下载一份」，在 Finder 确认同名文件没有覆盖。用 `sample.m3u8` 检查缺一片、约一秒的提示。
-3. 用 `slow.mp4` 开始下载，按 ⌘Q 选「返回」。点红色关闭按钮，在样本终端输入 `release` 并回车，点 Dock 图标回到同一任务。请及时放行，若已超时可手动重试。要重走慢下载，重开样本服务并用新网址。取消后等到「已取消」。结束样本服务输入 `quit`。
+2. 用 ⌘L 粘贴 `manifest.mpd`，分别下载推荐画质和仅音频。保持选中相同格式，再点卡片中格式框右侧的「下载」，选「再下载一份」，在 Finder 确认同名文件没有覆盖。用 `sample.m3u8` 检查缺一片、约一秒的提示。
+3. 用 `slow.mp4` 开始下载，按 ⌘Q 选「返回」。按 ⌘W 或点红色关闭按钮，在样本终端输入 `release` 并回车，点 Dock 图标回到同一任务。请及时放行，若已超时可手动重试。要重走慢下载，重开样本服务并用新网址。取消后等到「已取消」。结束样本服务输入 `quit`。
 4. 任选获准的公开视频网页测试实际下载，核对所选画质、声音、落点和退出。只打开可信来源。省略第二条命令的 `--downloads-folder` 及其参数可改用系统下载目录。
 
-**到此停下。** 请维护者反馈体验是否通过。后续领队在确认后记录结论、冻结 2B 范围并更新基线。合入长期分支、推送、远端工单变更与转入 [2C](https://github.com/xuandyy/link-downloader/milestone/5) 均另行决定。[M1 最终验收 #47](https://github.com/xuandyy/link-downloader/issues/47) 仍需从 Finder 冷启动独立应用并亲验真实网页。恢复、登录、字幕和网盘见[个人日用路线](ROADMAP.md#走到-m2)。
+打开音频会调用系统默认播放器。Apple Music 可能出现首次使用提示，或将作品加入资料库。只想试听时，可选「在 Finder 中显示」后按空格键预览。
 
 如需重看 Phase 1，在已初始化的工作树运行以下命令。六项用例会生成本机样本，核对实际成品、音轨、缺片提示、取消和并发隔离。
 
@@ -67,6 +71,8 @@ macos/Swift/.build/debug/media-cli </dev/null
 
 下载命令可带 `directoryDevice` 和 `directoryInode` 两个十进制字符串。窗口用它们核对提交前与引擎受理时的目录，默认重试也先确认原目录身份。进度可附 `stage`、`downloaded`、`total`、`speed`、`eta`，计量单位为字节、字节每秒与秒。打开和定位前用 `delivered.identity` 中的设备、inode、大小、修改与状态变更时间核对实际路径，避免接管同名替换物。
 
+文件的状态变更时间也会随扩展属性变化。若只有这一项变化，窗口才在后台读取同一个普通文件，核对交付时已验证的 SHA-256 摘要（`delivered.sha256`，Base64）。读取前后及交给系统前复核身份，防止中途换入。仅在这条路径多读一次文件，大文件可能要等一会儿。缺少摘要或身份与内容核对失败时保留文件，提示用户核对。发布阶段的检查不变。
+
 [网络适配](media_requests.py)按新操作取得系统普通 HTTP 和 HTTPS 代理及例外，在途任务的分段、重解析和内部重试沿用受理时的配置。重定向按每跳目标判断。暂不支持认证代理、自动代理或 SOCKS。优先保留用户原有选择，来源重新签发地址后若无法确认作品和各条流一致，要求重新解析和选格式。
 
 ## 在仓库根目录运行
@@ -92,13 +98,16 @@ Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需�
 
 ### Phase 2B 候选核验
 
-2026-12-20，Apple Silicon，技术候选 `5af43ca`。上游稳定版仍为 v2.9.2（`3347acc`），本批没有同步或修改共享代码。窗口、媒体协议和测试都在 `macos/`。本节记录领队实测，**维护者尚未验收**。
+**2026-12-20，维护者已验收 Apple Silicon 上的 `d49b562`。** 上游稳定版仍为 v2.9.2（`3347acc`），本批没有同步或修改共享代码。[2B 范围与验收记录已冻结](specs/02-m1.md#phase-2b-验收记录)。
 
-- **回归。** 首轮 `038e08c` 完整通过，随后修正分享文案的链接边界并补充双任务交换取消。最终 `./macos/check full` 用时 481.75 秒，Swift 59 项通过（关键 20/20），Mac Python 168 项通过，无 Mac 跳过。上游 Python 674 项通过，7 项仅限 Windows 的浏览器、文件权限、DPAPI 和优先级用例跳过，Go vet 和 15 个包通过，无超时。
-- **本机体验。** 实操解析、双卡全部下载、仅音频选择、编号副本、清卡、Finder 定位、取消、重试、收起恢复和退出。用 FFmpeg 核对成品、音轨和解码。实测 ⌘W 和 ⌘1，另用 AppKit 回调验证后台完成后仍是同一会话。自动化工具未获准操作系统 Dock，请维护者亲自点击确认。窗口使用开发工作树，走查时临时加了便于系统识别的应用外壳。
+- **亲验与修复。** 维护者发现 Apple Music 打开 M4A 后，下载器会误报文件已移动。独立实验确认只写扩展属性就会触发。改用交付时已有的摘要补核内容，确认退出后取消补核。新增元数据、原地等长改写并恢复修改时间、同名换入和退出回归，独审通过。维护者确认音频播放、重复定位、缺片提示、实际点击 Dock 恢复和真实网页成品音画与定位均正常。
+- **修复版回归。** 首次 `./macos/check full` 返回 1（496.81 秒），Go 14 包通过，`TestRateLimit` 失败，只有用例名，具体原因未确定。原标签单跑 5 次通过（1.36–1.67 秒），再跑所在包通过。未改实现、断言或超时。同提交全量复跑返回 0（502.83 秒），Swift 61 项通过（关键 22/22），Mac Python 168 项通过无跳过，上游 Python 674 项通过、7 项 Windows 专用跳过，Go vet 和 15 包通过，无超时。
+
+- **修复前记录。** 首轮 `038e08c` 完整通过，随后修正分享文案的链接边界并补充双任务交换取消。`5af43ca` 的 `./macos/check full` 用时 481.75 秒，Swift 59 项通过（关键 20/20），Mac Python 168 项通过，无 Mac 跳过。上游 Python 674 项通过，7 项仅限 Windows 的浏览器、文件权限、DPAPI 和优先级用例跳过，Go vet 和 15 个包通过，无超时。
+- **本机体验。** 实操解析、双卡全部下载、仅音频选择、编号副本、清卡、Finder 定位、取消、重试、收起恢复和退出。用 FFmpeg 核对成品、音轨和解码。实测 ⌘W 和 ⌘1，另用 AppKit 回调验证后台完成后仍是同一会话。自动化工具访问 Dock 超时，维护者在复验时完成实际点击。窗口使用开发工作树，走查时临时加了便于系统识别的应用外壳。
 - **独审。** 已复现并修复失效地址刷新后错发其他作品、回环地址走代理、含账号的输入被截短、同名文件或目录被替换时误认、旧卡重复解析及批量受理计数丢失。网络与文件、进程两路独审分别复核通过。详见[窗口联验说明](TESTING.md#真实窗口联验)。
-- **网页体验。** 未能确认合适的哔哩哔哩样本授权，使用 [W3Schools HTML Video](https://www.w3schools.com/html/html5_video.asp) 中 Blender Foundation 的 Big Buck Bunny 片段（[作品许可说明](https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv#Licensing)，CC BY 3.0）。解析两项，只下载第一项原画质，MP4 约 10 秒，320×176 H.264 和两条 AAC 音轨全部解码通过。未验证 B 站、长视频、真实外置卷或其他机型。下载刚开始时系统可能将零字节显示为英文 Zero KB。
-- **本机材料。** 候选工作树的 `build/macos/phase2b/` 内有本地启动脚本、验收记录、两轮回归、窗口恢复探针和 `Phase2B.zip`。在该目录执行 `shasum -a 256 -c SHA256SUMS` 和 `shasum -a 256 -c Phase2B.zip.sha256`。其他克隆可从手册复跑。若有严重回归，退出开发实例、保留未确认材料，回到未改动的长期工作树。
+- **网页体验。** 未能确认合适的哔哩哔哩样本授权，使用 [W3Schools HTML Video](https://www.w3schools.com/html/html5_video.asp) 中 Blender Foundation 的 Big Buck Bunny 片段（[作品许可说明](https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv#Licensing)，CC BY 3.0）。解析两项，只下载第一项原画质，MP4 约 10 秒，320×176 H.264 和两条 AAC 音轨全部解码通过。修复版重复试用同一网页，第一项成品与前版逐字节相同。未验证 B 站、长视频、真实外置卷或其他机型。下载刚开始时系统可能将零字节显示为英文 Zero KB。
+- **本机材料。** 候选工作树的 `build/macos/phase2b/` 内有本地启动脚本、验收记录、原验收包 `Phase2B.zip` 和修复复验包 `Phase2B-audio.zip`（含首败与复跑）。在该目录执行 `shasum -a 256 -c Phase2B.zip.sha256 Phase2B-audio.zip.sha256`。回收工作树前先将两个 ZIP 及其校验文件保存在仓库外。其他克隆可从手册复跑。若有严重回归，退出开发实例、保留未确认材料，回到未改动的长期工作树。
 
 ### Phase 1 引擎重验
 
