@@ -338,6 +338,11 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 reply['result'] = core.library.settings(params)
             except MediaError as exc:
                 error = exc.code
+        elif method in ('continue', 'retry') and core.jobs:
+            try:
+                reply['result'] = core.jobs.resume(core, params, method, events.update)
+            except MediaError as exc:
+                error = exc.code
         elif method == 'reconcile' and core.jobs:
             try:
                 reply['result'] = core.jobs.reconcile(params, events.update)

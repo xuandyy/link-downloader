@@ -454,3 +454,65 @@ Jobs.intent = no_space
         self.assertEqual(reply['code'], 'library_write')
         self.assertEqual(list(self.dest.iterdir()), [])
         self.stop(p)
+
+    def test_resume_is_explicit_and_selection_is_bound(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        job, params = self.submit(p, sample, basename='保留')
+        self.assertTrue(sample.started.wait(4))
+        self.assertTrue(self.call(p, 'pause', **job)['result']['accepted'])
+        sample.release.set()
+        self.assertEqual(self.finish(p, job['taskId'])[-1]['status'], 'paused')
+        self.stop(p)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        item, = self.call(p, 'jobs')['result']['items']
+        ref = dict(jobId=item['jobId'], version=item['version'])
+        self.assertEqual(self.call(p, 'continue', **ref)['error']['code'], 'restart_required')
+        self.assertEqual(self.call(p, 'continue', **ref, url=sample.url('other.mp4'),
+                                   fromStart=True)['error']['code'], 'selection_changed')
+        next_job = self.call(p, 'continue', **ref, fromStart=True)['result']
+        self.assertNotEqual(job['taskId'], next_job['taskId'])
+        self.assertEqual(job['jobId'], next_job['jobId'])
+        self.assertIn('error', self.call(p, 'continue', **ref, fromStart=True))
+        event = self.finish(p, next_job['taskId'])[-1]
+        self.assertEqual(event['status'], 'delivered', event.get('code'))
+        self.assertEqual(Path(event['path']), self.dest / '保留.mp4')
+        self.assertEqual(Path(event['path']).read_bytes(), (sample.root / 'slow.mp4').read_bytes())
+        self.assertFalse(list((self.library / '.vd-media').iterdir()))
+        self.stop(p)
+
+    def test_retry_needs_source_consent_and_new_folder(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        url = sample.url('clip.mp4?token=private_token_value')
+        item = self.parse(p, url)
+        source = sample.root / 'clip.mp4'
+        original = source.read_bytes()
+        source.write_bytes(b'notmedia' * 4096)
+        first = self.call(p, 'download', **self.directory(), resultId=item['resultId'], basename='保留',
+                          formatId=item['formats'][0]['formatId'], operationId='5' * 32)['result']
+        result = self.finish(p, first['taskId'])[-1]
+        self.assertEqual(result['status'], 'failed')
+        self.stop(p)
+        self.assertNotIn(b'private_token_value', (self.library / 'library.sqlite').read_bytes())
+        source.write_bytes(original)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        ref = dict(jobId=first['jobId'], version=result['version'])
+        self.assertEqual(self.call(p, 'retry', **ref)['error']['code'], 'source_required')
+        self.assertEqual(self.call(p, 'retry', **ref, url=url)['error']['code'], 'restart_required')
+        self.dest.rename(self.home / 'old')
+        self.dest.mkdir()
+        self.assertEqual(self.call(p, 'retry', **ref, url=url, fromStart=True)['error']['code'],
+                         'unsafe_destination')
+        retry = self.call(p, 'retry', **ref, url='测试分享 ' + url, fromStart=True, **self.directory())['result']
+        event = self.finish(p, retry['taskId'])[-1]
+        self.assertEqual(event['status'], 'delivered', event.get('code'))
+        self.assertEqual(event['jobId'], first['jobId'])
+        self.assertEqual((self.dest / '保留.mp4').read_bytes(), original)
+        self.stop(p)

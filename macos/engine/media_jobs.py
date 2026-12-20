@@ -40,6 +40,7 @@ class Jobs:
     def __init__(self, library):
         self.library = library
         self.checks = {}
+        self.exiting = False
         self.lock = threading.Lock()
         with library.transaction() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS jobs (
@@ -70,6 +71,8 @@ class Jobs:
         if type(option.size) is int and 0 < option.size < 2**63:
             job['size'] = option.size
         with self.library.transaction() as db:
+            if db.execute("SELECT count(*) FROM jobs WHERE status='active'").fetchone()[0] >= 32:
+                raise MediaError('busy')
             prefs = json.loads(db.execute('SELECT value FROM preferences').fetchone()[0])
             if prefs.get('directory') == job['directory'] and prefs.get('owner') != owner:
                 raise MediaError('unsafe_destination')
@@ -103,8 +106,15 @@ class Jobs:
             db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(job), job['jobId']))
 
     def finish(self, ref, event):
+        from macos.engine.media_workspace import discard
+        unused = ref.get('unused', [])
+        preserve = event['status'] == 'failed' and not ref.get('workspace')
+        retained = [m for m in unused if preserve or not discard(self.library.root, m)]
+        if retained and not preserve:
+            event.setdefault('code', 'ownership_changed')
         with self.library.transaction() as db:
             job = fetch(db, ref, attempt=True)
+            job['unused'] = retained
             if 'workspace' in ref:
                 job['workspace'] = ref['workspace']
             if job.get('intent') and event['status'] != 'delivered':
@@ -166,6 +176,7 @@ class Jobs:
         return ref
 
     def stop_checks(self):
+        self.exiting = True
         with self.lock:
             active = list(self.checks.values())
         for _, _, stop in active:
@@ -185,7 +196,8 @@ class Jobs:
                 raise MediaError('invalid_task')
         if job['status'] == 'cancelled':
             from macos.engine.media_workspace import discard
-            if 'workspace' in job and not discard(self.library.root, job['workspace']):
+            materials = job.get('unused', []) + ([job['workspace']] if 'workspace' in job else [])
+            if not all([discard(self.library.root, m) for m in materials]):
                 job['code'] = 'ownership_changed'
             else:
                 with self.library.transaction() as db:
@@ -198,3 +210,92 @@ class Jobs:
                 return dict(accepted=True)
         downloads.control(job, method)
         return dict(accepted=True)
+
+    def resume(self, core, params, method, update):
+        from macos.engine.media_engine import resolve
+        from macos.engine.media_selection import source
+
+        with self.library.transaction() as db:
+            job = fetch(db, params)
+            expected = 'paused' if method == 'continue' else 'failed'
+            if job['status'] != expected or job.get('intent'):
+                raise MediaError('invalid_task')
+            if db.execute("SELECT count(*) FROM jobs WHERE status='active'").fetchone()[0] >= 32:
+                raise MediaError('busy')
+            if type(params.get('fromStart', False)) is not bool:
+                raise MediaError('invalid_request')
+            if 'directory' in params:
+                job['owner'] = destination(params, self.library.root)
+                for key in ('directory', 'directoryInode', 'directoryDevice'):
+                    job[key] = params[key]
+            elif destination(job, self.library.root) != job['owner']:
+                raise MediaError('unsafe_destination')
+            page = resolve(params['url']) if 'url' in params else job.get('page')
+            if not page:
+                raise MediaError('source_required')
+            if fingerprint(source(page, self.library.samples) or page) != job['sourceKey']:
+                raise MediaError('selection_changed')
+            fresh = params.get('fromStart', False)
+            if job.get('needsConsent') or job.get('started'):
+                if not fresh and not job.get('checkpoint'):
+                    raise MediaError('restart_required')
+            previous = job.pop('workspace', None)
+            if previous:
+                job.setdefault('unused', []).append(previous)
+            checkpoint = job.pop('checkpoint', None) if not fresh else None
+            job.pop('checkpoint', None)
+            job.pop('detail', None)
+            job.pop('code', None)
+            job.update(status='active', taskId=uuid4().hex, version=job['version'] + 1,
+                       started=False, needsConsent=bool(previous or job.get('needsConsent')))
+            save(db, job)
+        ref = dict(taskId=job['taskId'], jobId=job['jobId'], version=job['version'])
+        stop = threading.Event()
+
+        def launch():
+            try:
+                try:
+                    from macos.engine.media_requests import Network
+                    network = Network()
+                    choices = []
+                    for _, video, formats in core.parse(page, network):
+                        if stop.is_set():
+                            break
+                        for option in formats.values():
+                            if selection(video, option, self.library.samples)['selection'] == job['selection']:
+                                choices.append((video, option))
+                    if len(choices) != 1:
+                        raise MediaError('selection_changed')
+                    video, option = choices[0]
+                    # Transfer ownership of this attempt exactly once. A stop
+                    # racing re-extraction cannot launch a second worker.
+                    with self.lock:
+                        if stop.is_set():
+                            raise MediaError('interrupted')
+                        core.downloads.start(video, option, job['directory'], job['taskId'], update,
+                                             (job['directoryDevice'], job['directoryInode']), job['basename'],
+                                             jobs=self, resume=job, network=network,
+                                             prior=(previous, checkpoint) if checkpoint else None)
+                        self.checks.pop(job['taskId'], None)
+                    return
+                except MediaError as exc:
+                    code = exc.code
+                except Exception:
+                    code = 'parse_failed'
+                event = dict(taskId=job['taskId'], status='failed', code=code)
+                if stop.is_set():
+                    event = dict(taskId=job['taskId'], status='paused' if self.exiting else 'cancelled')
+                try:
+                    self.finish(job, event)
+                except MediaError:
+                    event = dict(ref, status='failed', code='unknown_outcome', version=job['version'] + 1)
+                update(event)
+            finally:
+                with self.lock:
+                    self.checks.pop(job['taskId'], None)
+
+        thread = threading.Thread(target=launch, daemon=True)
+        with self.lock:
+            self.checks[job['taskId']] = (ref, thread, stop)
+        thread.start()
+        return ref

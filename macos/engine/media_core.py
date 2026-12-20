@@ -132,12 +132,12 @@ class MediaCore:
             self.library.close()
         self.home.cleanup()
 
-    def parse(self, url):
+    def parse(self, url, network=None):
         from app import core
         from macos.engine.media_requests import Network
         # The GUI parser has no completion callback. Use the same synchronous
         # extractor and quality builder so a playlist has exactly one end.
-        network = Network()
+        network = network or Network()
         try:
             options = core.base_options(self.settings, core._Logger())
             options.update(playlistend=64, cachedir=False, mac_network=network)

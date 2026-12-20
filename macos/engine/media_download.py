@@ -366,7 +366,8 @@ class Downloads:
 
         self.manager = _Manager(current_settings, self._updated, lambda *args: None)
 
-    def start(self, video, option, directory, task_id, update, expected=None, name=None, *, jobs=None, params=None):
+    def start(self, video, option, directory, task_id, update, expected=None, name=None, *, jobs=None, params=None,
+              resume=None, network=None, prior=None):
         folder = Path(directory)
         try:
             usable = folder.is_absolute() and folder.is_dir() and os.access(folder, os.W_OK | os.X_OK)
@@ -378,7 +379,7 @@ class Downloads:
         # same selection must never share mutable stream metadata with the first.
         task = core.DownloadTask(copy.deepcopy(video), option, str(folder))
         task.media_settings = copy.copy(self.manager.get_settings())
-        task.network = task.media_settings.mac_network = Network()
+        task.network = task.media_settings.mac_network = network or Network()
         task.media_settings.mac_selection = video.info, option
         with self.lock:
             if len(self.active) >= 32:
@@ -399,7 +400,10 @@ class Downloads:
             receipt = dict(taskId=task_id)
             if jobs:
                 try:
-                    task.job = jobs.accept(video, option, params, name, task_id)
+                    task.job = resume or jobs.accept(video, option, params, name, task_id)
+                    from macos.engine.media_library import identity
+                    if identity(task.files.storage.dest) != task.job['owner']:
+                        raise MediaError('unsafe_destination')
                     receipt.update(jobId=task.job['jobId'], version=task.job['version'])
                 except BaseException:
                     task.files.storage.cleanup()
