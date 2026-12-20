@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from macos.engine.media_core import MediaError, TOOLS
-from macos.engine.media_validation import validate_media
+from macos.engine.media_validation import failure_detail, validate_media
 
 
 class MediaValidationTest(unittest.TestCase):
@@ -24,6 +24,7 @@ class MediaValidationTest(unittest.TestCase):
         with self.assertRaises(MediaError) as error:
             validate_media(fd, container=container, tracks=tracks, **params)
         self.assertEqual(error.exception.code, code)
+        return error.exception
 
     def test_progress_uses_slowest_track_and_limits_frequency(self):
         fd = self.media()
@@ -67,6 +68,16 @@ class MediaValidationTest(unittest.TestCase):
                                progress=reports.append)
                 self.assertEqual(reports, [.125, None] if duration else [])
 
+    def test_only_known_failure_details_leave_the_validator(self):
+        fd = self.media()
+        self.assertEqual(failure_detail(self.rejected(fd, duration=3)), 'duration')
+        self.assertEqual(failure_detail(self.rejected(fd, sha256='0' * 64)), 'changed')
+        self.assertEqual(failure_detail(MediaError('content_changed')), 'changed')
+        self.assertEqual(failure_detail(MediaError('unknown_outcome')), 'unknown')
+        self.assertEqual(failure_detail(MediaError('incomplete_media')), 'transfer')
+        self.assertIsNone(failure_detail(MediaError('invalid_media', reason='private details')))
+        self.assertIsNone(failure_detail(MediaError('private details')))
+
     def test_rejects_text_and_empty_file(self):
         with tempfile.TemporaryFile() as stream:
             self.rejected(stream.fileno())
@@ -96,7 +107,7 @@ class MediaValidationTest(unittest.TestCase):
             '-show_entries', 'packet=pos,size', '-of', 'json', '-i', 'fd:'], stdin=fd, timeout=5))
         packet = packets['packets'][20]
         os.pwrite(fd, bytes(int(packet['size'])), int(packet['pos']))
-        self.rejected(fd)
+        self.assertEqual(failure_detail(self.rejected(fd)), 'decode')
 
     def test_time_range_requires_each_track_after_accounting_for_gaps(self):
         full = self.media()

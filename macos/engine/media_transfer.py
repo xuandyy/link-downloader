@@ -9,6 +9,7 @@ import time
 from app import fastdl, fastfd
 from macos.engine.media_core import MediaError
 from macos.engine.media_requests import download_length
+from macos.engine.media_validation import failure_detail
 
 
 BLOCK = 64 * 1024
@@ -23,9 +24,19 @@ def install(current):
 
     def download(fd, filename, info):
         task = getattr(current, 'task', None)
-        connections = fd.params.get('mac_connections', 1)
         if task is None:
             return original(fd, filename, info)
+        try:
+            return direct(task, fd, filename, info)
+        except MediaError as exc:
+            # Preserve the existing protocol code across upstream error handling.
+            if detail := failure_detail(exc):
+                task.files.failure = task.files.failure or task.network.failure or 'download_failed'
+                task.files.detail = detail
+            raise
+
+    def direct(task, fd, filename, info):
+        connections = fd.params.get('mac_connections', 1)
         if info.get('request_data') is not None or info.get('fragments'):
             raise MediaError('unsupported_transport')
         if not fastfd.eligible(info, dict(fd.params, vd_connections=connections)):
@@ -131,6 +142,8 @@ def install(current):
                     cursor += len(data)
                 if actual.digest() != expected:
                     raise MediaError('content_changed')
+        if getattr(task.files, 'detail', None) == 'transfer':
+            task.files.failure = task.files.detail = None
         task.files.record(tmp, whole.digest())
         task.files.move_part(tmp, filename)
         report(0, 'finished')

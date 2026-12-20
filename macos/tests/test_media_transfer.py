@@ -20,6 +20,7 @@ class LengthTest(unittest.TestCase):
                 current, fd = MagicMock(), MagicMock()
                 media_transfer.install(current)
                 fd.params = {}
+                current.task.files.failure = current.task.network.failure = None
                 current.task.files.open_part.return_value = tempfile.TemporaryFile()
                 first, second = MagicMock(), MagicMock()
                 fd.ydl.urlopen.side_effect = [first, second]
@@ -32,6 +33,8 @@ class LengthTest(unittest.TestCase):
                 second.headers = {'ETag': '"a"', 'Content-Range': 'bytes 1-1/2', 'Content-Length': 'bad'}
                 with self.assertRaisesRegex(MediaError, code):
                     HttpFD.real_download(fd, 'clip', {'url': first.url})
+                self.assertEqual(current.task.files.detail, 'transfer')
+                self.assertEqual(current.task.files.failure, 'incomplete_media')
 
 
 class TransferTest(unittest.TestCase):

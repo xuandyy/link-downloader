@@ -17,6 +17,25 @@ from macos.engine.media_process import ManagedTool
 _INPUT = ('-protocol_whitelist', 'fd', '-i', 'fd:')
 
 
+def failure_detail(exc):
+    """Map engine errors to public hints without forwarding tool or network text."""
+    if exc.code == 'invalid_media':
+        reason = exc.details.get('reason')
+        if reason in ('ffmpeg', 'ffprobe'):
+            return 'decode'
+        if reason in ('duration', 'start'):
+            return 'duration'
+        if reason in ('size', 'digest', 'changed'):
+            return 'changed'
+    if exc.code in ('incomplete_media', 'short_range', 'invalid_response', 'range_gap', 'entity_changed'):
+        return 'transfer'
+    if exc.code in ('content_changed', 'ownership_changed', 'short_read'):
+        return 'changed'
+    if exc.code == 'unknown_outcome':
+        return 'unknown'
+    return None
+
+
 def _check_cancelled(cancelled):
     if cancelled():
         raise MediaError('cancelled')
