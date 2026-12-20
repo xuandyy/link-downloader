@@ -18,7 +18,7 @@ APP_MODULES = (
     'secure_store', 'task_files',
 )
 MEDIA_MODULES = ('core', 'download', 'engine', 'fragments', 'process', 'proxy', 'requests',
-                 'storage', 'transfer', 'validation', 'library', 'selection', 'jobs', 'workspace')
+                 'storage', 'subtitles', 'transfer', 'validation', 'library', 'selection', 'jobs', 'workspace')
 # Match yt-dlp[default,curl-cffi] and requests from the pinned development wheels.
 PACKAGES = ('yt-dlp', 'yt-dlp-ejs', 'requests', 'certifi', 'urllib3', 'charset-normalizer',
             'idna', 'brotli', 'pycryptodomex', 'mutagen', 'websockets', 'curl-cffi', 'cffi', 'pycparser')

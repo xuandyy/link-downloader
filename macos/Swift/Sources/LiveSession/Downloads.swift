@@ -57,6 +57,8 @@ private struct Metrics: Decodable {
     var downloaded, total: Int64?
     var speed, eta: Double?
     var stage, code, detail: String?
+    var subtitles: Bool?
+    var subtitleResults: [SubtitleResult]?
     var identity: FileIdentity?
 }
 
@@ -263,12 +265,14 @@ extension WindowSession {
               send(try? selection.downloadRequest(id: id, directory: folder,
                                                    expectedDirectory: (identity.device, identity.inode),
                                                    basename: customName?.trimmingCharacters(in: .whitespaces),
-                                                   operationID: library == nil ? nil : UUID().uuidString)) else {
+                                                   operationID: library == nil ? nil : UUID().uuidString,
+                                                   subtitles: supportsSubtitles && saveSubtitles && format.kind == "video")) else {
             notice = "未能提交，请重新解析后再试。"
             return nil
         }
         var task = DownloadTask(cardID: card.id, title: card.item.title, formatID: card.formatID,
                                 label: format.label, directory: folder, directoryIdentity: identity)
+        task.subtitles = supportsSubtitles && saveSubtitles && format.kind == "video"
         task.size = format.size
         task.basename = customName ?? (includesQuality ? format.basenameQuality : format.basenameTitle)
         tasks.insert(task, at: 0)
@@ -348,6 +352,8 @@ extension WindowSession {
             engineTasks.removeValue(forKey: taskID)
             let file = URL(fileURLWithPath: path)
             var task = tasks[i]
+            task.subtitles = details?.subtitles ?? task.subtitles
+            task.subtitleResults = details?.subtitleResults ?? []
             task.status = .delivered
             task.reconciling = false
             task.path = path

@@ -2,7 +2,7 @@
 
 ## 当前交接
 
-**2026-12-20 交接 · [Phase 4 登录、授权画质与外挂字幕](specs/04-login-subtitles.md)已开工，中途暂停。** 代码尚未集成到日用版。先看[维护者与协作方式](../AGENTS.md#先认识项目和维护者)、[长期开发条件](../AGENTS.md#长期开发条件)和[一条下载路径](#架构与源码入口)。最新进度、负责人和依赖以[父单 #68](https://github.com/xuandyy/link-downloader/issues/68) 和[里程碑](https://github.com/xuandyy/link-downloader/milestone/7)为准。
+**2026-12-20 交接 · [Phase 4 登录、授权画质与外挂字幕](specs/04-login-subtitles.md)已恢复实施。** 代码尚未集成到日用版。先看[维护者与协作方式](../AGENTS.md#先认识项目和维护者)、[长期开发条件](../AGENTS.md#长期开发条件)和[一条下载路径](#架构与源码入口)。最新进度、负责人和依赖以[父单 #68](https://github.com/xuandyy/link-downloader/issues/68) 和[里程碑](https://github.com/xuandyy/link-downloader/milestone/7)为准。
 
 **已验收基线**　[Phase 3](specs/03-tasks.md#验收记录) 已合入个人 `codex/macos`。Finder 本机版为 `36ad1e4`，阶段集成代码为 `1cf47e7`，[测试提速与覆盖复核](#测试提速与覆盖复核)后规划基线为 `b02d0c5`。上游基线为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项已验收子任务。
 
@@ -11,11 +11,11 @@
 
 ## 维护者下一步
 
-**下次明确恢复后由 Codex 领队接续，维护者无需先准备证书。** [上次开工记录](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7888860745)说明此前授权，进行中标签保留任务归属，均不代表已恢复。按恢复指令和[交付规则](../AGENTS.md#交付)自行验收。不得据此操作真实账号、个人资料、系统设置或正式同步上游。
+**维护者已授权领队恢复原批次。** [恢复记录](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7889449117)延续首轮权限与限制。个人版使用临时签名。维护者已批准[专用口令方案与验收变化](specs/04-login-subtitles.md#个人日用版凭据决定)。保护实证与独审完成前不使用真实凭据。无需准备证书。
 
-1. **先保护现场。** 用 `git worktree list` 找 `codex/p4-stage`、`codex/p4-vault`、`codex/p4-access`、`codex/p4-captions`。逐树看状态、差异及未跟踪文件。后三棵在暂停时均有未提交源码，勿重建、清空或重复认领。本机另存 `build/macos/phase4-paused-4376c16.zip`，只含当时 13 份改动源码和清单，按分支、原提交和摘要核对，不能覆盖当前现场。
-2. **复用证据。** [#69 上游评估](https://github.com/xuandyy/link-downloader/issues/69)在候选提交 `0b80c39`，保留 v2.9.2。[#70 钥匙串](https://github.com/xuandyy/link-downloader/issues/70)在本机临时签名下未通过换包与访问隔离验证。禁止启用真实凭据。先看[验证记录与重评条件](specs/04-login-subtitles.md#当前签名条件与验证记录)，不要反复询问证书。
-3. **接着做可独验的部分。** 继续 [#77 外挂 SRT](https://github.com/xuandyy/link-downloader/issues/77)、[#75 虚构授权](https://github.com/xuandyy/link-downloader/issues/75)，协调两线共同修改的请求和协议入口。账号流程可用虚构资料，站点可先查匿名路径。按父单区分开工、受控验证、真实验收与关单。
+1. **接续现场。** 原四棵工作树均已接续。暂停归档 `build/macos/phase4-paused-4376c16.zip` 的 13 份改动已与恢复时源码逐字节核对，保留备份，不覆盖后续工作。候选在 `codex/p4-stage`，分支结果按工单核对。
+2. **保留证据。** [#69 上游评估](https://github.com/xuandyy/link-downloader/issues/69)保留 v2.9.2，不同步。[#70](https://github.com/xuandyy/link-downloader/issues/70)原钥匙串方案已记录[失败条件](specs/04-login-subtitles.md#当前签名条件与验证记录)，无需重复。
+3. **开发与验证。** 继续字幕、虚构授权与账号流程，核对匿名分享。原生依赖按已进入候选并验证的行为逐项解阻，全部直接前置满足才开工。受控验证不抵扣真实体验。
 4. **验收和停止点。** [#83 实包验收](https://github.com/xuandyy/link-downloader/issues/83)与 [#84 集成收尾](https://github.com/xuandyy/link-downloader/issues/84)保留整阶段要求。保护未过或必需实证缺失时明确列出缺口，保留候选，不提前关单、进入 Phase 5 或发布。
 
 [使用本机版](#使用-phase-3-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [源码目录](#架构与源码入口) · [验收与回退](#phase-3-验收与集成) · [M1 原包](#重看-phase-2c-独立应用)

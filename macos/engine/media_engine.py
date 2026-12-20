@@ -309,7 +309,8 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 error = 'incompatible_version'
             else:
                 ready = True
-                reply['result'] = {'major': 1, 'capabilities': core.capabilities + (['jobsV1'] if library_path else []),
+                extra = ['jobsV1', 'subtitlesV1'] if library_path else []
+                reply['result'] = {'major': 1, 'capabilities': core.capabilities + extra,
                                    'credentials': core.credentials_available}
         elif method == 'shutdown':
             try:
@@ -380,7 +381,9 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                     error = exc.code
         elif method == 'download':
             fields = [params.get(key) for key in ('resultId', 'formatId', 'directory')]
-            if not all(isinstance(value, str) and value for value in fields):
+            if (not all(isinstance(value, str) and value for value in fields)
+                    or type(params.get('subtitles', False)) is not bool
+                    or (params.get('subtitles') and not core.jobs)):
                 error = 'invalid_request'
             else:
                 task = uuid4().hex

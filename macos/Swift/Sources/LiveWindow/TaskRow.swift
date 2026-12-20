@@ -127,6 +127,22 @@ struct TaskRow: View {
                 ProgressView(value: fraction)
                     .tint(task.status == .processing ? Color.info : .brand)
             }
+            if task.subtitles && task.subtitleResults.isEmpty {
+                Label(task.active || task.canResume ? "已选择外挂字幕" : "字幕尚未确认", systemImage: "captions.bubble")
+                    .foregroundColor(.detail)
+            }
+            ForEach(task.subtitleResults.indices, id: \.self) { index in
+                let track = task.subtitleResults[index]
+                HStack {
+                    Label(track.summary, systemImage: "captions.bubble")
+                        .foregroundColor(.detail).lineLimit(2)
+                    Spacer()
+                    if track.status == "delivered" {
+                        Button("定位字幕") { session.revealSubtitle(track, for: task) }
+                            .help(track.path ?? "")
+                    }
+                }
+            }
             if task.canResume && task.needsSource {
                 TextField("粘贴原作品链接或分享文本", text: $source).textFieldStyle(.roundedBorder)
             }

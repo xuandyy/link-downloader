@@ -14,7 +14,7 @@ def public(job):
     return {key: value for key, value in job.items() if key in {
         'jobId', 'taskId', 'version', 'status', 'title', 'label', 'basename', 'directory',
         'directoryDevice', 'directoryInode', 'code', 'detail', 'path', 'identity', 'sha256',
-        'missingFragments', 'missingSeconds', 'deliveredAt', 'size'}}
+        'missingFragments', 'missingSeconds', 'deliveredAt', 'size', 'subtitles', 'subtitleResults'}}
 
 
 def save(db, job):
@@ -83,6 +83,8 @@ class Jobs:
                    title=visible(video.title, '媒体'), label=visible(option.label, option.kind),
                    basename=name, directory=params['directory'], directoryDevice=params['directoryDevice'],
                    directoryInode=params['directoryInode'], owner=owner, **selection(video, option, self.library.samples))
+        if params.get('subtitles') and option.kind == 'video':
+            job['subtitles'] = True
         if type(option.size) is int and 0 < option.size < 2**63:
             job['size'] = option.size
         with self.library.transaction() as db:
@@ -140,11 +142,14 @@ class Jobs:
             if job.get('intent') and event['status'] != 'delivered':
                 event.update(status='failed', code='unknown_outcome', detail='unknown')
             job.update(status=event['status'], version=ref['version'] + 1)
-            for key in ('code', 'detail', 'path', 'identity', 'sha256', 'missingFragments', 'missingSeconds'):
+            for key in ('code', 'detail', 'path', 'identity', 'sha256',
+                        'missingFragments', 'missingSeconds', 'subtitleResults'):
                 if key in event:
                     job[key] = event[key]
             if event.get('code') == 'unknown_outcome':
                 job['status'] = 'unknown'
+            if job.get('subtitles'):
+                event['subtitles'] = True
             if job['status'] == 'delivered':
                 if job.get('code') == 'unknown_outcome':
                     job.pop('code')

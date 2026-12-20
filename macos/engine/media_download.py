@@ -1,6 +1,5 @@
 """Translate upstream task ownership and worker completion to protocol events."""
 from contextlib import ExitStack
-import base64
 import copy
 import hashlib
 import os
@@ -12,7 +11,7 @@ from uuid import uuid4
 
 from app import core
 from app.task_files import TaskFiles
-from macos.engine import media_fragments, media_transfer
+from macos.engine import media_fragments, media_subtitles, media_transfer
 from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
@@ -197,6 +196,7 @@ class _OwnedFiles(TaskFiles):
     def publish(self, task, original, notify=None):
         path = Path(task.filepath)
         tracks = _tracks(task)
+        subtitles = []
 
         def validate(fd):
             def report(fraction):
@@ -215,6 +215,10 @@ class _OwnedFiles(TaskFiles):
                            missing_seconds=getattr(task, 'missing_by_track', {}), cancelled=lambda: bool(task._stop))
             if task._stop:
                 raise core.yt().DownloadCancelled()
+            if task.jobs and task.job.get('subtitles'):
+                subtitles.extend(media_subtitles.prepare(task))
+                if task._stop:
+                    raise core.yt().DownloadCancelled()
             if self.extended:
                 task.saving = True
                 report(None)
@@ -238,6 +242,8 @@ class _OwnedFiles(TaskFiles):
             task.filepath = task._expected_name = str(result)
             self.storage.confirm()
             self.cleanup()
+            if subtitles:
+                task.subtitle_results = [media_subtitles.deliver(task, result, *track) for track in subtitles]
         except MediaError as exc:
             self.detail = failure_detail(exc)
             self.failure = exc.code
@@ -290,7 +296,6 @@ class _Manager(core.DownloadManager):
         return options
 
     def _complete_local(self, task, logger):
-        # This anonymous profile has no external captions, artwork or conversions.
         task.files.publish(task, task.filepath, self.on_update)
 
     def _worker(self, task):
@@ -531,7 +536,7 @@ class Downloads:
     def _finish(self, task, storage, event, update):
         if storage.attempted:
             try:
-                storage.confirm(for_delivery=True)
+                receipt = storage.receipt()
             except MediaError:
                 task.files.failure = 'unknown_outcome'
         if task.files.failure == 'unknown_outcome':
@@ -539,12 +544,9 @@ class Downloads:
         elif storage.attempted:
             # A failed upstream output scan or late cancellation cannot
             # undo an exclusive publication verified against its receipt.
-            name, _, stamp = storage.published
-            identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
-                            modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
-            event.update(status='delivered', path=str(storage.destination / name), identity=identity,
-                         sha256=base64.b64encode(storage.published_digest).decode('ascii'),
-                         **media_fragments.summary(task))
+            event.update(receipt, **media_fragments.summary(task))
+            if hasattr(task, 'subtitle_results'):
+                event['subtitleResults'] = task.subtitle_results
             if task.files.failure:
                 event.update(code=task.files.failure)
         elif task.jobs and task.status == core.PAUSED:
