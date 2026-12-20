@@ -196,6 +196,56 @@ class CLITest(unittest.TestCase):
         self.assertNotEqual(original, second)
         self.assertEqual(second.read_bytes(), (samples.root / 'clip.mp4').read_bytes())
 
+    def scan_fault(self, persistent):
+        # Give the destination a distinct spelling so that a realpath walk
+        # of its components does not consume the fault meant for the final file.
+        (self.home / 'actual').mkdir()
+        (self.home / 'link').symlink_to(self.home / 'actual', target_is_directory=True)
+        folder = self.home / 'link/out'
+        folder.mkdir()
+        root = self.isolated_tools()
+        (root / 'macos/media_engine.py').write_text(f"""
+import errno, os, sys
+sys.path.insert(0, {str(ROOT)!r})
+from macos import media_engine
+original = os.lstat
+def fault(path, *args, **kwargs):
+    result = original(path, *args, **kwargs)
+    if os.path.dirname(path) == {str(folder)!r}:
+        with open('scan-error', 'w'):
+            pass
+        if not {persistent!r}:
+            os.lstat = original
+        raise OSError(errno.EIO, 'output scan unavailable')
+    return result
+os.lstat = fault
+media_engine.main()
+""")
+        self.start(root)
+        samples = self.samples()
+        item, = self.parse(samples.url('clip.mp4'))
+        task = self.download(item, folder)
+        while (result := self.receive())['status'] == 'progress':
+            pass
+        self.assertEqual(result['taskId'], task)
+        self.assertTrue((root / 'scan-error').exists())
+        target, = folder.iterdir()
+        self.assertEqual(target.read_bytes(), (samples.root / 'clip.mp4').read_bytes())
+        return result, target
+
+    def test_delivered_despite_empty_output_list(self):
+        result, target = self.scan_fault(persistent=False)
+        self.assertEqual(result['status'], 'delivered', result)
+        self.assertEqual(Path(result['path']), target)
+        self.assertEqual(result['identity']['inode'], target.stat().st_ino)
+        self.assertFalse(list(self.staging.iterdir()))
+
+    def test_unknown_when_published_path_unreadable(self):
+        result, _ = self.scan_fault(persistent=True)
+        self.assertEqual(result['status'], 'failed', result)
+        self.assertEqual(result['code'], 'unknown_outcome')
+        self.assertNotIn('path', result)
+
     def test_unsafe_destination(self):
         samples = self.samples()
         item, = self.parse(samples.url('clip.mp4'))

@@ -236,6 +236,15 @@ class Storage:
                     stem, ext = os.path.splitext(name)
                     for n in range(1, 10001):
                         target = name if n == 1 else f'{stem} ({n}){ext}'
+                        # A dir_fd rename can succeed even when the full path
+                        # (including a collision suffix) is too long to open.
+                        result = self.destination / target
+                        try:
+                            os.lstat(result)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            continue
                         self.check(candidate, fd)
                         self.check(path)
                         if not _same(self.destination, self.dest):
@@ -246,7 +255,6 @@ class Storage:
                             continue
                         self.attempted = True
                         del self.files[candidate.name]
-                        result = self.destination / target
                         os.fchmod(fd, 0o600)
                         if (not _same(self.destination, self.dest)
                                 or not os.path.samestat(os.stat(target, dir_fd=self.dest,
@@ -267,11 +275,17 @@ class Storage:
             code = 'unknown_outcome' if self.attempted else _destination_error(exc)
             raise MediaError(code) from exc
 
-    def confirm(self):
+    def confirm(self, *, for_delivery=False):
         if self.published:
             name, fd, expected = self.published
             try:
                 st = os.stat(name, dir_fd=self.dest, follow_symlinks=False)
+                if for_delivery:
+                    # The client reopens by full path, not by directory handle.
+                    actual = os.lstat(self.destination / name)
+                    if not os.path.samestat(st, actual) or self.published_digest is None:
+                        raise MediaError('unknown_outcome')
+                    st = actual
                 if (_same(self.destination, self.dest) and os.path.samestat(st, os.fstat(fd))
                         and st.st_size == expected.st_size and st.st_mtime_ns == expected.st_mtime_ns
                         and st.st_ctime_ns == expected.st_ctime_ns and st.st_nlink == 1):

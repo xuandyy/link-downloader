@@ -373,35 +373,37 @@ class Downloads:
                          post=task.post, post_eta=task.post_eta, **_metrics(task))
             # _settled is signalled only after the worker releases its slot
             # and completes file operations. 100% can still mean postprocessing.
-            if task.status in (core.DONE, core.FAILED, core.CANCELED, core.EXISTS) and task._settled.is_set():
+            storage = task.files.storage
+            if task._settled.is_set() and (storage.attempted or task.status in (
+                    core.DONE, core.FAILED, core.CANCELED, core.EXISTS)):
                 self.manager.remove(task)
                 del self.active[task]
-                if task.files.storage.attempted:
+                if storage.attempted:
                     try:
-                        task.files.storage.confirm()
+                        storage.confirm(for_delivery=True)
                     except MediaError:
                         task.files.failure = 'unknown_outcome'
                 if task.files.failure == 'unknown_outcome':
                     event.update(status='failed', code='unknown_outcome')
+                elif storage.attempted:
+                    # A failed upstream output scan or late cancellation cannot
+                    # undo an exclusive publication verified against its receipt.
+                    name, _, stamp = storage.published
+                    identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
+                                    modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
+                    event.update(status='delivered', path=str(storage.destination / name), identity=identity,
+                                 sha256=base64.b64encode(storage.published_digest).decode('ascii'),
+                                 **media_fragments.summary(task))
+                    if task.files.failure:
+                        event.update(code=task.files.failure)
                 elif task.status == core.CANCELED:
                     event.update(status="cancelled")
                     task.files.cleanup()
                     if task.files.failure == 'ownership_changed':
                         event.update(code='ownership_changed')
-                elif task.status == core.DONE and task.outputs:
-                    # The saved stat belongs to the descriptor checked at publication,
-                    # not a pathname reopened while the UI was processing other tasks.
-                    _, _, stamp = task.files.storage.published
-                    identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
-                                    modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
-                    event.update(status='delivered', path=task.filepath, identity=identity,
-                                 sha256=base64.b64encode(task.files.storage.published_digest).decode('ascii'),
-                                 **media_fragments.summary(task))
-                    if task.files.failure:
-                        event.update(code=task.files.failure)
                 else:
                     event.update(status='failed', code=task.files.failure or task.network.failure or 'download_failed')
-                task.files.storage.close()
+                storage.close()
             update(event)
 
     def cancel(self, task_id):
@@ -427,7 +429,7 @@ class Downloads:
             # Complete the notification here if that callback has not run yet.
             with self.lock:
                 if task in self.active:
-                    if task.status == core.PAUSED:
+                    if task.status == core.PAUSED and not task.files.storage.attempted:
                         key, update = self.active.pop(task)
                         update(dict(taskId=key, status='failed', code='interrupted'))
                     else:

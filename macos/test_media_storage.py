@@ -96,6 +96,29 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [])
         self.assertEqual(self.part.read_bytes(), b'original')
 
+    def test_numbered_path_too_long_before_publication(self):
+        # The original path fits including the trailing NUL, the numbered copy does not.
+        name = '示例 视频.mp4'
+        folder = self.out.resolve() / '中文 目录'
+        limit = os.pathconf(self.out, 'PC_PATH_MAX')
+        while limit - len(os.fsencode(folder / name)) > 220:
+            folder /= 'a' * 180
+        folder /= 'b' * (limit - len(os.fsencode(folder / name)) - 2)
+        folder.mkdir(parents=True)
+        original = folder / name
+        self.assertEqual(len(os.fsencode(original)), limit - 1)
+        original.write_bytes(b'personal')
+        store = media_storage.Storage(folder, self.root)
+        self.addCleanup(store.close)
+        source = store.folder / 'download'
+        with os.fdopen(store.create(source), 'wb') as stream:
+            stream.write(b'new')
+        with self.assertRaisesRegex(MediaError, 'unsafe_destination'):
+            store.publish(source, name, lambda fd: None)
+        self.assertEqual(os.listdir(folder), [name])
+        self.assertEqual(original.read_bytes(), b'personal')
+        self.assertEqual(source.read_bytes(), b'new')
+
     def test_change_after_cleanup_is_unknown(self):
         result = self.store.publish(self.part, 'file.mp4', lambda fd: None)
         self.assertTrue(self.store.cleanup())
