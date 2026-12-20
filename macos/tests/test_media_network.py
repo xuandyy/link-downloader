@@ -35,8 +35,10 @@ class ResponseTest(unittest.TestCase):
             response.raw.read1.assert_not_called()
 
     def test_transport_and_hook(self):
+        import hashlib
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
+        from yt_dlp.networking import Request
         from yt_dlp.networking._requests import RequestsRH
         from yt_dlp.networking.exceptions import TransportError
         from macos.engine import media_requests
@@ -49,7 +51,8 @@ class ResponseTest(unittest.TestCase):
         runtime = SimpleNamespace(YoutubeDL=Director)
         media_requests.install(runtime)
         dl = runtime.YoutubeDL()
-        network = Mock()
+        network = Mock(spec=media_requests.Network, probe_hash=None)
+        request = Request('http://127.0.0.1/sample.mp4')
         dl.params = {'mac_network': network}
         handler, = dl.build_request_director([]).handlers.values()
         error = TransportError('stream')
@@ -57,9 +60,20 @@ class ResponseTest(unittest.TestCase):
         with patch.object(RequestsRH, '_send') as send:
             send.return_value.read.side_effect = error
             with self.assertRaises(TransportError) as caught:
-                handler._send(None).read()
+                handler._send(request).read()
+            send.assert_called_once_with(request)
+            self.assertEqual(request.method, 'GET')
             self.assertIs(caught.exception, error)
             self.assertEqual(network.failure, 'network_failed')
+        with patch.object(RequestsRH, '_send') as send:
+            network.probe_hash = hashlib.sha256(request.url.encode()).hexdigest()
+            handler._send(request)
+            self.assertEqual(send.call_args.args[0].method, 'HEAD')
+            self.assertEqual(request.method, 'GET')
+            other = Request('http://127.0.0.1/another.mp4')
+            handler._send(other)
+            send.assert_called_with(other)
+            self.assertEqual(other.method, 'GET')
         with patch.object(RequestsRH, '_create_instance') as create:
             create.return_value.hooks = {'response': []}
             hook, = handler._create_instance().hooks['response']
