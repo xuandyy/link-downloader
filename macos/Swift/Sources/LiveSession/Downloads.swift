@@ -56,7 +56,7 @@ private struct Metrics: Decodable {
     var sha256: Data?
     var downloaded, total: Int64?
     var speed, eta: Double?
-    var stage, code: String?
+    var stage, code, detail: String?
     var identity: FileIdentity?
 }
 
@@ -253,6 +253,13 @@ extension WindowSession {
             task.total = details?.total
             switch task.stage {
             case "queued": task.status = .accepted
+            case "saving":
+                task.status = .processing
+                task.post = nil
+                task.postETA = nil
+            case "verifying" where task.post == nil:
+                task.status = .processing
+                task.postETA = nil
             case "merging", "processing", "verifying": task.status = .processing
             default: task.status = progress >= 1 || post != nil ? .processing : .downloading
             }
@@ -286,7 +293,7 @@ extension WindowSession {
                 tasks[i].status = .cancelled
                 reportDownload(tasks[i])
             } else {
-                failure(i, code ?? "download_failed", rejected: false)
+                failure(i, code ?? "download_failed", rejected: false, detail: details?.detail)
             }
         }
     }
@@ -303,10 +310,11 @@ extension WindowSession {
         failure(i, code, rejected: true)
     }
 
-    private func failure(_ i: Int, _ code: String, rejected: Bool) {
+    private func failure(_ i: Int, _ code: String, rejected: Bool, detail: String? = nil) {
+        let code = detail == "unknown" ? "unknown_outcome" : code
         var task = tasks[i]
         task.status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
-        task.message = (rejected ? "未受理。" : "") + advice(code)
+        task.message = (rejected ? "未受理。" : "") + advice(code, detail: detail)
         // A failure may arrive after the original selection was cleared or expired.
         task.canRetry = task.status == .failed && code != "interrupted" && code != "invalid_selection"
             && cards.contains { $0.id == task.cardID && !$0.expired }
@@ -317,7 +325,16 @@ extension WindowSession {
         reportDownload(task)
     }
 
-    func advice(_ code: String) -> String {
+    func advice(_ code: String, detail: String? = nil) -> String {
+        if code != "unknown_outcome", code != "ownership_changed" {
+            switch detail {
+            case "transfer": return "传输不完整，未交付文件。请检查网络或换一个来源。"
+            case "decode": return "音视频解码失败，未交付文件。请换一个格式或来源。"
+            case "duration": return "音视频时长或覆盖范围未通过核验，未交付文件。重下同一格式可能无效，请核对来源或换一个格式。"
+            case "changed": return "文件内容发生变化，未交付文件。请检查保存目录与保留材料。"
+            default: break
+            }
+        }
         switch code {
         case "library_busy": return "另一个实例正在使用资料库，请先退出它，再重启引擎。"
         case "library_newer": return "资料库版本较新，请使用新版应用打开。"

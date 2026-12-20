@@ -58,6 +58,7 @@ struct TaskRow: View {
             switch task.stage {
             case "merging": return prefix + "正在合并"
             case "verifying": return prefix + "正在核验"
+            case "saving": return prefix + "正在保存，等待交付确认"
             default: return prefix + "正在处理"
             }
         case .cancelling: return "取消中，正在等待停止确认"
