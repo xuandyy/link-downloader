@@ -62,7 +62,10 @@ extension WindowSession {
         notice = settingsMessage
         ready = true
         if opening {
-            tasks.removeAll { $0.jobID != nil && $0.path == nil }
+            if tasks.contains(where: { $0.status == .unknown }) {
+                notice = "上次断开时有任务未确认，请查看下载和历史，核对保存目录后再操作。"
+            }
+            tasks.removeAll { ($0.jobID != nil && $0.path == nil) || $0.status == .unknown }
             refreshJobs()
         }
     }

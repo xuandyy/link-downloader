@@ -62,3 +62,34 @@ extension WindowSessionTests {
         XCTAssertTrue(s.ready)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testLostAcknowledgmentOnlyReloadsRecordedJobOnRestart() async throws {
+        let s = try await session("""
+        accepted = pathlib.Path("accepted")
+        if method == "openLibrary":
+            send(id=id, result=dict(version=1, naming='quality'))
+        elif method == "jobs":
+            rows = [dict(jobId='a', taskId='b', version=2, title='作品', label='720p', status='paused',
+                         directory=str(pathlib.Path.cwd()), directoryDevice='1', directoryInode='2',
+                         basename='作品')] if accepted.exists() else []
+            send(id=id, result=dict(items=rows))
+        elif method == 'download':
+            assert not accepted.exists()
+            accepted.touch()
+            os._exit(1)
+        """, persistent: true, scriptedJobs: true)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.download(try XCTUnwrap(s.cards.first))
+        try await waitFor { s.disconnected }
+        XCTAssertEqual(s.tasks.map(\.status), [.unknown])
+        s.start()
+        try await waitFor { s.ready && !s.loadingJobs }
+        XCTAssertEqual(s.tasks.map(\.jobID), ["a"])
+        XCTAssertEqual(s.tasks.map(\.status), [.paused])
+        XCTAssertTrue(s.notice.contains("历史"))
+    }
+}
