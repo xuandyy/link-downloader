@@ -29,6 +29,7 @@ public enum DownloadStatus: String {
 
 public struct DownloadTask: Identifiable {
     public let id = UUID()
+    public internal(set) var deliveredAt: Date?
     public internal(set) var reconciling = false
     public internal(set) var jobID, attemptID, basename: String?
     var version = 0
@@ -81,6 +82,11 @@ public final class WindowSession: ObservableObject {
     var cancellations: [Int: (UUID, DownloadStatus)] = [:]
     var engineTasks: [String: UUID] = [:]
     var pendingAttempts: [Int: DownloadTask] = [:]
+    var historyRequest: (id: Int, action: HistoryAction)?
+    @Published public internal(set) var history: [DownloadTask] = []
+    @Published public internal(set) var historyBusy = false
+    @Published public internal(set) var historyError = ""
+    @Published var historyCursor: String?
     var jobsRequest: Int?
     @Published var jobsCursor: String?
     @Published public internal(set) var loadingJobs = false
@@ -171,6 +177,7 @@ public final class WindowSession: ObservableObject {
         savingSettings = false
         settingsRequest = nil
         jobsRequest = nil
+        resetHistory()
         loadingJobs = false
         if disconnected { notice = startupError ?? "媒体引擎已断开，请检查环境后重启引擎。" }
         let callbacks = closing
@@ -262,7 +269,9 @@ public final class WindowSession: ObservableObject {
     private func receive(_ data: Data) {
         guard let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let id = frame["id"] as? Int
-        if let id, id == jobsRequest {
+        if let id, id == historyRequest?.id {
+            receiveHistory(data, error: (frame["error"] as? [String: Any])?["code"] as? String)
+        } else if let id, id == jobsRequest {
             receiveJobs(data, error: (frame["error"] as? [String: Any])?["code"] as? String)
         } else if let id, let (task, previous) = cancellations.removeValue(forKey: id) {
             finishStop(task, previous: previous, data: data,

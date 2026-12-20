@@ -6,7 +6,7 @@ struct WindowView: View {
     @ObservedObject var navigation: Navigation
     @State private var sidebarVisible = true
 
-    private var home: Bool { !navigation.downloads && session.cards.isEmpty }
+    private var home: Bool { !navigation.history && !navigation.downloads && session.cards.isEmpty }
     private var busy: Bool { session.parsing || !session.ready }
 
     var body: some View {
@@ -16,7 +16,11 @@ struct WindowView: View {
                 Color.line.frame(width: 1)
             }
             VStack(spacing: 0) {
-                header
+                if navigation.history {
+                    HistoryView(session: session)
+                } else {
+                    header
+                }
                 if home {
                     Spacer()
                     HStack(spacing: 11) {
@@ -25,9 +29,9 @@ struct WindowView: View {
                     }
                     .padding(.bottom, 12)
                 } else {
-                    items
+                    if !navigation.history { items }
                 }
-                composer
+                if !navigation.history { composer }
                 if home { Spacer() }
             }
         }
@@ -145,6 +149,19 @@ struct WindowView: View {
             .frame(height: 44).padding(.horizontal, 8).padding(.bottom, 5)
             navigationButton(false)
             navigationButton(true)
+            Button {
+                navigation.downloads = false
+                navigation.history = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "clock.arrow.circlepath").frame(width: 20)
+                    Text("历史")
+                    Spacer()
+                }.padding(.horizontal, 10).frame(height: 36)
+                    .background(navigation.history ? Color(0xefeeea, 0x404040) : .clear,
+                                in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+            }.help("查看已交付记录 ⌘Y")
             if !session.tasks.isEmpty {
                 Text("最近任务").font(.callout).foregroundColor(.hint)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -200,7 +217,7 @@ struct WindowView: View {
     }
 
     private func navigationButton(_ downloads: Bool) -> some View {
-        let selected = navigation.downloads == downloads
+        let selected = !navigation.history && navigation.downloads == downloads
         return Button {
             if downloads { navigation.downloads = true }
             else { navigation.focusInput() }

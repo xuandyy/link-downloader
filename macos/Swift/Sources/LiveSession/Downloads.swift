@@ -107,7 +107,13 @@ extension WindowSession {
             notice = unavailable
             return
         }
-        if current == receipt {
+        if task.deliveredAt != nil {
+            guard !historyBusy, history.contains(where: { $0.id == task.id }),
+                  FileIdentity(file) == current, originalDirectoryMatches(task) else {
+                notice = unavailable
+                return
+            }
+        } else if current == receipt {
             present(file, reveal: reveal)
             return
         }
@@ -126,7 +132,9 @@ extension WindowSession {
             let valid = await check.value
             guard let self, !check.isCancelled else { return }
             self.checkingFiles[id] = nil
-            guard valid, FileIdentity(file) == current else {
+            guard valid, FileIdentity(file) == current,
+                  task.deliveredAt == nil || (self.history.contains { $0.id == task.id }
+                                              && self.originalDirectoryMatches(task)) else {
                 self.notice = unavailable
                 return
             }

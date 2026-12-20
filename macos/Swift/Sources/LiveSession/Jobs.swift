@@ -16,6 +16,11 @@ struct JobRecord: Decodable {
     let status: Status
     let code, detail: String?
     let size: Int64?
+    let deliveredAt, missingSeconds: Double?
+    let missingFragments: Int?
+    let path: String?
+    let identity: FileIdentity?
+    let sha256: Data?
     var destination: DirectoryIdentity? {
         guard let device = Int32(directoryDevice), let inode = UInt64(directoryInode),
               directory.hasPrefix("/"), !directory.contains("\0") else { return nil }
@@ -80,10 +85,14 @@ extension WindowSession {
 }
 
 extension WindowSession {
-    public func openOriginalDirectory(_ task: DownloadTask) {
+    func originalDirectoryMatches(_ task: DownloadTask) -> Bool {
         var info = stat()
-        guard lstat(task.directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-              DirectoryIdentity(device: info.st_dev, inode: info.st_ino) == task.directoryIdentity else {
+        return lstat(task.directory.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+            && DirectoryIdentity(device: info.st_dev, inode: info.st_ino) == task.directoryIdentity
+    }
+
+    public func openOriginalDirectory(_ task: DownloadTask) {
+        guard originalDirectoryMatches(task) else {
             notice = "原保存目录已被替换或不可访问，请先核对位置。"
             return
         }

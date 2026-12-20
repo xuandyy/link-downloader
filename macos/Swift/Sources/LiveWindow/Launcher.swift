@@ -101,7 +101,10 @@ final class QuitFlow {
 
 @MainActor
 final class Navigation: ObservableObject {
-    @Published var downloads = false
+    @Published var history = false
+    @Published var downloads = false {
+        didSet { history = false }
+    }
     @Published var settings = false
     @Published var selectedTask: UUID?
     weak var editor: LinkEditor?
@@ -181,6 +184,12 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         navigation.settings = true
     }
 
+    @objc func showHistory() {
+        show()
+        navigation.downloads = false
+        navigation.history = true
+    }
+
     @objc func showDownloads() {
         show()
         navigation.downloads = true
@@ -233,6 +242,8 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let view = menu("显示")
         view.addItem(withTitle: "解析新链接", action: #selector(focusInput), keyEquivalent: "l").target = self
         view.addItem(withTitle: "下载", action: #selector(showDownloads), keyEquivalent: "j").target = self
+
+        view.addItem(withTitle: "历史", action: #selector(showHistory), keyEquivalent: "y").target = self
 
         let windows = menu("窗口")
         windows.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")

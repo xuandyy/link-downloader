@@ -255,7 +255,7 @@ public struct MediaClient {
                     parseID = id
                     items = 0
                 }
-            case "jobs":
+            case "jobs", "history":
                 guard openedLibrary, let payload = fields["result"] as? [String: Any],
                       payload["items"] is [[String: Any]] else { throw ClientError.invalidMessage }
             case "download", "reconcile":
@@ -267,7 +267,10 @@ public struct MediaClient {
                     guard attempt.valid else { throw ClientError.invalidMessage }
                     attempts[task] = attempt
                 }
-            case "shutdown", "release":
+            case "shutdown", "release", "clearHistory", "removeHistory":
+                guard openedLibrary || request.method == "shutdown" || request.method == "release" else {
+                    throw ClientError.invalidMessage
+                }
                 guard try decoder.decode(Reply<Bool>.self, from: line).result else {
                     throw ClientError.invalidMessage
                 }
