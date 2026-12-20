@@ -179,3 +179,23 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(event.get('detail'), 'decode')
         self.assertFalse(list(self.dest.iterdir()))
         self.stop(p)
+
+    def test_other_volume_rejected_before_start(self):
+        from macos.engine.media_library import Library, MediaError
+        from contextlib import closing
+        from unittest.mock import patch
+        params = self.directory()
+        fstat = os.fstat
+
+        def changed(fd):
+            info = fstat(fd)
+            if info.st_ino == self.dest.stat().st_ino:
+                return os.stat_result((*info[:2], info.st_dev + 1, *info[3:]))
+            return info
+
+        params['directoryDevice'] = str(self.dest.stat().st_dev + 1)
+        with closing(Library(self.library)) as library, patch.object(os, 'fstat', changed):
+            with self.assertRaisesRegex(MediaError, 'cross_device'):
+                library.settings(dict(params, version=1, naming='title'))
+            self.assertEqual(library.settings(), dict(version=1, naming='quality'))
+        self.assertFalse(list(self.dest.iterdir()))
