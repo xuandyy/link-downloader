@@ -2,22 +2,36 @@
 
 ## 当前交接
 
-**Phase 2B 已验收，后续两项修复已在 `codex/macos` 通过完整回归。** 维护者验收的真实窗口为 `d49b562`。后续提交包括[交付回执](https://github.com/xuandyy/link-downloader/commit/7a140cb3c3f5f42649937d314922001388fd5ebd)、[变长 HLS 核验](https://github.com/xuandyy/link-downloader/commit/42b26f9782da2495fed74a98606ff2ef377116f4)和[关键回归登记](https://github.com/xuandyy/link-downloader/commit/6fb5eff8ac1bafa98bd0d7ed57ab39e5bf49ff7b)。[B01–B15](https://github.com/xuandyy/link-downloader/milestone/4) 已关闭，[父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) 仍开放。[冻结验收](specs/02-m1.md#phase-2b-验收记录)及[原始核验](#phase-2b-候选核验)保留当时结论。
+**Phase 2C 已有独立应用候选，等待维护者亲验 M1。** 技术候选为本地 `codex/phase2c-candidate` 的 `1cd94b4`，尚未合入 `codex/macos`。本批只改 Mac 代码和文档。开工时核对[原作者正式版](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)仍为 v2.9.2（`3347acc`），未同步上游。
 
-本批修复两处误判。成品已经写入时，不会因输出清单为空而提示重新下载。HLS 各片长短不同时，按实际缺口核验，避免放过额外截短的音视频或误拒符合条件的缺片成品。见[交付与缺片复验](#交付与缺片复验)。共享代码未变，上游基线仍为 v2.9.2（`3347acc`）。
-
-从开发目录运行 [live-window](Swift/Sources/LiveWindow/Launcher.swift)，可以匿名解析、选择格式、下载、取消、换目录、处理明确失败和打开成品。关窗后任务继续，退出后不恢复。保留 [2A 模拟窗口](#重看-phase-2a-模拟窗口)和通过[引擎重验](#phase-1-引擎重验)的命令行入口。独立应用、通知和脱离开发目录启动属于 2C。
+[2B 已验收](specs/02-m1.md#phase-2b-验收记录)，[交付与缺片复验](#交付与缺片复验)已完成。2C 沿用[统一规格](specs/02-m1.md)，覆盖[运行资源](https://github.com/xuandyy/link-downloader/issues/43)、[应用入口](https://github.com/xuandyy/link-downloader/issues/44)、[整包联验](https://github.com/xuandyy/link-downloader/issues/45)和[后台通知](https://github.com/xuandyy/link-downloader/issues/46)。[C05](https://github.com/xuandyy/link-downloader/issues/47) 与[父任务 #27](https://github.com/xuandyy/link-downloader/issues/27)仍待维护者决定。见[候选证据与限制](#phase-2c-候选核验)。
 
 ## 维护者下一步
 
-**本批到此停止，维护者无需操作。** 当前工作树可运行 `swift run --package-path macos/Swift live-window`。Phase 2C 尚未启动，是否转段由维护者在新对话中决定。
+本机请用仓库同级的 `link-downloader-acceptance/phase2c/1cd94b4 体验/链接解析下载器.app`。无需终端。正式通知选择留给维护者。
 
-2C 获准后，新对话先按[上游维护手册](UPSTREAM.md#何时同步)复核稳定版，实际同步另行决定。对照[统一规格](specs/02-m1.md)和工单核对前置与负责人，可参考 [KlaraGraff 的打包和实包测试](TESTING.md#apple-移植案例)。
+1. 确认其他下载器实例已退出，从 Finder 双击应用。粘贴 [W3Schools HTML Video](https://www.w3schools.com/html/html5_video.asp) 的网页地址并回车。选第一张卡片「HTML Video (1)」的原画质，检查或更换保存目录，点这张卡片的「下载」。
+2. 首次主动下载若询问通知权限，建议允许，拒绝也应能下载。点红色按钮关窗，点击 Dock 图标应回到同一任务。关窗会继续下载，退出后不能恢复。
+3. 核对约 10 秒的画面和声音，用「在 Finder 中显示」确认文件与目录。短片可能在切到后台前就完成，前台不发通知。需要留出时间时，可单独用下方的慢速样本补测，真实网页成功仍是必需条件。
+4. 在后台收到通知时，确认不含标题、网址、文件名或路径。点击后应只定位原任务。用 ⌘Q 正常退出。反馈网页结果、Dock 恢复、通知和是否同意验收。未投递请说明当时权限和窗口状态，不必重置系统设置。
 
-- [C01 运行资源](https://github.com/xuandyy/link-downloader/issues/43)与 [C02 应用入口](https://github.com/xuandyy/link-downloader/issues/44)可并行，先约定包内资源位置和缺件提示。两者齐备后由 [C03](https://github.com/xuandyy/link-downloader/issues/45) 联验整包。
-- [C04 后台通知](https://github.com/xuandyy/link-downloader/issues/46)取得 C02 的应用身份即可验证。拿到 C03 的完整应用和 C04 的通知结论后，进入 [C05](https://github.com/xuandyy/link-downloader/issues/47)，由维护者从 Finder 冷启动最终应用，完成真实网页下载和播放后验收 M1。
+**可选的通知补测。** 在已初始化工作树运行 `.venv-macos/bin/python -I -B macos/window_samples.py`，只启动本机样本服务。把它输出的 `slow.mp4` 地址交给同一份独立应用下载，出现进度就关窗。在 45 秒内回到样本终端输入 `release` 回车，等候通知。输入 `quit` 回车结束服务。
 
-[逐步降低对上游的依赖](ROADMAP.md#逐步降低对上游的依赖)是长期方向，现有架构和验收要求不变。任务身份、恢复依据及数据格式由谁维护，留到 [Phase 3 规划时重新评估](ROADMAP.md#phase-3-规划时重新评估)。
+若发现问题，领队复现并修复后交回受影响的验收项。维护者明确通过后，领队再按本批授权归档校验、冻结 2C、快进集成并复核，更新交接，在 M1 停止。未授权推送、远程改单或转入 [Phase 3](ROADMAP.md#phase-3-规划时重新评估)。
+
+## 构建独立应用
+
+在含候选代码、已初始化的 Apple Silicon 工作树根目录，先退出上次构建的应用，再运行以下命令。构建使用 SwiftPM、系统图标和签名工具，无需管理员权限、开发者证书或修改钥匙串。
+
+```sh
+./macos/build-app
+```
+
+输出为 `build/macos/链接解析下载器.app`。把整个应用移到开发目录外，再用 Finder 打开。运行时自带解释器、证书、媒体核心和工具。启动时校验清单，缺件请换用完整副本。正式应用只用本机临时签名，未经公证，不用于分发。
+
+- **解释器。** [构建脚本](bundle_runtime.py)要求可移动的独立 arm64 Python 3.13 和仅依赖系统库的扩展。实测为 uv 管理的 CPython 3.13.18。开发环境能运行不代表外链 Homebrew 或 Python.framework 的解释器能打包。已安装合适解释器时，可用 `PYTHON313="/独立解释器的绝对路径/python3.13" ./macos/bootstrap --rebuild-python` 重建本工作树环境，保留原 `.venv`。无需在运行机器上安装 uv。
+- **回退。** [打包入口](build_app.py)在新包通过签名检查后，将可验证的旧应用保留在同级 `previous-*/` 下。若原位置有其他文件或链接，先自行核对。出现严重问题时退出应用，保留成品与待核对材料，从 Finder 打开完整旧副本。首次构建没有旧副本时可用[开发窗口](#重看-phase-2b-真实窗口)对照。不要用旧版接管未确认的暂存。
+- **验证。** 按[独立应用联验](TESTING.md#独立应用联验)重跑。开发窗口仍可用 `swift run --package-path macos/Swift live-window` 启动，保留 [2A 模拟窗口](#重看-phase-2a-模拟窗口)与[引擎命令行](#媒体客户端工程验证)。开发窗口不申请系统通知。
 
 ## 重看 Phase 2B 真实窗口
 
@@ -94,6 +108,7 @@ Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需�
 | `./macos/check` | 检查虚拟环境、pip 依赖、一致性、内核、历史审计和 Mac 媒体工具脚本 |
 | `./macos/check mac` | 编译 Swift CLI，运行 XCTest 和全部 Mac Python 测试，含回环媒体交付 |
 | `./macos/check full` | 包含快速与 Mac 专项（去重），追加软件更新、Node.js、真实媒体工具、核心离线、Go vet 和测试 |
+| `./macos/build-app` | 从已初始化的工作树[构建独立应用](#构建独立应用)，需要可移动的独立 Python 3.13 |
 
 单项和模块命令、耗时目标及关键用例登记见 [测试编写与管理](TESTING.md)。
 
@@ -104,6 +119,18 @@ Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需�
 - **结果** 返回 0 表示通过，1 表示行为失败，2 表示环境或运行器异常（含混合故障），130 表示用户中断。每条命令单独管理进程组，超时或中断时先请求退出再强制清理。检查输出脱敏汇总、测试标识及耗时。上游关键用例依赖 VD-OK，平台跳过仅接受已知 Windows 原因。Mac 专项核对关键方法的实际成功记录，跳过即报错。
 
 ## 当前验证基线
+
+### Phase 2C 候选核验
+
+2026-12-20，技术候选 `1cd94b4`，Apple M5（Mac17,3）、macOS 26.6.2、Swift 6.4.4。下列结果供维护者验收，尚未冻结。此次未改共享代码或阶段验收条件。
+
+- **构建与启动。** [C01](bundle_runtime.py) 准备包内解释器与工具，[C02](Swift/Sources/LiveWindow/Launcher.swift) 从应用资源加载。成品文件共 194,981,685 字节，2,142 项运行资源。签名与两个相对链接通过核验。51 个 arm64 二进制的最低版本均不高于 13.0。SwiftPM 保留了 Xcode 搜索路径，实际引用和加载的库不依赖开发目录。用限制搜索路径的启动服务单次冷启，从发起到窗口显示后检测到引擎子进程为 1.58 秒，非可下载耗时。再过 4 秒，窗口和引擎的常驻内存分别约 105 和 75 MiB。
+- **冷启动修复。** 新副本首次导入原生模块实测 11.43 秒，超过原握手期限。模拟慢启动在 10.04 秒断开，改为只给首次握手 30 秒后，在 11.02 秒完成握手和退出。普通命令仍按原期限。代价是启动过程中退出可能须多等握手或超时，主线程继续响应。
+- **回归。** 候选树首次 `./macos/check full` 用时 575.77 秒，Swift 70 项（关键 29/29）、Mac Python 188 项、上游 Python 674 项、Go vet 和 15 个包通过。无超时，仅跳过 7 项 Windows 专用用例，涉及内置浏览器、文件权限、旧 DPAPI 令牌及后台优先级。检查器已登记启动、构建、运行资源与通知关键用例。
+- **实际应用。** 在含中文和空格的仓库外路径，从 Finder 冷启动，核对关于页及上游来源，匿名解析上述网页得两项。关窗再从 Finder 打开，原会话保留。用真实 Swift 客户端调用这份包内运行资源下载第一项，约 10 秒，320×176 H.264 和两条 AAC 均解码通过。样本为 Blender Foundation 的 Big Buck Bunny 片段（[许可说明](https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv#Licensing)）。最终网页下载与播放仍由维护者在窗口确认。
+- **并发与文件。** 使用独立标识的本地签名副本避开正式通知权限。窗口完成本机分离流合并，点「打开」后系统接受请求，Finder 选中正确成品。两项同时传输时取消一项，退出提示剩一项。返回后关窗，另一项完成，恢复原会话核对状态，退出后未发现残留引擎。已解码两份成品，取消项未落盘。未凭打开请求推断播放器实际播放。
+- **独立审查。** 同一候选复核签名、清单、匿名环境、代理与拒绝回退、合并、同名保护、取消及退出。离屏核对深浅外观和通知定位。缺件、包外链接均被拒绝，移走 ffprobe 的副本进入错误提示流程，自动化读取弹窗超时，实际显示和退出按钮未核实。受控测试覆盖拒绝权限、四类后台结果、前台静默和点击定位。工具未获准操作 Dock。真实授权、后台投递、点击及实际 Dock 恢复待亲验。
+- **范围与材料。** 没有新增 B 站、长视频、真实外置卷、其他机型或 macOS 13 实机结论。候选证据在长期工作树的 `build/macos/phase2c/1cd94b4/`，含完整日志、复验说明及校验值。验收前保留本地候选分支和开发窗口，遇阻先停止相关操作，保留成品及未确认材料。
 
 ### 交付与缺片复验
 
@@ -187,7 +214,7 @@ Windows 跳过覆盖文件权限、后台优先级、DPAPI 旧令牌和四项内
 
 ## 架构与源码入口
 
-SwiftUI 和 AppKit 负责交互。当前 Python 常驻进程保留解析对象和下载队列，Swift 只取展示字段和短期选择编号。窗口复用客户端，不另写调度器。Phase 2C 独立打包时须把解释器和媒体工具从开发路径切到应用资源。网盘将由 Swift 直连 Go，沿用[协议样例](../pan/protocol.json)。
+SwiftUI 和 AppKit 负责交互。当前 Python 常驻进程保留解析对象和下载队列，Swift 只取展示字段和短期选择编号。窗口复用客户端，不另写调度器。独立应用把 `Contents/Resources/Runtime` 交给同一客户端，开发窗口仍使用工作树。[通知](Swift/Sources/LiveWindow/DownloadNotifications.swift)只接收本次会话的任务标识和状态。网盘将由 Swift 直连 Go，沿用[协议样例](../pan/protocol.json)。
 
 读源码从 [Parser](../app/core/parser.py)、[DownloadManager](../app/core/manager.py) 和 [宿主状态处理](../app/task_events.py) 开始。一次解析可能有多个结果，下载完成还需宿主触发存盘。可参考 [Android 解析对象管理](../android/app/src/main/python/parse_results.py)。同步流程见 [UPSTREAM.md](UPSTREAM.md)。
 

@@ -35,6 +35,21 @@ swift build --package-path macos/Swift --product media-cli
 - [协议](test_window_protocol.py)和[网络](test_media_network.py)覆盖输入边界、超时、显示字段及逐跳选路。旧回环测试通过 `VD_MEDIA_LOOPBACK_ONLY=1` 限制媒体请求，受控代理测试只替换系统配置和解析测试主机的入口。不得把真实系统代理、个人资料或公网样本带入日常回归。
 - 正式阶段在同一候选运行 `./macos/check full`。按 [B14](https://github.com/xuandyy/link-downloader/issues/41) 留存独审与首败证据，修复后复验再按 [B15](https://github.com/xuandyy/link-downloader/issues/42) 授权试真实网页。只有维护者可以确认亲验通过。
 
+### 独立应用联验
+
+从已初始化的工作树根目录执行。先构建真实客户端，再分别检查运行资源、构建入口和窗口。正式交付还需用[完整应用](README.md#构建独立应用)从 Finder 验证。
+
+```sh
+swift build --package-path macos/Swift --product media-cli
+.venv-macos/bin/python -B -m unittest -v macos.test_bundle_runtime macos.test_build_app
+swift test --package-path macos/Swift --disable-swift-testing --filter 'BundleLaunchTests|NotificationTests|testNotificationsFollowSubmittedTasksThroughDisconnect|testColdLaunchCanFinishAfterOrdinaryCommandDeadline'
+```
+
+- [运行资源](test_bundle_runtime.py)在含中文和空格的路径中以空搜索路径调用 Swift 客户端。分别查解释器、证书、原生扩展、工具、合并后的音视频、监护进程退出和缺件。仅在测试副本中给工具加跟踪脚本，核对真实写入者。独立的延迟握手用例模拟新副本首次加载用时超过普通命令时限。
+- [构建入口](test_build_app.py)使用小型 Swift 工程和替代资源验证签名、图标、拒绝接管其他输出以及保留上次成品。[窗口启动](Swift/Tests/LiveWindowTests/BundleLaunchTests.swift)核对缺件和错误指向包外的路径。只有正式构建才能证明这些部分一起工作。
+- [后台通知](Swift/Tests/LiveWindowTests/NotificationTests.swift)以受控授权回复和任务结果核对提示与定位。实包走查用临时目录、[本机样本](window_samples.py)及独立标识的本地签名副本，可在不触发正式身份授权的情况下检查下载。副本不验证系统通知。最终应用的真实权限、后台投递及点击定位单列，禁止重置权限来补测。
+- 正式候选移出开发目录，核对应用签名、包内运行路径、合并与解码、双任务取消、关窗与恢复、定位、退出和缺件。记录冷启动计时的起止点与内存口径，保留实测范围。按 [C05](https://github.com/xuandyy/link-downloader/issues/47) 由维护者在最终应用中复走真实网页并核对成品。
+
 ### Apple 移植案例
 
 以下是从 [KlaraGraff 的 Mac 移植](UPSTREAM.md#klaragraff-的-mac-移植)整理的测试思路，按对应阶段取用。阶段范围和验收仍看批准的规格。对方的发布说明、构建成功和本机亲验分别记录。
