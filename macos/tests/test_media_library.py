@@ -230,3 +230,24 @@ os.fstat = other_volume
         self.assertEqual(reply['error']['code'], 'cross_device')
         self.assertFalse(list(self.dest.iterdir()))
         self.stop(p)
+
+    def test_failed_schema_upgrade_rolls_back(self):
+        from contextlib import closing
+        from macos.engine.media_library import Library, MediaError
+        # No v0 importer. Exercise the migration boundary on a fresh real v1.
+        with closing(Library(self.library)) as library:
+            saved = library.settings(dict(self.directory(), version=1, naming='title'))
+            backup = self.library / 'before.sqlite'
+            fd = os.open(backup, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
+            with closing(sqlite3.connect(backup)) as copy:
+                library.db.backup(copy)
+            with self.assertRaises(MediaError):
+                with library.transaction() as db:
+                    db.execute('ALTER TABLE preferences RENAME TO old_preferences')
+                    db.execute('PRAGMA user_version=2')
+                    raise OSError('injected migration failure')
+        with closing(Library(self.library)) as library, closing(sqlite3.connect(backup)) as copy:
+            self.assertEqual(library.settings(), saved)
+            self.assertEqual(library.db.execute('SELECT * FROM preferences').fetchall(),
+                             copy.execute('SELECT * FROM preferences').fetchall())
