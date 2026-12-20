@@ -1331,3 +1331,145 @@ MediaCore.parse = downgrade
                 self.assertEqual(expired['code'], 'selection_changed')
                 video.info[field] = old
             jobs.stop_checks()
+
+    def test_bilibili_episode_identity_without_subtitle_download(self):
+        from uuid import uuid4
+        from macos.tests.media_samples import MediaSamples
+
+        sample = self.enterContext(MediaSamples())
+        page = 'https://www.bilibili.com/video/BV1234567890'
+        state = sample.root / 'pages.json'
+        video = sample.root / 'clip.mp4'
+        original = video.read_bytes()
+        revision = str(uuid4())
+        # Exercise the pinned BiliBiliIE's own page -> id/cid mapping. All
+        # episodes have the same title, duration, format, media URL and bytes.
+        setup = f"""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from yt_dlp.extractor.bilibili import BiliBiliIE
+from macos.engine.media_core import MediaCore
+from macos.engine.media_access import AccessStore
+init = MediaCore.__init__
+def setup(core):
+    init(core)
+    core.access = AccessStore()
+    cookie = dict(name='SESSDATA', value='synthetic-episode', domain='bilibili.com',
+                  path='/', secure=True, hostOnly=False)
+    core.access.install('bilibili', {revision!r}, [cookie], {str(uuid4())!r})
+MediaCore.__init__ = setup
+
+def pages():
+    return [dict(page=i, cid=cid, part='Part') for i, cid in
+            enumerate(json.loads(Path({str(state)!r}).read_text()), 1)]
+
+def webpage(self, url, *args, **kwargs):
+    data = dict(title='Fixture', bvid='BV1234567890', cid=101, pages=pages())
+    return 'window.__INITIAL_STATE__=' + json.dumps(dict(videoData=data)), SimpleNamespace(url=url)
+BiliBiliIE._download_webpage_handle = webpage
+BiliBiliIE._download_json = lambda *a, **kw: dict(data=pages())
+BiliBiliIE._download_playinfo = lambda *a, **kw: dict(dash=True, timelength=2000)
+BiliBiliIE.extract_formats = lambda *a: [dict(url={sample.url('clip.mp4')!r}, ext='mp4', format_id='1')]
+"""
+
+        def start(p, item):
+            receipt = self.call(p, 'download', **self.directory(), resultId=item['resultId'],
+                                formatId=item['formats'][0]['formatId'], operationId=str(uuid4()),
+                                subtitles=False)['result']
+            return self.finish(p, receipt['taskId'])[-1]
+
+        def retry(p, event):
+            receipt = self.call(p, 'retry', jobId=event['jobId'], version=event['version'],
+                                fromStart=True, accessRevision=revision)['result']
+            return self.finish(p, receipt['taskId'])[-1]
+
+        state.write_text('[101]')
+        p = self.engine(injection=setup)
+        self.call(p, 'openLibrary')
+        single = self.parse(p, page, accessRevision=revision)
+        video.write_bytes(b'broken' * 5000)
+        failed = start(p, single)
+        self.assertEqual(failed['status'], 'failed')
+        self.stop(p)
+        video.write_bytes(original)
+        p = self.engine(injection=setup)
+        self.call(p, 'openLibrary')
+        with self.subTest(case='single without explicit page'):
+            restored = retry(p, failed)
+            self.assertEqual(restored['status'], 'delivered', restored.get('code'))
+            self.assertEqual(Path(restored['path']).read_bytes(), original)
+
+        state.write_text('[101,202]')
+        second = self.parse(p, page + '?p=2', accessRevision=revision)
+        state.write_text('[101,303]')
+        prior = set(self.dest.iterdir())
+        with self.subTest(case='replacement before first transfer'):
+            changed = start(p, second)
+            self.assertEqual(changed.get('code'), 'selection_changed')
+            self.assertEqual(set(self.dest.iterdir()), prior)
+
+        state.write_text('[101,202]')
+        video.write_bytes(b'broken' * 5000)
+        failed = start(p, second)
+        self.assertEqual(failed['status'], 'failed')
+        self.stop(p)
+        video.write_bytes(original)
+        state.write_text('[101,303]')
+        p = self.engine(injection=setup)
+        self.call(p, 'openLibrary')
+        with self.subTest(case='replacement across restart'):
+            changed = retry(p, failed)
+            self.assertEqual(changed.get('code'), 'selection_changed')
+            self.assertEqual(set(self.dest.iterdir()), prior)
+            state.write_text('[101,202]')
+            restored = retry(p, changed)
+            self.assertEqual(restored['status'], 'delivered', restored.get('code'))
+            self.assertEqual(Path(restored['path']).read_bytes(), original)
+        self.assertFalse(list(self.dest.glob('*.srt')))
+        self.stop(p)
+
+    def test_legacy_bilibili_record_without_episode_proof_keeps_task(self):
+        from queue import Queue
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from macos.engine.media_jobs import Jobs
+        from macos.engine.media_library import Library
+        from macos.engine.media_selection import fingerprint
+
+        # v1 BiliBiliIE job before the cid was part of selection. A page index
+        # alone cannot establish that a later extraction is the same episode.
+        url = 'https://www.bilibili.com/video/BV1234567890?p=2'
+        info = dict(extractor_key='BiliBili', id='BV1234567890_p2', duration=2, format_id='v',
+                    subtitles={'bili-cc': [dict(cid='202')]})
+        video = SimpleNamespace(url=url, title='fixture', info=info)
+        option = SimpleNamespace(kind='video', format='v', streams=[('v', 0)], size=0, variant='', label='video')
+        with closing(Library(self.library)) as library:
+            jobs = Jobs(library)
+            row = jobs.accept(video, option, dict(self.directory(), operationId=str(uuid4())), 'test', uuid4().hex)
+            work = ['BiliBili', 'BV1234567890_p2', None, None, None, None, 2]
+            row.update(status='paused', selection=fingerprint([work, 'video', '', 'v', [['v'] + [None] * 12]]))
+            with library.transaction() as db:
+                db.execute("UPDATE jobs SET status='paused',data=?", (json.dumps(row),))
+        with closing(Library(self.library)) as library:
+            jobs = Jobs(library)
+            saved, = jobs.page({})['items']
+            self.assertEqual(saved['jobId'], row['jobId'])
+            self.assertEqual(saved['status'], 'paused')
+            self.assertNotIn('accessSite', saved)
+            events = Queue()
+            start = Mock(side_effect=AssertionError('missing original cid'))
+            core = SimpleNamespace(parse=lambda *args: [(None, video, {'v': option})],
+                                   downloads=SimpleNamespace(start=start))
+            for have_cid in (True, False):
+                if not have_cid:
+                    info.pop('subtitles')
+                args = dict(jobId=saved['jobId'], version=saved['version'])
+                jobs.resume(core, args, 'continue' if have_cid else 'retry', events.put)
+                saved = events.get(timeout=5)
+                start.assert_not_called()
+                self.assertEqual(saved['code'], 'selection_changed')
+                self.assertEqual(len(jobs.page({})['items']), 1)
+            jobs.stop_checks()
+        self.assertFalse(list(self.dest.iterdir()))

@@ -70,6 +70,18 @@ def source_key(url, access):
     return 'account:' + fingerprint([access.site, access.identity, url])
 
 
+def bilibili_cid(info):
+    # media_subtitles.install records the extractor's chosen cid without
+    # requesting CC data, including when subtitle delivery is disabled.
+    subtitles = info.get('subtitles')
+    index = subtitles.get('bili-cc') if isinstance(subtitles, dict) else None
+    if isinstance(index, list) and len(index) == 1 and isinstance(index[0], dict):
+        cid = str(index[0].get('cid'))
+        if re.fullmatch('[1-9][0-9]*', cid):
+            return cid
+    return None
+
+
 def selection(video, option, samples):
     info = video.info
     def fields(data, names):
@@ -77,6 +89,17 @@ def selection(video, option, samples):
 
     page = source(video.url, samples)
     work = fields(info, 'extractor_key id playlist_id playlist_index episode_number uploader_id duration')
+    cid = bilibili_cid(info)
+    if info.get('extractor_key') == 'BiliBili':
+        part = re.fullmatch(r'(BV[a-zA-Z0-9]{10})(?:_p([1-9][0-9]*))?', str(info.get('id')))
+        if part:
+            if not cid:
+                raise MediaError('selection_changed')
+            # source() adds ?p=1. Normalize the extractor's bare BV ID
+            # to the corresponding first part and keep every other index.
+            work[1] = part[1] + '_p' + (part[2] or '1')
+    if cid:
+        work.append(cid)
     tracks = []
     for fid, _ in option.streams:
         selected = [f for f in info.get('formats') or [info] if f.get('format_id') == fid]
