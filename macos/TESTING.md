@@ -23,7 +23,7 @@
 
 ### 真实窗口联验
 
-在初始化后的候选工作树根目录执行。界面测试和窗口都调用 [WindowSession](Swift/Sources/LiveSession/WindowSession.swift)。下面的联验使用临时目录、受控系统代理替身、本机网页、真实媒体工具和磁盘成品。另用[手册中的步骤](README.md#维护者下一步)核对实际按钮、菜单和 Dock。
+在已初始化的工作树根目录执行。界面测试和窗口都调用 [WindowSession](Swift/Sources/LiveSession/WindowSession.swift)。下面的联验使用临时目录、受控系统代理替身、本机网页、真实媒体工具和磁盘成品。另用[手册中的步骤](README.md#重看-phase-2b-真实窗口)核对实际按钮、菜单和 Dock。
 
 ```sh
 swift test --package-path macos/Swift --disable-swift-testing --filter WindowIntegrationTests

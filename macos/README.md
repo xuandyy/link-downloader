@@ -2,17 +2,17 @@
 
 ## 当前交接
 
-**Phase 2B 真实窗口已由维护者验收，待集成。** 代码 `d49b562` 在本机 `codex/phase2b-candidate` 工作树。个人长期分支 `codex/macos`、`main` 和远端没有本批改动。[范围与验收](specs/02-m1.md) · [父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) · [阶段任务](https://github.com/xuandyy/link-downloader/milestone/4) · [本批核验](#phase-2b-候选核验)
+**Phase 2B 真实窗口已由维护者验收，并合入本地 `codex/macos`。** 验收代码为 `d49b562`，长期分支快进至含冻结记录的 `0261922`。后续仅修正退出测试并更新交接。本批未推送，未变更远端任务。`main` 仍跟随上游。[范围与验收](specs/02-m1.md) · [父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) · [阶段任务](https://github.com/xuandyy/link-downloader/milestone/4) · [本批核验](#phase-2b-候选核验)
 
 从开发目录运行 [live-window](Swift/Sources/LiveWindow/Launcher.swift)，可以匿名解析、选择格式、下载、取消、换目录、处理明确失败和打开成品。关窗后任务继续，退出后不恢复。保留 [2A 模拟窗口](#重看-phase-2a-模拟窗口)和通过[引擎重验](#phase-1-引擎重验)的命令行入口。独立应用、通知和脱离开发目录启动属于 2C。
 
 ## 维护者下一步
 
-**验收结束，无需再次操作。** 当前停在 2B。需要集成时由维护者明确授权，领队复核候选与长期分支差异，保留本机验收资料后再合入。推送、变更远端任务和进入 2C 分别决定。2C 获准后从[路线图](ROADMAP.md#走到-m1)、[统一规格](specs/02-m1.md)和 [C01](https://github.com/xuandyy/link-downloader/issues/43) 接手，先按[上游维护手册](UPSTREAM.md#何时同步)复核稳定版。M1 仍须通过 [C05 独立应用验收](https://github.com/xuandyy/link-downloader/issues/47)。
+**当前停在 2B，维护者无需操作。** 在长期工作树根目录运行 `swift run --package-path macos/Swift live-window` 可直接使用开发窗口。推送、更新远端任务和进入 2C 仍由维护者分别决定。2C 获准后从[路线图](ROADMAP.md#走到-m1)、[统一规格](specs/02-m1.md)和 [C01](https://github.com/xuandyy/link-downloader/issues/43) 接手，先按[上游维护手册](UPSTREAM.md#何时同步)复核稳定版。M1 仍须通过 [C05 独立应用验收](https://github.com/xuandyy/link-downloader/issues/47)。
 
 ## 重看 Phase 2B 真实窗口
 
-如需复走，在已初始化的候选工作树根目录打开两个终端，分别执行下面两条命令。第一条提供本机网页，第二条启动窗口，临时保存位置只用于本次体验。两者都不需要账号。
+如需用临时目录复走，在已初始化的长期工作树根目录打开两个终端，分别执行下面两条命令。第一条提供本机网页，第二条启动窗口，临时保存位置只用于本次体验。两者都不需要账号。
 
 ```sh
 .venv-macos/bin/python -I -B macos/window_samples.py
@@ -107,7 +107,9 @@ Swift 包的部署目标为 macOS 13 及以上。Apple Silicon 原生环境需�
 - **本机体验。** 实操解析、双卡全部下载、仅音频选择、编号副本、清卡、Finder 定位、取消、重试、收起恢复和退出。用 FFmpeg 核对成品、音轨和解码。实测 ⌘W 和 ⌘1，另用 AppKit 回调验证后台完成后仍是同一会话。自动化工具访问 Dock 超时，维护者在复验时完成实际点击。窗口使用开发工作树，走查时临时加了便于系统识别的应用外壳。
 - **独审。** 已复现并修复失效地址刷新后错发其他作品、回环地址走代理、含账号的输入被截短、同名文件或目录被替换时误认、旧卡重复解析及批量受理计数丢失。网络与文件、进程两路独审分别复核通过。详见[窗口联验说明](TESTING.md#真实窗口联验)。
 - **网页体验。** 未能确认合适的哔哩哔哩样本授权，使用 [W3Schools HTML Video](https://www.w3schools.com/html/html5_video.asp) 中 Blender Foundation 的 Big Buck Bunny 片段（[作品许可说明](https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv#Licensing)，CC BY 3.0）。解析两项，只下载第一项原画质，MP4 约 10 秒，320×176 H.264 和两条 AAC 音轨全部解码通过。修复版重复试用同一网页，第一项成品与前版逐字节相同。未验证 B 站、长视频、真实外置卷或其他机型。下载刚开始时系统可能将零字节显示为英文 Zero KB。
-- **本机材料。** 候选工作树的 `build/macos/phase2b/` 内有本地启动脚本、验收记录、原验收包 `Phase2B.zip` 和修复复验包 `Phase2B-audio.zip`（含首败与复跑）。在该目录执行 `shasum -a 256 -c Phase2B.zip.sha256 Phase2B-audio.zip.sha256`。回收工作树前先将两个 ZIP 及其校验文件保存在仓库外。其他克隆可从手册复跑。若有严重回归，退出开发实例、保留未确认材料，回到未改动的长期工作树。
+- **本地集成。** 维护者授权后，`codex/macos` 从 `075f7aa` 快进至 `0261922`。长期工作树合入前快速检查 168 项通过，合入后窗口构建成功。首轮完整检查返回 2，冷探测退出测试在进程组消失前遇到短暂的权限错误。独跑 10 次复现 2 次，另一次观察到 6.335 毫秒后确认进程组已消失。`8b7f35e` 只修正测试，仍须在原 5 秒内确认退出，持续无法确认仍报错。原用例连续 20 次、模块 9 项通过，独审通过。复跑 `./macos/check full` 用时 491.96 秒。Swift 61 项（关键 22/22）、Mac Python 168 项、上游 Python 674 项、Go vet 和 15 个包通过。仅跳过上述 7 项 Windows 专用用例，无超时。回收候选工作树后，长期工作树快速检查 168 项、真实窗口联验 13 项全部通过。
+- **本机材料。** 长期工作树的 `build/macos/phase2b/` 保留启动脚本和 `integration/集成记录.md`（首轮 `integration-full.log`，复跑 `integration-final.log`）。在该目录执行 `shasum -a 256 -c Phase2B.zip.sha256 Phase2B-audio.zip.sha256 Phase2B-integration.zip.sha256` 核对原验收包、音频复验包和集成包。另在仓库同级 `link-downloader-acceptance/` 按阶段备份验收资料。Phase 1 和 2B 的候选工作树已回收，本地分支保留。其他克隆可按手册复跑。
+- **回退。** 若有严重回归，退出开发实例并保留未确认材料。需要对照时从集成前的 `075f7aa` 在独立目录复核，避免旧版接管暂存文件。
 
 ### Phase 1 引擎重验
 

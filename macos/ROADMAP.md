@@ -22,7 +22,7 @@ M1–M3 是产品目标。旧 [Phase 1](https://github.com/xuandyy/link-download
 |---|---|---|
 | [Phase 2A 模拟窗口](https://github.com/xuandyy/link-downloader/milestone/3) | 对照原作者两端走查交互，再用 SwiftUI 和必要的 AppKit 展示虚构解析结果、格式选择、进度与处理状态。 | 在同一窗口取消一项，另一项完成，能区分失败、带缺片提示的完成和结果未知。模拟窗口已验收，保持模拟边界。 |
 | [Phase 1 引擎修复与重验](README.md#phase-1-引擎重验) | Swift CLI 驱动匿名引擎，验证常驻稳定性、通信与进程、下载及成品安全。 | 已按[冻结决定](specs/01-file-safety-draft.md)通过 R14 集成、R15 独立重验及维护者验收。 |
-| [Phase 2B 真实窗口](https://github.com/xuandyy/link-downloader/milestone/4) | 窗口复用 Swift 媒体客户端，含本次会话内换目录和基础手动重试。先验证受控本机样本，再按授权试真实网页。 | 选择、成品、取消、异常退出及断连结果与磁盘和进程实况一致。[2B 已由维护者验收](README.md#phase-2b-候选核验)，待集成。转入 2C 另行授权。 |
+| [Phase 2B 真实窗口](https://github.com/xuandyy/link-downloader/milestone/4) | 窗口复用 Swift 媒体客户端，含本次会话内换目录和基础手动重试。先验证受控本机样本，再按授权试真实网页。 | 选择、成品、取消、异常退出及断连结果与磁盘和进程实况一致。[2B 已由维护者验收并合入本地长期分支](README.md#phase-2b-候选核验)。转入 2C 另行授权。 |
 | [Phase 2C 独立应用](https://github.com/xuandyy/link-downloader/milestone/5) | 从独立应用加载所需资源、解释器和工具，验证脱离开发工作目录后仍能运行。 | 维护者从 Finder 冷启动最终应用，按[统一规格](specs/02-m1.md#testing-decisions)重新走通真实网页下载并打开成品，验收 M1。 |
 
 **B4 只允许提前做模拟界面。** 清楚标识演示模式，只用内置虚构数据与本地展示状态。窗口不启动引擎或工具，不访问网络、用户文件、历史、剪贴板或凭据，不持久化任务，不实际下载。进度到顶仍可能在处理，收到取消请求仍需等停止。若下一步需要真实操作，就停在模拟边界。演示不能抵扣引擎验收。
