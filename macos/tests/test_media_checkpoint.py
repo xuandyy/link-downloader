@@ -7,6 +7,7 @@ class CheckpointTest(unittest.TestCase):
     """Control response boundaries while using real temporary file descriptors."""
 
     def transfer(self, *, resume=None, pause=None, fault=None):
+        from email.message import Message
         from io import BytesIO
         from pathlib import Path
         import tempfile
@@ -62,6 +63,15 @@ class CheckpointTest(unittest.TestCase):
                     headers['Content-Encoding'] = 'gzip'
                 if fault == 'entity':
                     headers['ETag'] = '"other"'
+            if fault in ('ambiguous_range', 'ambiguous_head') and (
+                    (fault == 'ambiguous_head') == (request.method == 'HEAD')):
+                message = Message()
+                for key, value in headers.items():
+                    message[key] = value
+                message['ETag'] = '"conflicting"'
+                headers = message
+            if fault == 'chunked' and status == 206:
+                headers['Transfer-Encoding'] = 'chunked'
             response = BytesIO(body)
             response.status, response.headers = status, headers
             response.url = url + ('other' if fault == 'redirect' and status == 206 else '')
@@ -106,9 +116,26 @@ class CheckpointTest(unittest.TestCase):
 
     def test_resume_refuses_changed_server_or_local_evidence(self):
         saved, _ = self.transfer(pause=65536)
-        for fault in ('weak', 'range', 'length', 'missing_length', 'full', 'encoding', 'entity', 'redirect'):
+        for fault in ('weak', 'range', 'length', 'missing_length', 'full', 'encoding', 'entity', 'redirect',
+                      'ambiguous_head', 'ambiguous_range', 'chunked'):
             with self.subTest(fault=fault):
                 self.transfer(resume=saved, fault=fault)
         self.partial = bytes(len(self.partial))
         _, calls = self.transfer(resume=saved, fault='changed')
         self.assertNotIn('GET', [method for method, _ in calls])
+
+    def test_sparse_file_requires_actual_disjoint_receipts(self):
+        import hashlib
+        saved, _ = self.transfer(pause=65536)
+        data = b'abcdef' * 65536
+        prefix = bytes(self.partial)
+        suffix = data[131072:]
+        self.partial = prefix + bytes(65536) + suffix
+        _, calls = self.transfer(resume=saved, fault='unrecorded_size')
+        self.assertEqual(calls, [('HEAD', None)])
+        saved['regions'].append([131072, len(data), hashlib.sha256(suffix).hexdigest()])
+        _, calls = self.transfer(resume=saved)
+        self.assertEqual(calls, [('HEAD', None), ('GET', 'bytes=65536-131071')])
+        saved['regions'].append(saved['regions'][-1])
+        _, calls = self.transfer(resume=saved, fault='overlap')
+        self.assertEqual(calls, [('HEAD', None)])

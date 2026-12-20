@@ -20,6 +20,13 @@ def _fingerprint(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def _ambiguous(headers):
+    # A Message can contain multiple values even if .get() exposes only one.
+    names = [key.lower() for key in headers]
+    return (any(names.count(key) > 1 for key in ('etag', 'content-range', 'content-length', 'content-encoding'))
+            or ('transfer-encoding' in names and 'content-length' in names))
+
+
 def _verify_regions(handle, regions, *, complete):
     """Compare readback with receipt hashes. Only complete coverage yields a file hash."""
     whole = hashlib.sha256() if complete else None
@@ -128,7 +135,8 @@ def install(current):
         # On resume, never issue a speculative full GET. Obtain the strong tag
         # via HEAD so neither it nor signed URLs need to survive application exit.
         with request('HEAD' if saved is not None else 'GET') as first:
-            if first.status != 200 or first.headers.get('Content-Encoding', 'identity') != 'identity':
+            if (first.status != 200 or first.headers.get('Content-Encoding', 'identity') != 'identity'
+                    or 'Content-Range' in first.headers or _ambiguous(first.headers)):
                 raise MediaError('invalid_response')
             total = download_length(first.headers, task.network, 'invalid_response', default=0)
             tag = first.headers.get('ETag', '')
@@ -181,7 +189,7 @@ def install(current):
                 with request(Range=f'bytes={lo}-{hi-1}', **{'If-Range': tag}) as response:
                     h = response.headers
                     length = download_length(h, task.network, 'entity_changed')
-                    if (response.status != 206 or response.url != first.url
+                    if (response.status != 206 or response.url != first.url or _ambiguous(h)
                             or h.get('ETag') != tag
                             or h.get('Content-Encoding', 'identity') != 'identity'
                             or h.get('Content-Range') != f'bytes {lo}-{hi-1}/{total}'
