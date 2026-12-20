@@ -103,13 +103,26 @@ final class QuitFlow {
 
 @MainActor
 final class Navigation: ObservableObject {
-    @Published var history = false
+    @Published private(set) var history = false
+    private var fromDownloads = false
     @Published var downloads = false {
         didSet { history = false }
     }
     @Published var settings = false
     @Published var selectedTask: UUID?
     weak var editor: LinkEditor?
+
+    func showHistory() {
+        guard !history else { return }
+        fromDownloads = downloads
+        downloads = false
+        history = true
+    }
+
+    func leaveHistory() {
+        guard history else { return }
+        downloads = fromDownloads
+    }
 
     func focusInput() {
         downloads = false
@@ -215,8 +228,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func showHistory() {
         show()
-        navigation.downloads = false
-        navigation.history = true
+        navigation.showHistory()
     }
 
     @objc func showDownloads() {

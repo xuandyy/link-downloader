@@ -17,7 +17,7 @@ struct WindowView: View {
             }
             VStack(spacing: 0) {
                 if navigation.history {
-                    HistoryView(session: session)
+                    HistoryView(session: session, back: navigation.leaveHistory)
                 } else {
                     header
                 }
@@ -149,10 +149,7 @@ struct WindowView: View {
             .frame(height: 44).padding(.horizontal, 8).padding(.bottom, 5)
             navigationButton(false)
             navigationButton(true)
-            Button {
-                navigation.downloads = false
-                navigation.history = true
-            } label: {
+            Button(action: navigation.showHistory) {
                 HStack(spacing: 10) {
                     Image(systemName: "clock.arrow.circlepath").frame(width: 20)
                     Text("历史")
