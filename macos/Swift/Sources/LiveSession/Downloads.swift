@@ -236,6 +236,7 @@ extension WindowSession {
     }
 
     public func retry(_ task: DownloadTask, directory: URL? = nil) {
+        if task.canResume { resume(task, directory: directory); return }
         guard ready, tasks.contains(where: { $0.id == task.id && $0.canRetry }) else { return }
         guard var card = cards.first(where: { $0.id == task.cardID && !$0.expired }) else {
             notice = advice("invalid_selection")
@@ -268,6 +269,7 @@ extension WindowSession {
         }
         var task = DownloadTask(cardID: card.id, title: card.item.title, formatID: card.formatID,
                                 label: format.label, directory: folder, directoryIdentity: identity)
+        task.size = format.size
         task.basename = customName ?? (includesQuality ? format.basenameQuality : format.basenameTitle)
         tasks.insert(task, at: 0)
         requestIDToTask[id] = task.id
@@ -387,7 +389,11 @@ extension WindowSession {
         guard let key = requestIDToTask.removeValue(forKey: id),
               let i = tasks.firstIndex(where: { $0.id == key }) else { return }
         if let previous = pendingAttempts.removeValue(forKey: id) {
-            if tasks[i].version == previous.version { tasks[i] = previous }
+            if tasks[i].version == previous.version {
+                tasks[i] = previous
+                tasks[i].requireRecovery(code)
+                tasks[i].message = advice(code)
+            }
             notice = advice(code)
             if code == "stale_version" { refreshJobs() }
             return
@@ -401,6 +407,7 @@ extension WindowSession {
         let code = task.reconciling || detail == "unknown" ? "unknown_outcome" : code
         task.reconciling = false
         task.status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
+        task.requireRecovery(code)
         task.message = (rejected ? "未受理。" : "") + advice(code, detail: detail)
         // A failure may arrive after the original selection was cleared or expired.
         task.canRetry = task.jobID == nil && task.status == .failed && code != "interrupted" && code != "invalid_selection"
@@ -424,7 +431,10 @@ extension WindowSession {
         }
         switch code {
         case "invalid_task": return "任务状态已发生变化，请查看最新进度后再操作。"
-        case "inspect_required": return "上次传输中断，请先核对保存位置和暂存材料。"
+        case "source_required": return "未保留可用来源，请补充原作品链接。"
+        case "restart_required": return "无法确认已有进度。若从头下载，将重新消耗整份文件的流量。"
+        case "selection_changed": return "作品或格式已变化，请核对原链接。需要不同格式时，请重新解析并新建任务。"
+        case "inspect_required": return "上次传输意外中断。请先核对保存位置，确认后可从头下载。"
         case "invalid_name": return "文件名不可用，请缩短名称并移除路径或特殊字符。"
         case "library_busy": return "另一个实例正在使用资料库，请先退出它，再重启引擎。"
         case "library_newer": return "资料库版本较新，请使用新版应用打开。"

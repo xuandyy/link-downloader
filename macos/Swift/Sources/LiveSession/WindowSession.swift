@@ -37,8 +37,17 @@ public struct DownloadTask: Identifiable {
     public let title: String
     public let formatID: String
     public let label: String
-    public let directory: URL
-    let directoryIdentity: DirectoryIdentity
+    public internal(set) var directory: URL
+    var directoryIdentity: DirectoryIdentity
+    public internal(set) var needsRestart = false
+    public internal(set) var needsSource = false
+    public internal(set) var size: Int64?
+    public var canResume: Bool { jobID != nil && [.paused, .failed].contains(status) }
+
+    mutating func requireRecovery(_ code: String?) {
+        if code == "source_required" { needsSource = true }
+        if code == "restart_required" || code == "inspect_required" { needsRestart = true }
+    }
     public internal(set) var status: DownloadStatus = .submitting
     public internal(set) var message = ""
     public internal(set) var progress, post, postETA, speed, eta: Double?

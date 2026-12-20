@@ -68,6 +68,8 @@ extension WindowSession {
         task.version = record.version
         task.attemptID = record.taskId
         task.basename = record.basename
+        task.size = record.size
+        task.requireRecovery(record.code)
         task.message = record.code.map { advice($0, detail: record.detail) } ?? ""
         switch record.status {
         case .active:
@@ -104,6 +106,21 @@ extension WindowSession {
         startAttempt(task, method: "reconcile")
     }
 
+    public func resume(_ task: DownloadTask, directory: URL? = nil,
+                       source: String = "", fromStart: Bool = false) {
+        guard task.canResume, !task.needsRestart || fromStart, !task.needsSource || !source.isEmpty else { return }
+        var options: [String: Any] = [:]
+        if fromStart { options["fromStart"] = true }
+        if !source.isEmpty { options["url"] = source }
+        if let directory {
+            guard let identity = prepare(directory, selecting: true) else { return }
+            options["directory"] = directory.path
+            options["directoryDevice"] = String(identity.device)
+            options["directoryInode"] = String(identity.inode)
+        }
+        startAttempt(task, method: task.status == .paused ? "continue" : "retry", options: options)
+    }
+
     func startAttempt(_ task: DownloadTask, method: String, options: [String: Any] = [:]) {
         guard let job = task.jobID, let i = tasks.firstIndex(where: {
             $0.id == task.id && $0.version == task.version && $0.status == task.status && !$0.active
@@ -118,5 +135,16 @@ extension WindowSession {
         tasks[i].reconciling = method == "reconcile"
         tasks[i].message = ""
         tasks[i].stage = nil
+        tasks[i].progress = nil
+        tasks[i].post = nil
+        tasks[i].downloaded = nil
+        tasks[i].needsRestart = false
+        if let path = fields["directory"] as? String,
+           let device = (fields["directoryDevice"] as? String).flatMap(Int32.init),
+           let inode = (fields["directoryInode"] as? String).flatMap(UInt64.init) {
+            tasks[i].directory = URL(fileURLWithPath: path, isDirectory: true)
+            tasks[i].directoryIdentity = DirectoryIdentity(device: device, inode: inode)
+        }
+        if method != "reconcile" { reportDownload(tasks[i]) }
     }
 }
