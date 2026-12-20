@@ -23,7 +23,7 @@ public struct ResultCard: Identifiable {
 }
 
 public enum DownloadStatus: String {
-    case submitting, accepted, downloading, processing, cancelling
+    case submitting, accepted, downloading, processing, pausing, cancelling
     case paused, delivered, incomplete, failed, cancelled, unknown
 }
 
@@ -43,8 +43,12 @@ public struct DownloadTask: Identifiable {
     public internal(set) var progress, post, postETA, speed, eta: Double?
     public internal(set) var downloaded, total: Int64?
     public internal(set) var path, stage: String?
-    public var canCancel: Bool { active && status != .submitting && status != .cancelling && stage != "saving" }
-    public var active: Bool { [.submitting, .accepted, .downloading, .processing, .cancelling].contains(status) }
+    public var canPause: Bool { jobID != nil && !reconciling && [.accepted, .downloading].contains(status) }
+    public var canCancel: Bool {
+        if status == .paused || status == .failed { return jobID != nil }
+        return [.accepted, .downloading, .processing].contains(status) && stage != "saving"
+    }
+    public var active: Bool { [.submitting, .accepted, .downloading, .processing, .pausing, .cancelling].contains(status) }
     var receipt: FileIdentity?
     var sha256: Data?
     public internal(set) var canRetry = false
@@ -261,10 +265,8 @@ public final class WindowSession: ObservableObject {
         if let id, id == jobsRequest {
             receiveJobs(data, error: (frame["error"] as? [String: Any])?["code"] as? String)
         } else if let id, let (task, previous) = cancellations.removeValue(forKey: id) {
-            if frame["error"] != nil, let i = tasks.firstIndex(where: { $0.id == task && $0.status == .cancelling }) {
-                tasks[i].status = previous
-                notice = "取消未受理，请等待任务结果。"
-            }
+            finishStop(task, previous: previous, data: data,
+                       error: (frame["error"] as? [String: Any])?["code"] as? String)
         } else if let id, let card = covers[id] {
             if frame["event"] as? String == "cover" || frame["error"] != nil {
                 covers[id] = nil
