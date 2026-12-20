@@ -4,7 +4,7 @@
 
 [阶段边界](../ROADMAP.md#走到-m1) · [治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20) · [设计 #23](https://github.com/xuandyy/link-downloader/issues/23) · [单项 #24](https://github.com/xuandyy/link-downloader/issues/24) · [双项 #25](https://github.com/xuandyy/link-downloader/issues/25) · [结果 #26](https://github.com/xuandyy/link-downloader/issues/26)
 
-维护者决定按 [Windows 版预览](../../界面设计/电脑版界面预览.png) 复刻本阶段交互，四项合在同一版窗口体验。[早期走查原型](02a-window.html)仅供追溯，验收以 SwiftUI 窗口为准。
+维护者决定按 [Windows 版预览](../../界面设计/电脑版界面预览.png) 复刻本阶段交互，四项合在同一版窗口体验。早期 HTML 走查原型已归档于 Git 历史，验收以 SwiftUI 窗口为准。
 
 ## 亲自体验
 

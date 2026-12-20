@@ -23,14 +23,14 @@ Phase 3 尚未启动，转段由维护者决定。获准规划后，领队先[�
 2. 关窗后从 Dock 返回原任务。等确认交付，打开成品核对内容、画面和声音，在 Finder 定位，按 ⌘Q 退出。缺片时留意不完整提示。结果未知时先核对磁盘，勿直接重试。
 3. 首次主动下载才询问通知权限。拒绝后仍能下载，前台不提醒。若要复核后台提醒，在已初始化的工作树只运行 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`。从 Finder 打开独立应用，下载终端给出的 `slow.mp4`。出现进度后关窗，在 45 秒内回终端输入 `release` 回车，结束时输入 `quit`。通知应隐藏媒体信息，点击只定位原任务。不要重置系统权限。
 
-目前只支持匿名 HTTP/HTTPS 和普通无认证系统代理及其例外。依赖登录、特定浏览器模拟、认证代理、自动代理或 SOCKS 的场景可能无法使用。无法保证安全发布的跨卷目录会被拒绝。
+目前只支持匿名 HTTP/HTTPS 和普通无认证系统代理及其例外。依赖登录、特定浏览器模拟、认证代理、自动代理或 SOCKS 的场景可能无法使用。独立应用无法安全交付到其他卷。第一批源码已在受理时检查目标卷，仍需重新构建才能体验新提示。
 
 ## 在仓库根目录运行
 
 以下开发命令从可信的仓库根目录执行。部署目标 macOS 13 及以上，实测 Apple Silicon。开发需要 Git、PATH 中的 `python3`、Python 3.13（含 venv 和 pip）及符合 [go.mod](../pan/go.mod) 的 Go。Mac 专项与完整检查还需 SwiftPM、XCTest、pgrep 和本机回环权限，完整检查另需 Node.js。具备上一版标签时还会核对 [Android 版本基线](../tools/android_baseline.json)。
 
 1. 每个工作树单独运行 `./macos/bootstrap`，首次可联网，准备 Python、Go 模块和媒体工具后自动执行快速检查。不复制虚拟环境，不改原 `.venv`。只读审查无需初始化。
-2. 平时用 `./macos/check`，工程专项用 `./macos/check mac`，完整回归用 `./macos/check full`。按[测试规范](TESTING.md#按改动选择验证范围)选择范围，失败先保留[首轮记录](TESTING.md#发现变更与故障处理)。
+2. 平时用 `./macos/check`，按需单跑子组用 `./macos/check swift`、`./macos/check go` 或 `./macos/check test_<模块名>`，工程专项用 `./macos/check mac`，完整回归用 `./macos/check full`。按[测试规范](TESTING.md#按改动选择验证范围)选择范围，失败先保留[首轮记录](TESTING.md#发现变更与故障处理)。
 3. [Python 依赖](../requirements.txt)按[约束](scripts/constraints.txt)安装，可用 `PIP_INDEX_URL` 或 `PIP_FIND_LINKS` 指定包源。解释器不在默认位置时设置 `PYTHON313`。环境损坏或依赖变化时用 `./macos/bootstrap --rebuild-python`，旧环境保留在 `build/macos/previous-*/.venv-macos`，Python 准备失败时自动恢复。
 4. Go 模块放在每棵树的 `build/macos/go-mod`。已有完整下载缓存时可用 `GOPROXY="file://$(go env GOMODCACHE)/cache/download" ./macos/bootstrap`。检查按[正式构建标签](../tools/release_check.py)只读运行，禁下载，重建临时构建缓存。
 5. 空工作树从 [Martin Riedl](https://ffmpeg.martin-riedl.de/) 获取 arm64 FFmpeg 和 ffprobe，按[固定版本和校验值](scripts/media_tools.py)核对归档、程序、编码与字幕滤镜。已有 `ffmpeg/` 和 `.exe` 链接只验证不覆盖。工具异常先用干净克隆核实，保留旧目录供回退。
@@ -104,7 +104,21 @@ macos/Swift/.build/debug/media-cli </dev/null
 
 1. `parse` 每次一链，等 `item` 和 `parse_end`。用同一结果的 `resultId` 和 `formatId` 提交 `download`，按 `taskId` 跟踪，清卡可 `release`。
 2. 进度到顶仍须等 `delivered` 并使用回执路径。显示 `missingFragments` 和可用的 `missingSeconds`。`cancel` 受理后仍须等终态。归属变化或 `unknown_outcome` 保留现场，断连后只对未确认项按未知处理，禁止自动重放。
-3. 等任务结束再关闭输入，提前关闭会停止在途工作。字段、限额、目录身份与重开核验的 [M1 技术说明](https://github.com/xuandyy/link-downloader/blob/39814f0ce646b4106e2674c3705d62cdc1e6b0f7/macos/README.md#媒体客户端工程验证)按版本查阅，升级时按[适配清单](UPSTREAM.md#媒体引擎适配复核)复验。
+3. 等任务结束再关闭输入，提前关闭会停止在途工作。升级上游或 `yt-dlp` 时按[适配清单](UPSTREAM.md#媒体引擎适配复核)复验。
+
+### 媒体协议与交付契约
+
+[Swift 客户端](Swift/Sources/MediaClient/MediaClient.swift)与 [Python 引擎](engine/media_engine.py)通过标准输入输出传输 UTF-8 单行 JSON。每个请求用整数 `id` 关联一次回复。解析、封面和下载另有异步事件。两端共用[协议样例](tests/media_protocol.json)，含核对目录与成品的 `downloadVerified`。
+
+| 操作 | 请求、事件与限制 |
+|---|---|
+| 建立和结束会话 | `hello` 核对 `major: 1`、能力列表与 `credentials: false`。首次握手限 30 秒，普通命令写完后等回复限 10 秒。输入结束或 `shutdown` 会停止在途工作，客户端核实未决结果和引擎退出后才确认关机 |
+| 提取、解析与释放 | `resolve` 从分享文本提取单个 HTTP/HTTPS 网址。`parse` 依次发出 `item` 和 `parse_end`，解析限 90 秒。最多保留 64 项，`release` 释放短期选择。清卡不取消已提交任务，选择过期后须重新解析 |
+| 请求封面 | `cover` 受理后返回同名事件。`data` 是原图最多 512 KiB 的 Base64 文本，获取失败时为 `null` |
+| 下载与取消 | `download` 提交选择，窗口以十进制字符串传入 `directoryDevice` 和 `directoryInode`。最多 [32 个未结束任务](engine/media_download.py)，包含排队项。[调度器](../app/core/manager.py)默认使用 [3 个下载槽](../app/config.py)。`cancel` 按 `taskId` 请求取消 |
+| 进度和交付 | `task` 事件用 `taskId` 关联。`progress` 可附阶段、已下载及总字节数、字节每秒、剩余秒数和后处理进度。终态为 `delivered`、`failed` 或 `cancelled`。交付回执含 `path`、`identity`（设备、inode、大小、纳秒级修改和状态变更时间）、Base64 编码的 `sha256`。缺片另报数量和可估算的时长 |
+
+单帧最多 1 MiB。引擎拒绝重复键、非有限浮点数、超深嵌套与孤立代理字符，合并同一任务的进度，待发队列最多 256 条，单帧写入限 3 秒。受理上限返回 `busy`。跨卷返回 `cross_device`，空间不足返回 `insufficient_space`。遇到 `ownership_changed` 或 `unknown_outcome` 先核对现场。详见[错误提示](Swift/Sources/LiveSession/Downloads.swift)、[文件边界 B1–B3](specs/01-file-safety-draft.md#已确认的文件安全边界)和[缺片及解码决定 D2、D6](specs/01-file-safety-draft.md#已确认的媒体交付决定)。
 
 ## 当前验证基线
 
@@ -126,7 +140,7 @@ Swift 管交互，Python 管媒体队列。按任务号取消并等停止确认�
 
 ## 历史验收与复验入口
 
-以下链接固定在 M1 交接提交。离线可用 `git show 39814f0:macos/README.md` 查看原记录。历史结论仅适用于当时的版本。
+早期审查和 HTML 草图只供追溯，分别用 `git show 2a2fc59:docs/macos-review/README.md` 和 `git show 2a2fc59:macos/specs/02a-window.html` 查阅。以下链接固定在 M1 交接提交。离线可用 `git show 39814f0:macos/README.md` 查看原记录。历史结论仅适用于当时的版本。
 
 ### 交付与缺片复验
 
