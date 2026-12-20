@@ -81,3 +81,23 @@ extension WindowTests {
         XCTAssertEqual(image.height, 198)
     }
 }
+
+extension WindowTests {
+    @MainActor
+    func testHistoryBackRestoresPreviousPageEvenWhenSidebarIsHidden() {
+        let navigation = Navigation()
+        navigation.downloads = true
+        navigation.showHistory()
+        navigation.showHistory()
+        XCTAssertTrue(navigation.history)
+        XCTAssertFalse(navigation.downloads)
+        navigation.leaveHistory()
+        XCTAssertFalse(navigation.history)
+        XCTAssertTrue(navigation.downloads)
+        navigation.focusInput()
+        navigation.showHistory()
+        navigation.leaveHistory()
+        XCTAssertFalse(navigation.history)
+        XCTAssertFalse(navigation.downloads)
+    }
+}

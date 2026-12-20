@@ -72,9 +72,17 @@ extension BundleLaunchTests {
         let normal = try launch(app)
         XCTAssertNil(normal.downloads)
         XCTAssertFalse(normal.samples)
+        XCTAssertTrue(normal.systemNotifications)
+        XCTAssertFalse(try launch(app, temp).systemNotifications)
         XCTAssertEqual(normal.library.lastPathComponent, app)
         let testID = app + ".acceptance.SAMPLE"
-        let test = try launch(testID)
+        func personalSupport() -> URL {
+            XCTFail("Acceptance must not consult the normal application support directory")
+            return temp
+        }
+        let test = try LaunchFolders(bundleID: testID, downloads: nil, temporary: temp, support: personalSupport())
+        XCTAssertFalse(test.systemNotifications)
+        XCTAssertFalse(try launch(nil).systemNotifications)
         XCTAssertEqual(test.library, try launch(testID).library)
         XCTAssertNotEqual(test.library, normal.library)
         XCTAssertTrue(test.samples)

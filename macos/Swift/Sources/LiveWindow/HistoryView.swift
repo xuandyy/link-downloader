@@ -3,18 +3,22 @@ import LiveSession
 
 struct HistoryView: View {
     @ObservedObject var session: WindowSession
+    let back: () -> Void
     @State private var confirming = false
 
     var body: some View {
         VStack(spacing: 12) {
             HStack {
+                Button(action: back) {
+                    Image(systemName: "chevron.left").frame(width: 26, height: 30).contentShape(Rectangle())
+                }.accessibilityLabel("返回上一页").help("返回上一页")
                 Text("历史").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Button("刷新", action: session.refreshHistory)
-                Button("清空历史…") { confirming = true }.disabled(session.history.isEmpty)
+                Button("刷新", action: session.refreshHistory).disabled(!session.ready || session.historyBusy)
+                Button("清空历史…") { confirming = true }
+                    .disabled(session.history.isEmpty || !session.ready || session.historyBusy)
             }
             .frame(height: 44)
-            .disabled(!session.ready || session.historyBusy)
             if !session.historyError.isEmpty { Text(session.historyError).foregroundColor(.red) }
             if session.history.isEmpty && session.historyError.isEmpty && !session.historyBusy && session.ready {
                 Spacer()

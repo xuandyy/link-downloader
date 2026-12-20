@@ -66,7 +66,7 @@ extension WindowDelegate: UNUserNotificationCenterDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // 开发窗口及没有正式身份的副本不接触系统通知中心。
-        guard Bundle.main.bundleIdentifier == "io.github.xuandyy.LinkDownloader" else { return }
+        guard systemNotifications else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         let notifications = DownloadNotifications(authorize: { answer in
