@@ -612,3 +612,51 @@ extension WindowIntegrationTests {
         XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: samples.appendingPathComponent("slow.mp4")))
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testHistoryAcrossRestartChecksContentAndOnlyClearsRecords() async throws {
+        let first = try await launch(persistent: true)
+        let card = try await parse("clip.mp4", in: first)
+        first.download(card)
+        try await waitFor { first.activeCount == 0 }
+        first.download(card)
+        first.anotherCopy()
+        try await waitFor { first.activeCount == 0 }
+        XCTAssertEqual(first.tasks.count, 2)
+        await withCheckedContinuation { done in first.shutdown { done.resume() } }
+        let next = try await connect(persistent: true)
+        next.refreshHistory()
+        try await waitFor { !next.historyBusy }
+        XCTAssertEqual(next.history.map(\.jobID), first.tasks.map(\.jobID), next.historyError)
+        let newest = try XCTUnwrap(next.history.first)
+        let original = try XCTUnwrap(next.history.last)
+        let file = URL(fileURLWithPath: try XCTUnwrap(newest.path))
+        var shown: [URL] = []
+        next.presentFile = { url, _ in shown.append(url); return true }
+        next.open(newest, reveal: true)
+        try await waitFor { next.checkingFiles.isEmpty }
+        XCTAssertEqual(shown, [file])
+        let moved = work.appendingPathComponent("original.mp4")
+        try FileManager.default.moveItem(at: file, to: moved)
+        try FileManager.default.copyItem(at: moved, to: file)
+        next.open(newest)
+        try await waitFor { next.checkingFiles.isEmpty }
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertTrue(next.notice.contains("替换"))
+        next.removeHistory(newest)
+        try await waitFor { !next.historyBusy }
+        XCTAssertEqual(next.history.map(\.jobID), [original.jobID])
+        next.clearHistory()
+        try await waitFor { !next.historyBusy }
+        await withCheckedContinuation { done in next.shutdown { done.resume() } }
+        let last = try await connect(persistent: true)
+        last.refreshHistory()
+        try await waitFor { !last.historyBusy }
+        XCTAssertTrue(last.history.isEmpty)
+        XCTAssertTrue(last.historyError.isEmpty)
+        for path in [moved.path, file.path, try XCTUnwrap(original.path)] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+        }
+    }
+}
