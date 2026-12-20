@@ -152,7 +152,13 @@ class MediaCore:
             options.update(playlistend=64, cachedir=False, mac_network=network)
             info = core.extract(options, url)
         except Exception as exc:
-            raise MediaError(network.failure or 'parse_failed') from exc
+            # The note extractor can receive an HTML login prompt with HTTP
+            # 200. Missing or withdrawn notes are a different failure.
+            from app.login_check import key_of
+            reason = network.failure
+            if not reason and key_of(url) == 'xiaohongshu.com' and core.needs_login(str(exc)):
+                reason = 'site_restricted'
+            raise MediaError(reason or 'parse_failed') from exc
         entries = info.get('entries') if info.get('_type') == 'playlist' else [info]
         for item in (entries or [])[:64]:
             if not item or item.get('is_live') or item.get('_type', 'video') != 'video':
