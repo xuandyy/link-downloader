@@ -16,7 +16,7 @@ public struct MediaClient {
         self.allowLoopbackSamples = allowLoopbackSamples
     }
 
-    public func run(input: FileHandle, emit: (Data) throws -> Void) throws {
+    public func run(input: FileHandle, channel: PrivateChannel? = nil, emit: (Data) throws -> Void) throws {
         let engine = Process()
         let commands = Pipe(), replies = Pipe(), errors = Pipe()
         engine.executableURL = root.appendingPathComponent(".venv-macos/bin/python")
@@ -36,10 +36,18 @@ public struct MediaClient {
         engine.currentDirectoryURL = root
         engine.standardInput = commands
         engine.standardOutput = replies
-        engine.standardError = errors
+        if let channel {
+            engine.arguments?.append("--private-channel")
+            engine.standardError = channel.child
+            try errors.fileHandleForWriting.close()
+        } else {
+            engine.standardError = errors
+        }
         let exited = DispatchSemaphore(value: 0)
         engine.terminationHandler = { _ in exited.signal() }
+        defer { channel?.close() }
         try engine.run()
+        try? channel?.child.close()
         let pid = engine.processIdentifier
         let identity = Self.childIdentity(pid)
         let runtime = LiveEngineRuntime(

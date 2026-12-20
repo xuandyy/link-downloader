@@ -24,7 +24,7 @@ final class WindowIntegrationTests: XCTestCase {
 
     @MainActor
     func launch(withPeer: Bool = false, persistent: Bool = false, failSave: Bool = false,
-                strongSample: Bool = false) async throws -> WindowSession {
+                strongSample: Bool = false, accessSample: Bool = false) async throws -> WindowSession {
         let fm = FileManager.default
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         let home = work
@@ -78,6 +78,13 @@ final class WindowIntegrationTests: XCTestCase {
         let file = work.appendingPathComponent("port")
         try await waitFor { fm.fileExists(atPath: file.path) || !server.isRunning }
         port = try XCTUnwrap(Int(String(contentsOf: file, encoding: .utf8)))
+        if accessSample {
+            let wrapper = work.appendingPathComponent("engine/macos/engine/media_engine.py")
+            let code = try String(contentsOf: wrapper, encoding: .utf8)
+            try code.replacingOccurrences(of: "media_engine.main()",
+                                          with: "os.environ['VD_MEDIA_LOOPBACK_ONLY']='1'\nmedia_engine.main()")
+                .write(to: wrapper, atomically: true, encoding: .utf8)
+        }
         if failSave {
             let wrapper = work.appendingPathComponent("engine/macos/engine/media_engine.py")
             let code = try String(contentsOf: wrapper, encoding: .utf8)

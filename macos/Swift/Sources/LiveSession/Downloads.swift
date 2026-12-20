@@ -448,6 +448,8 @@ extension WindowSession {
             }
         }
         switch code {
+        case "access_expired": return "登录已失效或已退出，请用原账号重新登录后再试。"
+        case "access_denied": return "当前账号无权访问所选内容，请核对站点权限或重新解析。"
         case "invalid_task": return "任务状态已发生变化，请查看最新进度后再操作。"
         case "source_required": return "未保留可用来源，请补充原作品链接。"
         case "restart_required": return "无法确认已有进度。若从头下载，将重新消耗整份文件的流量。"

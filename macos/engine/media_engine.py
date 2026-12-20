@@ -282,7 +282,35 @@ class Covers:
             self.events.update(dict(id=rid, event='cover', resultId=result_id, data=data))
 
 
-def serve(core, commands, replies, events, tools, library_path=None, samples=False):
+def receive_grants(store, channel):
+    """No command protocol, diagnostics or reusable data on the return path."""
+    from macos.engine.media_core import MediaError
+    try:
+        with channel, channel.makefile('rb') as messages:
+            while True:
+                line = messages.readline(262145)
+                if len(line) > 262144 or not line.endswith(b'\n'):
+                    return
+                payload = decode_request(line)
+                try:
+                    if set(payload) == {'revoke'} and isinstance(payload['revoke'], str):
+                        store.revoke(payload['revoke'])
+                    elif set(payload) == {'site', 'revision', 'identity', 'cookies'}:
+                        store.install(**payload)
+                    else:
+                        return
+                except MediaError:
+                    channel.sendall(b'\0')
+                else:
+                    channel.sendall(b'\1')
+                del payload, line
+    except (OSError, ValueError, TypeError):
+        pass
+    finally:
+        store.revoke_all()
+
+
+def serve(core, commands, replies, events, tools, library_path=None, samples=False, private=False):
     os.set_blocking(replies.fileno(), False)
     from macos.engine.media_core import MediaError
     ready = False
@@ -310,6 +338,8 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
             else:
                 ready = True
                 extra = ['jobsV1', 'subtitlesV1'] if library_path else []
+                if private:
+                    extra.append('sessionGrantsV1')
                 reply['result'] = {'major': 1, 'capabilities': core.capabilities + extra,
                                    'credentials': core.credentials_available}
         elif method == 'shutdown':
@@ -458,7 +488,15 @@ def main():
             with closing(ToolGroup()) as tools, closing(TaskEvents()) as events, closing(MediaCore()) as core:
                 args = sys.argv[1:]
                 path = args[1] if len(args) >= 2 and args[0] == '--library' else None
-                serve(core, commands, replies, events, tools, path, '--allow-loopback-samples' in args[2:])
+                private = bool(path and '--private-channel' in args[2:])
+                if private:
+                    import socket
+                    channel = socket.socket(fileno=os.dup(diagnostics.fileno()))
+                    if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_STREAM:
+                        raise ValueError
+                    threading.Thread(target=receive_grants, args=(core.access, channel), daemon=True).start()
+                serve(core, commands, replies, events, tools, path,
+                      '--allow-loopback-samples' in args[2:], private)
         except Exception:
             diagnostics.write(b'Media session failed\n')
             raise SystemExit(1) from None

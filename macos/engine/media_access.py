@@ -154,6 +154,10 @@ class AccessStore:
             self.seen.add(revision.lower())
             self.current[site] = access, tuple(values)
 
+    def revoke_all(self):
+        with self.lock:
+            self.current.clear()
+
     def revoke(self, site):
         with self.lock:
             self.current.pop(site, None)

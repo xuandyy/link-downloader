@@ -17,6 +17,7 @@ public struct ResultCard: Identifiable {
             && name.rangeOfCharacter(from: forbidden) == nil
     }
     public internal(set) var cover: Data?
+    var revision: UUID?
     let source: String
     let parseID: Int
     var parseCompleted = false
@@ -116,6 +117,8 @@ public final class WindowSession: ObservableObject {
     @Published public internal(set) var settingsMessage = ""
     var presentFile: (URL, Bool) -> Bool = WindowSession.showFile
     var checkingFiles: [UUID: Task<Bool, Never>] = [:]
+    let grants = SessionGrants()
+    var parseRevision: UUID?
     let root: URL
     public init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil,
                 library: URL? = nil, allowLoopbackSamples: Bool = false) {
@@ -198,6 +201,7 @@ public final class WindowSession: ObservableObject {
     }
 
     private func stopped() {
+        grants.attach(nil)
         connection = nil
         ready = false
         parsing = false
@@ -269,9 +273,9 @@ public final class WindowSession: ObservableObject {
         begin(card.source)
     }
 
-    private func begin(_ url: String) {
+    func begin(_ url: String, revision: UUID? = nil) {
         // A URL can yield several items. Only reuse a whole successful parse.
-        if let first = cards.first(where: { $0.source == url }), first.parseCompleted,
+        if let first = cards.first(where: { $0.source == url && $0.revision == revision }), first.parseCompleted,
            !cards.contains(where: { $0.parseID == first.parseID && $0.expired }) {
             notice = "已有解析结果，已定位到原卡片。"
             focusCard = first.id
@@ -281,7 +285,10 @@ public final class WindowSession: ObservableObject {
         inserted = 0
         parsing = true
         notice = "正在解析…"
-        parseID = request("parse", ["url": url])
+        parseRevision = revision
+        var fields = ["url": url]
+        fields["accessRevision"] = revision?.uuidString
+        parseID = request("parse", fields)
         if parseID == nil { finishParsing(code: "invalid_request") }
     }
 
@@ -349,6 +356,7 @@ public final class WindowSession: ObservableObject {
                 connection?.finish()
                 return
             }
+            if capabilities.contains("sessionGrantsV1") { grants.attach(connection?.channel) }
             supportsSubtitles = capabilities.contains("subtitlesV1")
             notice = "正在读取任务资料…"
             connection?.write(Data(#"{"id":18,"method":"openLibrary","params":{}}"#.utf8))
@@ -368,7 +376,7 @@ public final class WindowSession: ObservableObject {
                     _ = request("release", ["resultId": item.resultId])
                     return
                 }
-                let card = ResultCard(item: item, formatID: first.formatId, source: source, parseID: id)
+                let card = ResultCard(item: item, formatID: first.formatId, revision: parseRevision, source: source, parseID: id)
                 // The engine evicts the oldest result when its 64 slots are full.
                 if retained.count == 64, let i = cards.firstIndex(where: { $0.id == retained.first }) {
                     expire(i)
@@ -431,7 +439,7 @@ public final class WindowSession: ObservableObject {
         case "empty", "empty_result": notice = "没有可下载的格式，请换一个链接。"
         case "timeout": notice = "解析超时，请检查网络后重试。"
         case "busy": notice = "引擎忙，请稍后重试。"
-        case "proxy_failed", "proxy_unsupported", "network_failed", "site_restricted":
+        case "access_expired", "access_denied", "selection_changed", "proxy_failed", "proxy_unsupported", "network_failed", "site_restricted":
             notice = advice(code ?? "")
         default: notice = "解析失败，请检查链接是否支持匿名访问。"
         }

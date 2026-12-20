@@ -1,0 +1,37 @@
+import XCTest
+@testable import LiveSession
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testPrivateChannelSelectsAuthorizedMediaThenRevokes() async throws {
+        let session = try await launch(persistent: true, accessSample: true)
+        let original = try await parse("member.html", in: session)
+        XCTAssertEqual(original.item.title, "Public")
+        let grant = AccountAuthorization(accountID: UUID(), version: UUID(), cookies: [
+            SessionCookie(name: "fixture", value: "syntheticGrant_" + UUID().uuidString,
+                          domain: "127.0.0.1", path: "/", secure: false, hostOnly: true, expires: nil)])
+        let installed = await session.grants.install("loopback", grant)
+        XCTAssertTrue(installed)
+        session.begin(original.source, revision: grant.version)
+        try await waitFor { !session.parsing }
+        let member = try XCTUnwrap(session.cards.first)
+        XCTAssertEqual(member.item.title, "Member", session.notice)
+        XCTAssertNotEqual(member.item.formats.first?.label, original.item.formats.first?.label)
+        session.download(member)
+        try await waitFor { session.activeCount == 0 }
+        let task = try XCTUnwrap(session.tasks.first)
+        XCTAssertEqual(task.status, .delivered, task.message)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: XCTUnwrap(task.path))),
+                       try Data(contentsOf: samples.appendingPathComponent("other.mp4")))
+        session.grants.revoke("loopback", grant.version)
+        session.clear()
+        session.begin(member.source, revision: grant.version)
+        try await waitFor { !session.parsing }
+        XCTAssertEqual(session.notice, session.advice("access_expired"))
+        XCTAssertTrue(session.cards.isEmpty)
+        let anonymous = try await parse("member.html", in: session)
+        XCTAssertEqual(anonymous.item.title, "Public")
+        let repeated = await session.grants.install("loopback", grant)
+        XCTAssertFalse(repeated)
+    }
+}
