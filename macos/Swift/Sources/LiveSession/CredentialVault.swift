@@ -1,17 +1,24 @@
+import CommonCrypto
+import CryptoKit
 import Foundation
-import LocalAuthentication
-import Security
+import os
 
 public enum CredentialProtection: Sendable {
     case unavailable, available
 }
 
-enum CredentialVaultError: Error, Equatable {
-    case unverifiedIdentity, denied, locked, interactionRequired
+public enum VaultLockState: Sendable {
+    case unavailable, empty, locked, unlocked, damaged
+}
+
+public enum VaultAccessError: Error, Equatable {
+    case unavailable, invalidPassphrase, confirmationMismatch, wrongPassphraseOrDamaged, writeFailed, alreadyExists
+}
+
+enum CredentialVaultError: Error {
     case readFailed, writeFailed, clearFailed
 }
 
-// Called serially by the account owner, off the UI thread. Only a missing item returns nil.
 protocol CredentialVault: Sendable {
     var protection: CredentialProtection { get }
     func read(site: String) throws -> Data?
@@ -19,112 +26,126 @@ protocol CredentialVault: Sendable {
     func clear(site: String) throws
 }
 
-protocol CredentialItems: Sendable {
-    func read(site: String) -> (OSStatus, Data?)
-    func add(_ data: Data, site: String) -> OSStatus
-    func update(_ data: Data, site: String) -> OSStatus
-    func delete(site: String) -> OSStatus
-}
-
-struct SystemCredentialVault: CredentialVault {
-    private let items: (any CredentialItems)?
-
-    init() { items = DataProtectionItems() }
-    init(items: any CredentialItems) { self.items = items }
-
-    var protection: CredentialProtection { items == nil ? .unavailable : .available }
-
-    func read(site: String) throws -> Data? {
-        guard let items else { throw CredentialVaultError.unverifiedIdentity }
-        let (status, data) = items.read(site: site)
-        guard status != errSecItemNotFound else { return nil }
-        try check(status, otherwise: .readFailed)
-        guard let data else { throw CredentialVaultError.readFailed }
-        return data
+final class PassphraseVault: CredentialVault {
+    // v1 authenticates magic + 16-byte random salt. AES.GCM generates a new nonce on every write.
+    private static let magic = Data("LDAC01".utf8)
+    private static let headerLength = magic.count + 16
+    private typealias Records = [String: Data]
+    private struct Session {
+        let key: SymmetricKey
+        var snapshot: Data
     }
 
-    func save(_ data: Data, site: String) throws {
-        guard let items else { throw CredentialVaultError.unverifiedIdentity }
-        // Never delete before replacing, or retry a failed update as an insert.
-        let missing = try read(site: site) == nil
-        let status = missing ? items.add(data, site: site) : items.update(data, site: site)
-        try check(status, otherwise: .writeFailed)
-    }
+    private let file: VaultFile
+    private let session = OSAllocatedUnfairLock<Session?>(initialState: nil)
 
-    func clear(site: String) throws {
-        guard let items else { throw CredentialVaultError.unverifiedIdentity }
-        guard try read(site: site) != nil else { return }
-        let status = items.delete(site: site)
-        if status != errSecItemNotFound { try check(status, otherwise: .clearFailed) }
-    }
+    init(directory: URL?) { file = VaultFile(directory: directory) }
 
-    private func check(_ status: OSStatus, otherwise failure: CredentialVaultError) throws {
-        switch status {
-        case errSecSuccess: return
-        case errSecMissingEntitlement: throw CredentialVaultError.unverifiedIdentity
-        case errSecUserCanceled, errSecAuthFailed: throw CredentialVaultError.denied
-        case errSecDatabaseLocked: throw CredentialVaultError.locked
-        // UI is disabled. These statuses alone cannot establish that the keychain is locked.
-        case errSecInteractionNotAllowed, errSecInteractionRequired: throw CredentialVaultError.interactionRequired
-        default: throw failure
+    var protection: CredentialProtection { lockState == .unlocked ? .available : .unavailable }
+
+    var lockState: VaultLockState {
+        session.withLock { current in
+            do {
+                guard let bytes = try file.load() else { return current == nil ? .empty : .damaged }
+                guard Self.validHeader(bytes) else { return .damaged }
+                guard let current else { return .locked }
+                return bytes == current.snapshot ? .unlocked : .damaged
+            } catch { return .unavailable }
         }
     }
-}
 
-private struct DataProtectionItems: CredentialItems {
-    // Keep unset until a stable signing identity and its dedicated group pass the replacement test.
-    private static let approvedPrefix: String? = nil
-    private static let bundleID = "io.github.xuandyy.LinkDownloader"
-    private let accessGroup: String
-
-    init?() {
-        guard let prefix = Self.approvedPrefix, !prefix.isEmpty,
-              Bundle.main.bundleIdentifier == Self.bundleID,
-              let task = SecTaskCreateFromSelf(nil) else { return nil }
-        let appID = prefix + "." + Self.bundleID
-        let group = appID + ".credentials"
-        guard SecTaskCopyValueForEntitlement(task, "com.apple.application-identifier" as CFString, nil)
-                  as? String == appID,
-              let groups = SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil)
-                  as? [String], groups.contains(group) else { return nil }
-        accessGroup = group
+    func create(passphrase: String, confirmation: String) throws {
+        guard passphrase.count >= 12, !passphrase.allSatisfy(\.isWhitespace) else {
+            throw VaultAccessError.invalidPassphrase
+        }
+        guard passphrase == confirmation else { throw VaultAccessError.confirmationMismatch }
+        try session.withLock { current in
+            guard current == nil, try file.load() == nil else { throw VaultAccessError.alreadyExists }
+            let salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+            let key = try Self.derive(passphrase, salt: salt)
+            let sealed = try Self.seal([:], key: key, header: Self.magic + salt)
+            try file.replace(sealed, expected: nil)
+            current = Session(key: key, snapshot: sealed)
+        }
     }
 
-    private func query(site: String) -> [String: Any] {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        return [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccessGroup as String: accessGroup,
-            kSecAttrService as String: Self.bundleID + ".session",
-            kSecAttrAccount as String: site,
-            kSecUseDataProtectionKeychain as String: true,
-            kSecAttrSynchronizable as String: false,
-            kSecUseAuthenticationContext as String: context
-        ]
+    func unlock(passphrase: String) throws {
+        try session.withLock { current in
+            guard current == nil else { throw VaultAccessError.alreadyExists }
+            guard let bytes = try file.load(), Self.validHeader(bytes) else {
+                throw VaultAccessError.wrongPassphraseOrDamaged
+            }
+            let salt = bytes[Self.magic.count..<Self.headerLength]
+            let key = try Self.derive(passphrase, salt: salt)
+            let candidate = Session(key: key, snapshot: bytes)
+            _ = try Self.open(candidate)
+            current = candidate
+        }
     }
 
-    func read(site: String) -> (OSStatus, Data?) {
-        var request = query(site: site)
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        return (status, result as? Data)
+    func lock() { session.withLock { $0 = nil } }
+
+    func reset() throws {
+        try session.withLock {
+            $0 = nil
+            try file.remove()
+        }
     }
 
-    func add(_ data: Data, site: String) -> OSStatus {
-        var request = query(site: site)
-        request[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        request[kSecValueData as String] = data
-        return SecItemAdd(request as CFDictionary, nil)
+    func read(site: String) throws -> Data? {
+        try session.withLock { try records($0)[site] }
     }
 
-    func update(_ data: Data, site: String) -> OSStatus {
-        SecItemUpdate(query(site: site) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    func save(_ data: Data, site: String) throws { try update(site, data) }
+    func clear(site: String) throws { try update(site, nil) }
+
+    private func records(_ current: Session?) throws -> Records {
+        guard let current, try file.load() == current.snapshot else { throw VaultAccessError.unavailable }
+        return try Self.open(current)
     }
 
-    func delete(site: String) -> OSStatus {
-        SecItemDelete(query(site: site) as CFDictionary)
+    private func update(_ site: String, _ value: Data?) throws {
+        try session.withLock { current in
+            guard let active = current else { throw VaultAccessError.unavailable }
+            var entries = try records(active)
+            if value == nil && entries[site] == nil { return }
+            entries[site] = value
+            let bytes = try Self.seal(entries, key: active.key, header: active.snapshot.prefix(Self.headerLength))
+            try file.replace(bytes, expected: active.snapshot)
+            current?.snapshot = bytes
+        }
+    }
+
+    private static func derive(_ passphrase: String, salt: Data) throws -> SymmetricKey {
+        let normalized = passphrase.precomposedStringWithCanonicalMapping
+        var bytes = [UInt8](repeating: 0, count: 32)
+        defer { bytes.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } }
+        let result = normalized.withCString { password in
+            CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), password, normalized.utf8.count,
+                                 Array(salt), salt.count, CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                                 600_000, &bytes, 32)
+        }
+        guard result == kCCSuccess else { throw VaultAccessError.unavailable }
+        return SymmetricKey(data: bytes)
+    }
+
+    private static func validHeader(_ bytes: Data) -> Bool {
+        bytes.count >= headerLength + 12 + 16 && bytes.starts(with: magic)
+    }
+
+    private static func seal(_ entries: Records, key: SymmetricKey, header: Data) throws -> Data {
+        let plain = try JSONEncoder().encode(entries)
+        guard let sealed = try AES.GCM.seal(plain, using: key, authenticating: header).combined else {
+            throw VaultAccessError.writeFailed
+        }
+        return header + sealed
+    }
+
+    private static func open(_ session: Session) throws -> Records {
+        do {
+            let box = try AES.GCM.SealedBox(combined: session.snapshot.dropFirst(headerLength))
+            let plain = try AES.GCM.open(box, using: session.key, authenticating: session.snapshot.prefix(headerLength))
+            return try JSONDecoder().decode(Records.self, from: plain)
+        } catch { throw VaultAccessError.wrongPassphraseOrDamaged }
     }
 }
