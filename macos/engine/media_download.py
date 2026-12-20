@@ -17,7 +17,7 @@ from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
 from macos.engine.media_storage import Storage
-from macos.engine.media_validation import validate_media
+from macos.engine.media_validation import failure_detail, validate_media
 
 
 def _digest(fd):
@@ -48,6 +48,7 @@ class _OwnedFiles(TaskFiles):
         self.storage = Storage(directory)
         self.digests = {}
         self.failure = None
+        self.detail = None
         self.merged = False
         self.cleaned = False
 
@@ -146,15 +147,25 @@ class _OwnedFiles(TaskFiles):
         tracks = _tracks(task)
 
         def validate(fd):
+            def report(fraction):
+                task.post, task.post_eta = fraction, None
+                if notify:
+                    notify(task)
+
             task.verifying = True
+            task.post, task.post_eta = None, None
             if notify:
                 notify(task)
             validate_media(fd, container=path.suffix[1:], tracks=tracks,
+                           progress=report if self.extended else None,
                            sha256=self.digests[str(source)].hex(),
                            duration=media_fragments.duration(task) or None,
                            missing_seconds=getattr(task, 'missing_by_track', {}), cancelled=lambda: bool(task._stop))
             if task._stop:
                 raise core.yt().DownloadCancelled()
+            if self.extended:
+                task.saving = True
+                report(None)
 
         try:
             source = path
@@ -167,6 +178,7 @@ class _OwnedFiles(TaskFiles):
             self.storage.confirm()
             self.cleanup()
         except MediaError as exc:
+            self.detail = failure_detail(exc)
             self.failure = exc.code
             raise
 
@@ -295,7 +307,9 @@ def _stop_tool(task):
 
 
 def _metrics(task):
-    if getattr(task, 'verifying', False):
+    if getattr(task, 'saving', False):
+        stage = 'saving'
+    elif getattr(task, 'verifying', False):
         stage = 'verifying'
     elif task.status == core.QUEUED:
         stage = 'queued'
@@ -320,6 +334,7 @@ def _metrics(task):
 
 class Downloads:
     def __init__(self, settings):
+        self.extended = False
         self.installed = False
         self.active = {}
         self.lock = threading.RLock()
@@ -349,6 +364,7 @@ class Downloads:
             if len(self.active) >= 32:
                 raise MediaError('busy')
             task.files = _OwnedFiles(str(folder))
+            task.files.extended = self.extended
             # The folder may have changed since the window captured the selection.
             if expected is not None:
                 store = task.files.storage
@@ -403,6 +419,10 @@ class Downloads:
                         event.update(code='ownership_changed')
                 else:
                     event.update(status='failed', code=task.files.failure or task.network.failure or 'download_failed')
+                if task.files.extended and event['status'] == 'failed':
+                    detail = failure_detail(MediaError(event['code'])) or task.files.detail
+                    if detail:
+                        event['detail'] = detail
                 storage.close()
             update(event)
 

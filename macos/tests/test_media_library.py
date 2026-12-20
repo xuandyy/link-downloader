@@ -121,3 +121,61 @@ class LibraryTest(unittest.TestCase):
             with self.assertRaises(MediaError):
                 library.settings(dict(version=1, naming='title'))
             self.assertEqual(list(self.library.iterdir()), [])
+
+    def parse(self, p, url):
+        self.assertIn('result', self.call(p, 'parse', url=url))
+        items = []
+        while True:
+            event = self.read(p)
+            if event['event'] == 'parse_end':
+                self.assertNotIn('code', event)
+                return items[0]
+            if event['event'] == 'item':
+                items.append(event)
+            else:
+                p.events.append(event)
+
+    def finish(self, p, task):
+        messages = []
+        while True:
+            event = next((e for e in p.events if e.get('taskId') == task), None)
+            if event:
+                p.events.remove(event)
+            else:
+                event = self.read(p)
+                if event.get('taskId') != task:
+                    p.events.append(event)
+                    continue
+            messages.append(event)
+            if event['status'] != 'progress':
+                return messages
+
+    def test_delivery_stages(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        item = self.parse(p, sample.url('clip.mp4'))
+        params = dict(self.directory(), resultId=item['resultId'], formatId=item['formats'][0]['formatId'],
+                      operationId='1' * 32)
+        task = self.call(p, 'download', **params)['result']['taskId']
+        events = self.finish(p, task)
+        self.assertEqual(events[-1]['status'], 'delivered')
+        self.assertIn('saving', [e['stage'] for e in events[:-1]])
+        self.assertEqual(Path(events[-1]['path']).read_bytes(), (sample.root / 'clip.mp4').read_bytes())
+        self.stop(p)
+
+    def test_decode_error_detail(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        item = self.parse(p, sample.url('clip.mp4'))
+        (sample.root / 'clip.mp4').write_bytes(b'broken' * 5000)
+        result = self.call(p, 'download', **self.directory(), resultId=item['resultId'],
+                           formatId=item['formats'][0]['formatId'], operationId='2' * 32)['result']
+        event = self.finish(p, result['taskId'])[-1]
+        self.assertEqual(event['status'], 'failed')
+        self.assertEqual(event.get('detail'), 'decode')
+        self.assertFalse(list(self.dest.iterdir()))
+        self.stop(p)

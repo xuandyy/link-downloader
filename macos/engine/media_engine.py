@@ -327,6 +327,7 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 if core.library is None:
                     core.library = Library(library_path, samples)
                 reply['result'] = core.library.settings()
+                core.downloads.extended = True
             except MediaError as exc:
                 error = exc.code
         elif method == 'settings' and core.library:
