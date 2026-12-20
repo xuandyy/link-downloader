@@ -153,14 +153,49 @@ extension WindowSession {
         return NSWorkspace.shared.open(file)
     }
 
-    public func cancel(_ task: DownloadTask) {
-        guard let i = tasks.firstIndex(where: { $0.id == task.id && $0.canCancel }),
-              let engineID = engineTasks.first(where: { $0.value == task.id })?.key,
-              let requestID = request("cancel", tasks[i].jobID.map {
-                  ["taskId": engineID, "jobId": $0, "version": tasks[i].version]
-              } ?? ["taskId": engineID]) else { return }
-        cancellations[requestID] = (task.id, tasks[i].status)
-        tasks[i].status = .cancelling
+    public func cancel(_ task: DownloadTask) { stop(task, pause: false) }
+
+    public func pause(_ task: DownloadTask) { stop(task, pause: true) }
+
+    private func stop(_ task: DownloadTask, pause: Bool) {
+        guard let i = tasks.firstIndex(where: { $0.id == task.id && $0.version == task.version }),
+              pause ? tasks[i].canPause : tasks[i].canCancel else { return }
+        var fields: [String: Any] = [:]
+        if let job = task.jobID {
+            fields["jobId"] = job
+            fields["version"] = task.version
+        }
+        if tasks[i].active {
+            guard let engineID = engineTasks.first(where: { $0.value == task.id })?.key else { return }
+            fields["taskId"] = engineID
+        }
+        guard let id = request(pause ? "pause" : "cancel", fields) else { return }
+        cancellations[id] = (task.id, tasks[i].status)
+        tasks[i].status = pause ? .pausing : .cancelling
+    }
+
+    func finishStop(_ task: UUID, previous: DownloadStatus, data: Data, error: String?) {
+        struct Reply: Decodable {
+            struct Result: Decodable { let job: JobRecord? }
+            let result: Result
+        }
+        guard let i = tasks.firstIndex(where: { $0.id == task && [.pausing, .cancelling].contains($0.status) })
+        else { return }
+        if let error {
+            tasks[i].status = previous
+            notice = advice(error)
+            if error == "stale_version" { refreshJobs() }
+        } else if previous == .paused || previous == .failed {
+            guard let record = try? JSONDecoder().decode(Reply.self, from: data).result.job,
+                  record.jobId == tasks[i].jobID, record.version > tasks[i].version,
+                  record.destination != nil, record.status == .cancelled else {
+                tasks[i].status = .unknown
+                tasks[i].message = advice("unknown_outcome")
+                refreshJobs()
+                return
+            }
+            merge(record)
+        }
     }
 
     func latest(_ card: ResultCard) -> DownloadTask? {
@@ -170,7 +205,7 @@ extension WindowSession {
     public func canDownload(_ card: ResultCard) -> Bool {
         guard ready, !savingSettings, card.validName, cards.contains(where: { $0.id == card.id && !$0.expired }) else { return false }
         guard let last = latest(card) else { return true }
-        return !last.active && last.status != .unknown && last.status != .failed
+        return !last.active && ![.unknown, .failed, .paused].contains(last.status)
     }
 
     public func download(_ card: ResultCard) {
@@ -289,7 +324,7 @@ extension WindowSession {
             case "merging", "processing", "verifying": task.status = .processing
             default: task.status = progress >= 1 || post != nil ? .processing : .downloading
             }
-            if tasks[i].status == .cancelling { task.status = .cancelling }
+            if [.pausing, .cancelling].contains(tasks[i].status) { task.status = tasks[i].status }
             tasks[i] = task
         case let .delivered(taskID, path), let .deliveredWithGaps(taskID, path, _, _):
             guard let i = index(taskID) else { return }
@@ -313,6 +348,11 @@ extension WindowSession {
             if details?.code != nil { task.message += "成品已交付，清理异常，请核对保留材料。" }
             tasks[i] = task
             reportDownload(task)
+        case let .paused(taskID):
+            guard let i = index(taskID) else { return }
+            engineTasks.removeValue(forKey: taskID)
+            tasks[i].status = .paused
+            tasks[i].message = ""
         case let .failed(taskID, code), let .cancelled(taskID, code):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)

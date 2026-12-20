@@ -10,7 +10,7 @@ func timeText(_ seconds: Double) -> String? {
 extension DownloadStatus {
     var icon: String {
         switch self {
-        case .submitting, .accepted, .cancelling: return "clock"
+        case .submitting, .accepted, .pausing, .cancelling: return "clock"
         case .paused: return "pause.circle"
         case .downloading: return "arrow.down.circle"
         case .processing: return "gearshape"
@@ -64,6 +64,7 @@ struct TaskRow: View {
             case "saving": return prefix + "正在保存，等待交付确认"
             default: return prefix + "正在处理"
             }
+        case .pausing: return "暂停中，正在等待保存确认"
         case .cancelling: return "取消中，正在等待停止确认"
         case .delivered: return "已完成"
         case .incomplete: return "已完成，内容不完整"
@@ -141,6 +142,9 @@ struct TaskRow: View {
                     .disabled(!session.ready)
             }
         } else if task.canCancel {
+            if task.canPause {
+                Button("暂停") { session.pause(task) }
+            }
             Button("取消") { session.cancel(task) }
                 .buttonStyle(DownloadButtonStyle())
                 .accessibilityLabel("取消" + task.title + " " + task.label)

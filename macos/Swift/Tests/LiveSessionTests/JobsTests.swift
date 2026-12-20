@@ -132,3 +132,49 @@ extension WindowSessionTests {
         XCTAssertTrue(s.ready)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testPauseWaitsForStopAndCancelStoppedJobUsesNewVersion() async throws {
+        let s = try await session("""
+        if method == 'openLibrary':
+            send(id=id, result=dict(version=1, naming='quality'))
+        elif method == 'download':
+            saved = p
+            send(id=id, result=dict(jobId='j', taskId='t', version=1))
+            send(event='task', jobId='j', taskId='t', version=1, status='progress', stage='queued', progress=0)
+        elif method == 'pause':
+            assert p == dict(jobId='j', taskId='t', version=1)
+            send(id=id, result=dict(accepted=True))
+            send(event='task', jobId='j', taskId='t', version=2, status='paused')
+        elif method == 'cancel':
+            assert p['jobId'] == 'j' and p['version'] == 2
+            job = dict(saved, jobId='j', taskId='t', version=3, status='cancelled', title='作品',
+                       label='1080p', basename='作品')
+            send(id=id, result=dict(accepted=True, job=job))
+        """, persistent: true)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let card = try XCTUnwrap(s.cards.first)
+        s.download(card)
+        try await waitFor { s.tasks.first?.stage == "queued" }
+        let queued = try XCTUnwrap(s.tasks.first)
+        XCTAssertTrue(queued.canPause)
+        s.pause(queued)
+        s.pause(queued)
+        s.cancel(queued)
+        XCTAssertEqual(s.tasks.first?.status, .pausing)
+        XCTAssertEqual(s.activeCount, 1)
+        try await waitFor { s.tasks.first?.status == .paused }
+        XCTAssertFalse(s.canDownload(card))
+        s.clear()
+        let paused = try XCTUnwrap(s.tasks.first)
+        XCTAssertTrue(paused.canCancel)
+        XCTAssertEqual(s.activeCount, 0)
+        s.cancel(paused)
+        try await waitFor { s.tasks.first?.status == .cancelled }
+        XCTAssertEqual(s.activeCount, 0)
+        XCTAssertTrue(s.ready)
+    }
+}

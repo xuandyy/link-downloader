@@ -245,7 +245,8 @@ public struct MediaClient {
             case "resolve":
                 let url = try decoder.decode(Reply<Resolved>.self, from: line).result.url
                 guard !url.isEmpty else { throw ClientError.invalidMessage }
-            case "parse", "cancel", "cover":
+            case "parse", "cancel", "pause", "cover":
+                guard request.method != "pause" || openedLibrary else { throw ClientError.invalidMessage }
                 guard try decoder.decode(Reply<Acceptance>.self, from: line).result.accepted else {
                     throw ClientError.invalidMessage
                 }
@@ -301,6 +302,8 @@ public struct MediaClient {
                     else { attempts.removeValue(forKey: current.taskId) }
                 }
                 switch event {
+                case .paused(let task):
+                    guard openedLibrary, downloads.remove(task) != nil else { throw ClientError.invalidMessage }
                 case .progress(let task, _, _, _):
                     guard downloads.contains(task) else { throw ClientError.invalidMessage }
                 case .delivered(let task, _), .deliveredWithGaps(let task, _, _, _),

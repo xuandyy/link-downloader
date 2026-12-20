@@ -29,6 +29,7 @@ public enum DownloadEvent: Decodable {
     case delivered(taskId: String, path: String)
     case deliveredWithGaps(taskId: String, path: String, missingFragments: Int, missingSeconds: Double?)
     case failed(taskId: String, code: String?)
+    case paused(taskId: String)
     case cancelled(taskId: String, code: String?)
 
     public init(from decoder: Decoder) throws {
@@ -76,6 +77,7 @@ public enum DownloadEvent: Decodable {
             }
         case "failed":
             self = .failed(taskId: task, code: try fields.decodeIfPresent(String.self, forKey: .code))
+        case "paused": self = .paused(taskId: task)
         case "cancelled":
             self = .cancelled(taskId: task, code: try fields.decodeIfPresent(String.self, forKey: .code))
         default:
