@@ -1,5 +1,5 @@
 import XCTest
-import LiveSession
+@testable import LiveSession
 
 extension WindowSessionTests {
     @MainActor
@@ -260,5 +260,25 @@ extension WindowSessionTests {
         s.cancel(previous)
         XCTAssertEqual(s.activeCount, 0)
         XCTAssertTrue(s.ready)
+    }
+}
+
+extension WindowSessionTests {
+    func testSharedJobPagesDecodeAttemptAndDeliveryIdentity() throws {
+        let data = try Data(contentsOf: protocolSample)
+        struct Example: Decodable { let reply: JobPage }
+        struct Examples: Decodable { let jobs, history: Example }
+        let pages = try JSONDecoder().decode(Examples.self, from: data)
+        let stopped = try XCTUnwrap(pages.jobs.reply.result.items.first)
+        let done = try XCTUnwrap(pages.history.reply.result.items.first)
+        XCTAssertEqual(stopped.status, .paused)
+        XCTAssertEqual(stopped.version, 2)
+        XCTAssertEqual(done.version, 4)
+        XCTAssertEqual(stopped.jobId, done.jobId)
+        XCTAssertNotEqual(stopped.taskId, done.taskId)
+        XCTAssertEqual(done.status, .delivered)
+        XCTAssertEqual(done.identity?.size, 1_048_576)
+        XCTAssertEqual(done.sha256?.count, 32)
+        XCTAssertEqual(done.deliveredAt, 1700000001.5)
     }
 }
