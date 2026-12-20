@@ -400,6 +400,16 @@ extension WindowSession {
             if code == "stale_version" { refreshJobs() }
             return
         }
+        if library != nil && code == "stale_version" {
+            // A duplicate operation may already have a durable job. Do not
+            // generate a fresh operation identifier through ordinary retry.
+            notice = "这次提交已有记录，请查看下载和历史，核对结果后再操作。"
+            batch?.resolve(id, rejection: notice)
+            tasks[i].status = .unknown
+            tasks[i].message = notice
+            refreshJobs()
+            return
+        }
         batch?.resolve(id, rejection: advice(code))
         failure(i, code, rejected: true)
     }
