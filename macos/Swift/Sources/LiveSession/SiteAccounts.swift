@@ -41,6 +41,7 @@ public actor SiteAccounts {
     private var operations: [AccountSite: AccountOperation] = [:]
     private var versions: [AccountSite: UUID] = [:]
     private var checked: [AccountSite: AccountStatus] = [:]
+    var pendingImport: CookieImport?
 
     public init() { self.init(directory: nil, verify: { _, _ in .unsupported }) }
     public init(directory: URL) { self.init(directory: directory, verify: { _, _ in .unsupported }) }
@@ -76,6 +77,7 @@ public actor SiteAccounts {
     }
 
     public func lock() {
+        pendingImport = nil
         operations.removeAll()
         checked.removeAll()
         for site in AccountSite.allCases { revoke(site) }
@@ -133,6 +135,7 @@ public actor SiteAccounts {
 
     func begin(_ site: AccountSite) -> AccountOperation? {
         guard protection == .available, !revocations.contains(site) else { return nil }
+        pendingImport?.cookies[site] = nil
         let operation = AccountOperation(site: site)
         operations[site] = operation
         return operation
@@ -203,6 +206,7 @@ public actor SiteAccounts {
     }
 
     public func logout(_ site: AccountSite) -> AccountStatus {
+        pendingImport?.cookies[site] = nil
         operations[site] = nil
         checked[site] = nil
         revoke(site)

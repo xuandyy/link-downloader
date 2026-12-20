@@ -34,7 +34,7 @@ public enum AccountSite: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    private var requiredCookie: String {
+    var requiredCookie: String {
         switch self {
         case .bilibili: return "SESSDATA"
         case .douyin: return "sessionid"
@@ -46,6 +46,9 @@ public enum AccountSite: String, CaseIterable, Codable, Sendable {
     func usable(_ cookies: [SessionCookie], now: Double) -> [SessionCookie]? {
         guard cookies.allSatisfy({ $0.valid && Self.cookieOwner($0.domain) == self }) else { return nil }
         let live = cookies.filter { ($0.expires ?? .infinity) > now }
+        guard live.count <= 256, Set(live.map { [$0.name, $0.domain, $0.path] }).count == live.count else {
+            return nil
+        }
         let login = live.filter { $0.name == requiredCookie && !$0.value.isEmpty }
         guard Set(login.map(\.value)).count == 1 else { return nil }
         return live
