@@ -282,3 +282,35 @@ extension WindowSessionTests {
         XCTAssertEqual(done.deliveredAt, 1700000001.5)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testDuplicateAdmissionRefreshesRecordsWithoutBlindRetry() async throws {
+        let s = try await session("""
+        if method == 'openLibrary':
+            send(id=id, result=dict(version=1, naming='quality'))
+        elif method == 'jobs':
+            if pathlib.Path('duplicate').exists():
+                row = dict(jobId='job', taskId='attempt', title='作品', label='MP4', version=2,
+                           status='paused', directory=str(pathlib.Path.cwd()), directoryDevice='1',
+                           directoryInode='2', basename='作品')
+                send(id=id, result=dict(items=[row]))
+            else:
+                send(id=id, result=dict(items=[]))
+        elif method == 'download':
+            pathlib.Path('duplicate').touch(exist_ok=False)
+            send(id=id, error=dict(code='stale_version'))
+        """, persistent: true, scriptedJobs: true)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        let card = try XCTUnwrap(s.cards.first)
+        s.download(card)
+        try await waitFor { s.activeCount == 0 && !s.loadingJobs }
+        XCTAssertFalse(s.tasks.contains { $0.canRetry })
+        XCTAssertFalse(s.canDownload(card))
+        XCTAssertEqual(s.tasks.last?.jobID, "job")
+        XCTAssertTrue(s.notice.contains("历史"))
+        XCTAssertTrue(s.ready)
+    }
+}
