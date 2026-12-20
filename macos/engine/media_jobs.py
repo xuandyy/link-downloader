@@ -41,7 +41,8 @@ class Jobs:
         self.library = library
         self.checks = {}
         self.exiting = False
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.pending = {}
         with library.transaction() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS jobs (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, operation TEXT UNIQUE,
@@ -161,7 +162,7 @@ class Jobs:
                 except Exception:
                     event = dict(status='failed', code='unknown_outcome', taskId=job['taskId'])
                 try:
-                    self.finish(job, event)
+                    self.settle(job, event)
                 except MediaError:
                     event = dict(ref, status='failed', code='unknown_outcome', version=job['version'] + 1)
                 update(event)
@@ -181,8 +182,11 @@ class Jobs:
             active = list(self.checks.values())
         for _, _, stop in active:
             stop.set()
+        deadline = time.monotonic() + 3
         for _, thread, _ in active:
-            thread.join()
+            thread.join(max(0, deadline - time.monotonic()))
+            if thread.is_alive():
+                raise TimeoutError('Inspection has not stopped')
 
     def control(self, downloads, params, method):
         with self.library.transaction() as db:
@@ -286,7 +290,7 @@ class Jobs:
                 if stop.is_set():
                     event = dict(taskId=job['taskId'], status='paused' if self.exiting else 'cancelled')
                 try:
-                    self.finish(job, event)
+                    self.settle(job, event)
                 except MediaError:
                     event = dict(ref, status='failed', code='unknown_outcome', version=job['version'] + 1)
                 update(event)
@@ -313,3 +317,45 @@ class Jobs:
                     raise MediaError('stale_version')
                 db.execute("UPDATE jobs SET data=NULL WHERE status='delivered' AND id=?", (key,))
         return True
+
+    def settle(self, job, event):
+        try:
+            self.finish(job, event)
+        except MediaError:
+            with self.lock:
+                self.pending[job['jobId']] = (job, event.copy(), False)
+            raise
+
+    def unsaved(self):
+        with self.lock:
+            keys = set(self.pending)
+            keys.update(ref['jobId'] for ref, _, _ in self.checks.values())
+        try:
+            with self.library.transaction() as db:
+                keys.update(key for key, in db.execute("SELECT id FROM jobs WHERE status='active'"))
+        except MediaError:
+            pass
+        return sorted(keys)
+
+    def confirm_saved(self):
+        # Repeating shutdown retries only the database transaction. Never
+        # repeat a rename. Reopen a published object before recording it.
+        from macos.engine.media_storage import reconcile
+        for key, (ref, event, reported) in list(self.pending.items()):
+            if not reported:
+                self.pending[key] = (ref, event, True)
+                continue
+            if event['status'] == 'delivered':
+                with self.library.transaction() as db:
+                    job = fetch(db, ref, attempt=True)
+                try:
+                    event.update(reconcile(job, threading.Event()))
+                except (OSError, MediaError, KeyError):
+                    event = dict(taskId=ref['taskId'], status='failed', code='unknown_outcome')
+            self.finish(ref, event)
+            self.pending.pop(key)
+        if self.pending:
+            raise MediaError('library_write')
+        with self.library.transaction() as db:
+            if db.execute("SELECT 1 FROM jobs WHERE status='active' LIMIT 1").fetchone():
+                raise MediaError('library_write')

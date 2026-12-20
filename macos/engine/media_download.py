@@ -486,7 +486,7 @@ class Downloads:
         if task.jobs:
             event.update(jobId=task.job['jobId'], version=task.job['version'])
             try:
-                task.jobs.finish(task.job, event)
+                task.jobs.settle(task.job, event)
             except MediaError:
                 event.update(status='failed', code='unknown_outcome', version=task.job['version'] + 1)
         update(event)

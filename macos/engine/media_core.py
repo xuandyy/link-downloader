@@ -123,8 +123,10 @@ class MediaCore:
         if self.jobs:
             self.jobs.stop_checks()
         if self.downloads is not None:
-            downloads, self.downloads = self.downloads, None
-            downloads.close()
+            self.downloads.close()
+            if self.jobs:
+                self.jobs.confirm_saved()
+            self.downloads = None
 
     def close(self):
         self.stop_downloads()
