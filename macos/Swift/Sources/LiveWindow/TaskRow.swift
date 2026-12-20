@@ -11,6 +11,7 @@ extension DownloadStatus {
     var icon: String {
         switch self {
         case .submitting, .accepted, .cancelling: return "clock"
+        case .paused: return "pause.circle"
         case .downloading: return "arrow.down.circle"
         case .processing: return "gearshape"
         case .delivered: return "checkmark.circle"
@@ -52,6 +53,7 @@ struct TaskRow: View {
         switch task.status {
         case .submitting: return "正在提交"
         case .accepted: return task.stage == "queued" ? "排队中" : "已受理"
+        case .paused: return "已暂停"
         case .downloading: return "正在下载"
         case .processing:
             let prefix = task.progress == 1 ? "下载 100% · " : ""
@@ -101,7 +103,7 @@ struct TaskRow: View {
             }
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(task.label).lineLimit(1).help(task.label)
+                    Text([task.label, task.basename].compactMap { $0 }.joined(separator: " · ")).lineLimit(1).help(task.label)
                     let destination = task.path ?? task.directory.path
                     Text(destination).font(.caption).foregroundColor(.hint)
                         .lineLimit(1).truncationMode(.middle).help(destination)

@@ -117,7 +117,7 @@ public struct MediaClient {
                 for line in try responses.append(chunk) {
                     try session.receive(line, writing: !pending.isEmpty)
                     // Confirm shutdown only after a clean, frame-aligned EOF and actual exit.
-                    if session.shutdown == nil { try emit(line) }
+                    if session.shutdown == nil && !session.discard { try emit(line) }
                 }
             }
             if sources[3].revents != 0 {
@@ -175,6 +175,8 @@ public struct MediaClient {
         private var parseID: Int?
         private var items = 0
         private var downloads = Set<String>()
+        private var attempts = [String: JobAttempt]()
+        var discard = false
         private let decoder = JSONDecoder()
 
         // JSONSerialization and JSONDecoder can choose different occurrences
@@ -201,6 +203,7 @@ public struct MediaClient {
         }
 
         mutating func receive(_ line: Data, writing: Bool) throws {
+            discard = false
             guard shutdown == nil, !line.contains(0),
                   let fields = try JSONSerialization.jsonObject(with: line) as? [String: Any],
                   unambiguous(line, fields) else {
@@ -251,9 +254,17 @@ public struct MediaClient {
                     parseID = id
                     items = 0
                 }
+            case "jobs":
+                guard openedLibrary, let payload = fields["result"] as? [String: Any],
+                      payload["items"] is [[String: Any]] else { throw ClientError.invalidMessage }
             case "download":
                 guard case .accepted(_, let task) = try decoder.decode(DownloadEvent.self, from: line),
                       !task.isEmpty, downloads.insert(task).inserted else { throw ClientError.invalidMessage }
+                if openedLibrary {
+                    let attempt = try decoder.decode(JobAttempt.Reply.self, from: line).result
+                    guard attempt.valid else { throw ClientError.invalidMessage }
+                    attempts[task] = attempt
+                }
             case "shutdown", "release":
                 guard try decoder.decode(Reply<Bool>.self, from: line).result else {
                     throw ClientError.invalidMessage
@@ -279,7 +290,16 @@ public struct MediaClient {
                     throw ClientError.invalidMessage
                 }
             case "task":
-                switch try decoder.decode(DownloadEvent.self, from: line) {
+                let event = try decoder.decode(DownloadEvent.self, from: line)
+                if openedLibrary {
+                    let current = try decoder.decode(JobAttempt.self, from: line)
+                    guard current.valid else { throw ClientError.invalidMessage }
+                    guard let previous = attempts[current.taskId], previous.jobId == current.jobId,
+                          previous.version <= current.version else { discard = true; return }
+                    if case .progress = event { attempts[current.taskId] = current }
+                    else { attempts.removeValue(forKey: current.taskId) }
+                }
+                switch event {
                 case .progress(let task, _, _, _):
                     guard downloads.contains(task) else { throw ClientError.invalidMessage }
                 case .delivered(let task, _), .deliveredWithGaps(let task, _, _, _),
