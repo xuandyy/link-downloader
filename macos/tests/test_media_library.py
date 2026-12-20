@@ -306,3 +306,38 @@ os.fstat = other_volume
         self.assertGreater(old['version'], active['version'])
         self.assertFalse(list(self.dest.iterdir()))
         self.stop(again)
+
+    def test_only_first_page_loaded_and_no_raw_share_data(self):
+        from contextlib import closing
+        from macos.engine.media_library import Library
+        from macos.engine.media_jobs import Jobs
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        secret = 'PrivateSecret123'
+        url = 'https://media.invalid/clip?token=' + secret
+        video = SimpleNamespace(url=url, title='token=' + secret, info=dict(
+            url=url, id=secret, format_id='v', http_headers={'Authorization': secret}))
+        option = SimpleNamespace(kind='video', format='v', streams=[('v', 0)], size=0,
+                                 variant='', label='Cookie: ' + secret)
+        with closing(Library(self.library)) as library:
+            jobs = Jobs(library)
+            for i in range(25):
+                params = dict(self.directory(), operationId=str(uuid4()))
+                jobs.accept(video, option, params, 'example', uuid4().hex)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        page = self.call(p, 'jobs')['result']
+        self.assertEqual(len(page['items']), 20)
+        self.assertIn('next', page)
+        self.stop(p)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        first = self.call(p, 'jobs')['result']
+        self.assertEqual(first, page)
+        second = self.call(p, 'jobs', cursor=page['next'])['result']
+        self.assertEqual(len({job['jobId'] for job in first['items'] + second['items']}), 25)
+        self.stop(p)
+        for path in self.library.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(secret.encode(), path.read_bytes())
