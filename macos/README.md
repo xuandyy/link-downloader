@@ -11,7 +11,7 @@
 
 ## 维护者下一步
 
-**下次明确恢复后由 Codex 领队接续，维护者无需先准备证书。** [上次开工记录](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7888860745)和本次恢复指令一起核对。按[交付规则](../AGENTS.md#交付)自行验收。不得据此操作真实账号、个人资料、系统设置或正式同步上游。
+**下次明确恢复后由 Codex 领队接续，维护者无需先准备证书。** [上次开工记录](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7888860745)说明此前授权，进行中标签保留任务归属，均不代表已恢复。按恢复指令和[交付规则](../AGENTS.md#交付)自行验收。不得据此操作真实账号、个人资料、系统设置或正式同步上游。
 
 1. **先保护现场。** 用 `git worktree list` 找 `codex/p4-stage`、`codex/p4-vault`、`codex/p4-access`、`codex/p4-captions`。逐树看状态、差异及未跟踪文件。后三棵在暂停时均有未提交源码，勿重建、清空或重复认领。本机另存 `build/macos/phase4-paused-4376c16.zip`，只含当时 13 份改动源码和清单，按分支、原提交和摘要核对，不能覆盖当前现场。
 2. **复用证据。** [#69 上游评估](https://github.com/xuandyy/link-downloader/issues/69)在候选提交 `0b80c39`，保留 v2.9.2。[#70 钥匙串](https://github.com/xuandyy/link-downloader/issues/70)在本机临时签名下未通过换包与访问隔离验证。禁止启用真实凭据。先看[验证记录与重评条件](specs/04-login-subtitles.md#当前签名条件与验证记录)，不要反复询问证书。
