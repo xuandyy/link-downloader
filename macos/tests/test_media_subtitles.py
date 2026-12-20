@@ -122,6 +122,25 @@ MediaCore.retain = tracks
         self.assertEqual(Path(good['path']).read_text(), en)
         self.client.stop(p)
 
+    def test_inlined_and_decoded_login_echo_never_reaches_publication(self):
+        from types import SimpleNamespace
+        from macos.engine.media_subtitles import prepare
+        from macos.engine.media_access import AccessStore
+        store = AccessStore(loopback_only=True)
+        revision = str(uuid4())
+        marker = 'credential-fixture'
+        store.install('loopback', revision, [dict(name='id', value=marker, domain='localhost',
+                      secure=False, hostOnly=True, path='/')])
+        network = SimpleNamespace(access=store.for_identity('loopback', revision))
+        for body in [marker, 'credential&#45;fixture', 'unrelated']:
+            if body == 'unrelated':
+                store.revoke('loopback')
+            track = dict(data='1\n00:00:00,001 --> 00:00:01,001\n' + body)
+            video = SimpleNamespace(info=dict(subtitles={'zh': [track]}))
+            (result, data), = prepare(SimpleNamespace(video=video, network=network, _stop=None))
+            self.assertIsNone(data)
+            self.assertEqual(result['status'], 'failed')
+
     def test_automatic_translation_aliases_and_original_unknown(self):
         from types import SimpleNamespace
         from macos.engine.media_subtitles import prepare
@@ -145,7 +164,7 @@ MediaCore.retain = tracks
              [('zh', 'automatic'), ('en-US', 'manual')]),
         ]:
             with self.subTest(expected=expected):
-                task = SimpleNamespace(video=SimpleNamespace(info=info), _stop=None)
+                task = SimpleNamespace(video=SimpleNamespace(info=info), network=SimpleNamespace(access=None), _stop=None)
                 results = prepare(task)
                 self.assertEqual([(r['language'], r['kind']) for r, data in results if data], expected)
                 if not expected:
