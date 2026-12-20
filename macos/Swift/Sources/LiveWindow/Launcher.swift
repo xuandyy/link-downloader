@@ -59,9 +59,9 @@ enum Launcher {
         let root: URL
         let folders: LaunchFolders
         do {
-            folders = try LaunchFolders(bundleID: Bundle.main.bundleIdentifier, downloads: downloads)
             root = try runtimeRoot(bundleURL: Bundle.main.bundleURL,
                                    executable: Bundle.main.executableURL?.lastPathComponent ?? "")
+            folders = try LaunchFolders(bundleID: Bundle.main.bundleIdentifier, downloads: downloads)
         } catch {
             let alert = NSAlert()
             alert.alertStyle = .critical
@@ -74,7 +74,7 @@ enum Launcher {
         }
         let session = WindowSession(root: root, downloadsFolder: folders.downloads,
                                     library: folders.library, allowLoopbackSamples: folders.samples)
-        let delegate = WindowDelegate(session: session)
+        let delegate = WindowDelegate(session: session, systemNotifications: folders.systemNotifications)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }
@@ -127,7 +127,12 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
                           backing: .buffered, defer: false)
 
-    init(session: WindowSession) { self.session = session }
+    let systemNotifications: Bool
+
+    init(session: WindowSession, systemNotifications: Bool) {
+        self.session = session
+        self.systemNotifications = systemNotifications
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window.title = "链接解析下载器"

@@ -54,6 +54,8 @@ extension NotificationTests {
         let id = UUID()
         notifications.update(id, .submitting)
         notifications.update(id, .processing)
+        notifications.update(id, .pausing)
+        notifications.update(id, .paused)
         notifications.update(id, .cancelling)
         notifications.update(id, .cancelled)
         let results: [DownloadStatus] = [.delivered, .incomplete, .failed, .unknown]

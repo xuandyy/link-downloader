@@ -4,9 +4,12 @@ struct LaunchFolders {
     let library: URL
     let downloads: URL?
     let samples: Bool
+    let systemNotifications: Bool
+    private static let applicationID = "io.github.xuandyy.LinkDownloader"
 
     init(bundleID: String?, downloads: URL?, temporary: URL = .temporaryDirectory,
-         support: URL = .applicationSupportDirectory) throws {
+         support: @autoclosure () -> URL = URL.applicationSupportDirectory) throws {
+        systemNotifications = bundleID == Self.applicationID && downloads == nil
         let temp = temporary.resolvingSymlinksInPath()
         let invalid = Launcher.MissingResource(name: "资料目录")
         if let id = bundleID, id.contains(".acceptance.") {
@@ -23,9 +26,8 @@ struct LaunchFolders {
             library = downloads.resolvingSymlinksInPath().appendingPathComponent(".vd-development", isDirectory: true)
             self.downloads = downloads
             samples = true
-        } else if bundleID == "io.github.xuandyy.LinkDownloader" {
-            library = support.resolvingSymlinksInPath().appendingPathComponent("io.github.xuandyy.LinkDownloader",
-                                                                            isDirectory: true)
+        } else if bundleID == Self.applicationID {
+            library = support().resolvingSymlinksInPath().appendingPathComponent(Self.applicationID, isDirectory: true)
             self.downloads = nil
             samples = false
         } else {
