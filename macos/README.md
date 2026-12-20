@@ -9,7 +9,9 @@
 
 ## 维护者下一步
 
-**现在可直接使用，无需操作。** [M1 父任务 #27](https://github.com/xuandyy/link-downloader/issues/27) 已关闭，无未解决的 M1 阻塞。产品开发停在 M1，[文档治理 #20](https://github.com/xuandyy/link-downloader/issues/20) 不影响试用。
+**第一批工程整理已合入，可以进入第二批。** 维护者无需操作。现有 Finder 验收包仍为 `1cd94b4`。体验[第一批修复](#第一批工程整理)需[重新构建](#构建独立应用)，请保留验收原包。
+
+第二批尚未启动。获准后由领队用本地或授权样本评估长视频核验、并发等待和磁盘开销，比较减少复制、保留文件保护和支持外置卷的方案，核实常用公开网页的实际表现。给出收益、漏检风险与回退办法，证据足以选择方案即停。第二批评估不改变严格解码、文件保护或验收要求。
 
 Phase 3 尚未启动，转段由维护者决定。获准规划后，领队先[评估上游稳定版](UPSTREAM.md#何时同步)，再[重评任务恢复与数据兼容](ROADMAP.md#phase-3-规划时重新评估)。尚未选定存储方案或授权迁移。
 
@@ -121,6 +123,14 @@ macos/Swift/.build/debug/media-cli </dev/null
 单帧最多 1 MiB。引擎拒绝重复键、非有限浮点数、超深嵌套与孤立代理字符，合并同一任务的进度，待发队列最多 256 条，单帧写入限 3 秒。受理上限返回 `busy`。跨卷返回 `cross_device`，空间不足返回 `insufficient_space`。遇到 `ownership_changed` 或 `unknown_outcome` 先核对现场。详见[错误提示](Swift/Sources/LiveSession/Downloads.swift)、[文件边界 B1–B3](specs/01-file-safety-draft.md#已确认的文件安全边界)和[缺片及解码决定 D2、D6](specs/01-file-safety-draft.md#已确认的媒体交付决定)。
 
 ## 当前验证基线
+
+### 第一批工程整理
+
+2026-12-20，接续 [M1](https://github.com/xuandyy/link-downloader/issues/27) 和[文档治理](https://github.com/xuandyy/link-downloader/issues/20)。候选 `37ebca9` 独立复核通过，已快进合入。回退可在独立工作树对照 `2a2fc59`。未改动上游共享代码、存储格式或验收原包。
+
+- **日用行为**　清卡或过期后，即使失败稍后才到也不再给出无效重试。受理下载前检查跨卷，发布时仍处理跨卷错误。响应长度异常时拒绝交付，单格式媒体补回编码和码率。[共享样例](tests/media_protocol.json)覆盖封面、进度、目录与成品身份和摘要。回环与模拟测试未覆盖真实外置卷、长视频、新版 Finder 体验或新增公网场景。
+- **完整回归**　`./macos/check full` 复跑用时 492.18 秒。Swift 75 项、Mac Python 200 项、上游 Python 674 项、Go vet 和 15 个包通过，仅跳过 7 项 Windows 专属用例。检查器自身 28 项用时 10.75 秒，保留 Python 136 项和 Swift 29 项关键登记。合入后快速检查 168 项通过（12.90 秒），另跑检查器、网络、存储及窗口协议 70 项通过（26.18 秒）。
+- **Go 首败**　`0c7128e` 首轮完整回归 492.11 秒，仅 [TestRateLimit](../pan/internal/engine/download_test.go) 失败，未记录具体断言。按正式构建标签单跑 5 次中 1 次为 1.057 秒，低于 1.2 秒下限。所在包复测通过，原基线单跑 12 次通过。本批 `pan/` 与原基线一致，未放宽断言。检查器现可记录脱敏的限速断言耗时。临时副本观测到末次读取可能超过测试假设的 256 KiB，未确定首败原因。后续若再现或接入网盘前由领队复核[分段结束时的限速行为](../pan/internal/engine/download.go)。本机日志在 `build/macos/batch1-0c7128e-iRSPv4/` 和 `build/macos/batch1-37ebca9-4k90T6/`。
 
 ### Phase 2C 验收与集成
 
