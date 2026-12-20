@@ -1,7 +1,7 @@
 import Foundation
 
 public enum AccountStatus: Sendable {
-    case signedOut, pending, valid, expired, unavailable, clearFailed
+    case signedOut, pending, valid, expired, unavailable, clearFailed, clearUnrecorded
 }
 
 public enum AccountChange: Sendable {
@@ -117,7 +117,7 @@ public actor SiteAccounts {
 
     public func status(_ site: AccountSite) -> AccountStatus {
         guard protection == .available else { return .unavailable }
-        guard !revocations.contains(site) else { return .clearFailed }
+        if let failure = revocations.failure(site) { return failure }
         do {
             guard let login = try read(site) else { return .signedOut }
             guard live(login) != nil else { return .expired }
@@ -126,7 +126,7 @@ public actor SiteAccounts {
     }
 
     func authorization(_ site: AccountSite) -> AccountAuthorization? {
-        guard protection == .available, !revocations.contains(site), checked[site] != .expired,
+        guard protection == .available, revocations.failure(site) == nil, checked[site] != .expired,
               let login = try? read(site), let cookies = live(login) else { return nil }
         let version = versions[site] ?? UUID()
         versions[site] = version
@@ -134,7 +134,7 @@ public actor SiteAccounts {
     }
 
     func begin(_ site: AccountSite) -> AccountOperation? {
-        guard protection == .available, !revocations.contains(site) else { return nil }
+        guard protection == .available, revocations.failure(site) == nil else { return nil }
         pendingImport?.cookies[site] = nil
         let operation = AccountOperation(site: site)
         operations[site] = operation
@@ -149,7 +149,8 @@ public actor SiteAccounts {
         let site = operation.site
         guard operations[site] == operation else { return .stale }
         defer { cancel(operation) }
-        guard let candidate = site.usable(cookies, now: Date().timeIntervalSince1970) else { return .invalid }
+        guard let candidate = site.usable(cookies, now: Date().timeIntervalSince1970),
+              SessionGrants.fits(site, candidate) else { return .invalid }
         let result = await verify(site, candidate)
         guard operations[site] == operation, !Task.isCancelled else { return .stale }
         guard let live = site.usable(candidate, now: Date().timeIntervalSince1970) else { return .invalid }
@@ -185,7 +186,7 @@ public actor SiteAccounts {
             login.expired = true
             revoke(site)
             checked[site] = .expired
-            try? save(login)
+            do { try save(login) } catch { return blockUnsavedLogin(site) }
         case .offline: checked[site] = .unavailable
         case .unsupported: checked[site] = .pending
         case .valid(let identity):
@@ -195,14 +196,20 @@ public actor SiteAccounts {
                     revoke(site)
                 }
                 login.identity = identity
-                do { try save(login) } catch {
-                    checked[site] = .expired
-                    return .unavailable
-                }
+                do { try save(login) } catch { return blockUnsavedLogin(site) }
             }
             checked[site] = .valid
         }
         return status(site)
+    }
+
+    // A rejected or switched account must not regain the previous job association on unlock.
+    private func blockUnsavedLogin(_ site: AccountSite) -> AccountStatus {
+        revoke(site)
+        revocations.mark(site)
+        guard protection == .available else { return .clearUnrecorded }
+        revocations.persist(site)
+        return revocations.failure(site) ?? .clearUnrecorded
     }
 
     public func logout(_ site: AccountSite) -> AccountStatus {
@@ -210,12 +217,14 @@ public actor SiteAccounts {
         operations[site] = nil
         checked[site] = nil
         revoke(site)
-        guard protection == .available else { return .unavailable }
+        if let local = vault as? PassphraseVault, !local.hasSession { return .unavailable }
         revocations.mark(site)
+        guard protection == .available else { return .clearUnrecorded }
+        revocations.persist(site)
         do {
             try vault.clear(site: site.rawValue)
             try revocations.finish(site)
             return .signedOut
-        } catch { return .clearFailed }
+        } catch { return revocations.failure(site) ?? .clearUnrecorded }
     }
 }

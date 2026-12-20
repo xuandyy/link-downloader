@@ -40,6 +40,24 @@ class AccessTest(unittest.TestCase):
         self.store.install('bilibili', revision, list(cookies), self.identity)
         return self.store.lookup('https://b23.tv/link', revision)
 
+    def test_revocation_during_request_preparation(self):
+        for mode in ("revoke", "expire"):
+            access = self.install(cookie(expires=self.now + 1))
+            request = requests.Request("GET", "https://www.bilibili.com/member").prepare()
+
+            class Body:
+                def __str__(body):
+                    if mode == "revoke":
+                        self.store.revoke("bilibili")
+                    else:
+                        self.now += 1
+                    return "body"
+
+            request.body = Body()
+            with self.assertRaisesRegex(MediaError, "access_expired"):
+                access.authorize(request)
+            self.assertNotIn("Cookie", request.headers)
+
     def test_scope(self):
         access = self.install(cookie(), cookie('host', 'fixture-host', hostOnly=True, path='/'))
 

@@ -12,6 +12,7 @@ public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, W
     private let accounts: SiteAccounts
     private let site: AccountSite
     private var operation: AccountOperation?
+    private var verification: Task<AccountChange, Never>?
 
     public init(accounts: SiteAccounts, site: AccountSite) {
         self.accounts = accounts
@@ -99,13 +100,17 @@ public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, W
                                  secure: cookie.isSecure, hostOnly: !domain.hasPrefix("."),
                                  expires: cookie.expiresDate?.timeIntervalSince1970)
         }
-        let change = await accounts.complete(operation, cookies: candidate)
+        let check = Task { await accounts.complete(operation, cookies: candidate) }
+        verification = check
+        let change = await check.value
+        verification = nil
         guard state == .verifying else { return .stale }
         await cancel()
         return change
     }
 
     public func cancel() async {
+        verification?.cancel()
         state = .closed
         await clear()
     }
@@ -172,10 +177,14 @@ public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, W
     }
 
     public func webViewDidClose(_ webView: WKWebView) {
-        restrict()
+        guard view === webView else { return }
+        // Synchronously retire a pending verifier before asynchronous WebKit cleanup.
+        verification?.cancel()
+        state = .closed
+        Task { await clear() }
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        restrict()
+        webViewDidClose(webView)
     }
 }

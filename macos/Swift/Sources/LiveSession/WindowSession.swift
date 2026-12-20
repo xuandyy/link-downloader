@@ -335,7 +335,7 @@ public final class WindowSession: ObservableObject {
     private func resolveAccount(_ url: String) {
         guard accountsUnlocked, useLogin, let host = URL(string: url)?.host,
               let site = AccountSite.forHost(host), let state = accountStates[site],
-              state != .signedOut, state != .clearFailed else { begin(url); return }
+              state != .signedOut, state != .clearFailed, state != .clearUnrecorded else { begin(url); return }
         guard supportsGrants else {
             notice = "引擎不支持登录，请关闭使用登录后匿名解析。"
             return

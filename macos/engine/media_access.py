@@ -109,7 +109,7 @@ class Access:
         return cookies
 
     def authorize(self, request):
-        cookies = self.guard(request.url, *request.headers.values(), request.body or '')
+        self.guard(request.url, *request.headers.values(), request.body or '')
         target = urlsplit(request.url)
         if target.scheme != 'https' and self.site != 'loopback':
             return False
@@ -118,10 +118,14 @@ class Access:
         if (re.search(r'(?i)%(?:2f|5c|25)', target.path)
                 or any(segment in ('.', '..') for segment in target.path.split('/'))):
             return False
-        pairs = [f'{c.name}={c.value}' for c in cookies if c.matches(target)]
-        if pairs:
-            request.headers['Cookie'] = '; '.join(pairs)
-        return bool(pairs)
+        # Validation may be slow. Serialize only the final grant check and
+        # header assignment with revoke(), never the request or response I/O.
+        with self.store.lock:
+            cookies = self.store.current_cookies(self)
+            pairs = [f'{c.name}={c.value}' for c in cookies if c.matches(target)]
+            if pairs:
+                request.headers['Cookie'] = '; '.join(pairs)
+            return bool(pairs)
 
 
 class AccessStore:
@@ -197,7 +201,11 @@ class AccessStore:
 
     def cookies(self, access):
         with self.lock:
-            current, cookies = self.current.get(access.site, (None, None))
-            if access is not current:
-                raise MediaError('access_expired')
-            return self._valid(access.site, cookies)
+            return self.current_cookies(access)
+
+    def current_cookies(self, access):
+        # Requires self.lock.
+        current, cookies = self.current.get(access.site, (None, None))
+        if access is not current:
+            raise MediaError('access_expired')
+        return self._valid(access.site, cookies)

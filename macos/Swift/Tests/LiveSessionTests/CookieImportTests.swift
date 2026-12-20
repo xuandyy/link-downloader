@@ -127,3 +127,19 @@ extension CookieImportTests {
         XCTAssertEqual(AccountSite.bilibili.usable([key] + extra.dropLast(), now: 0)?.count, 256)
     }
 }
+
+extension CookieImportTests {
+    func testEncodedFrameBudgetIsEnforcedBeforeOverwritingAUsableLogin() async throws {
+        let a = accounts
+        let original = await a.begin(.bilibili)
+        let saved = await a.complete(try XCTUnwrap(original), cookies: [fixtureCookie("valid")])
+        XCTAssertEqual(saved, .saved)
+        // JSON escapes each double quote, so raw size is comfortably below the frame limit.
+        let escaped = String(repeating: "\"", count: 132000)
+        let renewal = await a.begin(.bilibili)
+        let invalid = await a.complete(try XCTUnwrap(renewal), cookies: [fixtureCookie(escaped)])
+        XCTAssertEqual(invalid, .invalid)
+        let value = await a.authorization(.bilibili)
+        XCTAssertTrue(value?.cookies.first?.value == "valid")
+    }
+}

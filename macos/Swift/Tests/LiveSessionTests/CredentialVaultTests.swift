@@ -142,3 +142,103 @@ extension CredentialVaultTests {
         XCTAssertEqual(state, .empty)
     }
 }
+
+extension CredentialVaultTests {
+    func testCanonicalUnicodeAndSignificantSpacesUseTheSameConfirmationAndUnlockRules() throws {
+        let vault = PassphraseVault(directory: directory)
+        let composed = "  虚构测试口令包含重音字符é  "
+        let decomposed = composed.decomposedStringWithCanonicalMapping
+        try vault.create(passphrase: composed, confirmation: decomposed)
+        vault.lock()
+        try vault.unlock(passphrase: decomposed)
+        XCTAssertEqual(vault.lockState, .unlocked)
+        vault.lock()
+        XCTAssertThrowsError(try vault.unlock(passphrase: composed.trimmingCharacters(in: .whitespaces)))
+    }
+
+    func testFailedLogoutWarnsWhenRevocationCannotSurviveRestart() async throws {
+        let accounts = SiteAccounts(directory: directory)
+        try await accounts.create(passphrase: phrase, confirmation: phrase)
+        let operation = await accounts.begin(.bilibili)
+        let saved = await accounts.complete(try XCTUnwrap(operation), cookies: [fixtureCookie("fixture")])
+        XCTAssertEqual(saved, .saved)
+        XCTAssertEqual(chmod(directory.path, 0o500), 0)
+        defer { chmod(directory.path, 0o700) }
+        let outcome = await accounts.logout(.bilibili)
+        XCTAssertEqual(outcome, .clearUnrecorded)
+        let current = await accounts.authorization(.bilibili)
+        XCTAssertNil(current)
+        let status = await accounts.status(.bilibili)
+        XCTAssertEqual(status, .clearUnrecorded)
+        XCTAssertEqual(chmod(directory.path, 0o700), 0)
+        let restart = SiteAccounts(directory: directory)
+        try await restart.unlock(passphrase: phrase)
+        let residual = await restart.status(.bilibili)
+        XCTAssertEqual(residual, .pending)
+        let retried = await accounts.logout(.bilibili)
+        XCTAssertEqual(retried, .signedOut)
+        let reopened = SiteAccounts(directory: directory)
+        try await reopened.unlock(passphrase: phrase)
+        let absent = await reopened.status(.bilibili)
+        XCTAssertEqual(absent, .signedOut)
+    }
+}
+
+extension CredentialVaultTests {
+    func testDirectorySwapDuringLogoutDoesNotReenableOldCredentialsOnRestoration() async throws {
+        let accounts = SiteAccounts(directory: directory)
+        try await accounts.create(passphrase: phrase, confirmation: phrase)
+        let operation = await accounts.begin(.bilibili)
+        let saved = await accounts.complete(try XCTUnwrap(operation), cookies: [fixtureCookie("fixture")])
+        XCTAssertEqual(saved, .saved)
+        let parked = root.appending(component: "parked")
+        try FileManager.default.moveItem(at: directory, to: parked)
+        let result = await accounts.logout(.bilibili)
+        XCTAssertEqual(result, .clearUnrecorded)
+        try FileManager.default.moveItem(at: parked, to: directory)
+        let authorization = await accounts.authorization(.bilibili)
+        XCTAssertNil(authorization)
+        let status = await accounts.status(.bilibili)
+        XCTAssertEqual(status, .clearUnrecorded)
+        let retried = await accounts.logout(.bilibili)
+        XCTAssertEqual(retried, .signedOut)
+    }
+}
+
+extension CredentialVaultTests {
+    func testFailedRecheckWritePermanentlyRevokesBothExpiredAndSwitchedIdentity() async throws {
+        for changed in [false, true] {
+            let accounts = SiteAccounts(directory: directory, verify: { _, cookies in
+                .valid(identity: "original")
+            })
+            try await accounts.create(passphrase: phrase, confirmation: phrase)
+            let operation = await accounts.begin(.bilibili)
+            let saved = await accounts.complete(try XCTUnwrap(operation), cookies: [fixtureCookie("fixture")])
+            XCTAssertEqual(saved, .saved)
+            await accounts.lock()
+            let second = SiteAccounts(directory: directory, verify: { _, _ in
+                changed ? .valid(identity: "changed") : .expired
+            })
+            try await second.unlock(passphrase: phrase)
+            let before = await second.authorization(.bilibili)
+            XCTAssertNotNil(before)
+            let fd = open(directory.path, O_RDONLY | O_DIRECTORY)
+            defer { close(fd) }
+            XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+            let state = await second.recheck(.bilibili)
+            XCTAssertEqual(state, .clearFailed)
+            XCTAssertEqual(flock(fd, LOCK_UN), 0)
+            await second.lock()
+            try await second.unlock(passphrase: phrase)
+            let after = await second.authorization(.bilibili)
+            XCTAssertNil(after)
+            let third = SiteAccounts(directory: directory)
+            try await third.unlock(passphrase: phrase)
+            let restarted = await third.authorization(.bilibili)
+            XCTAssertNil(restarted)
+            let cleared = await third.logout(.bilibili)
+            XCTAssertEqual(cleared, .signedOut)
+            try await third.reset()
+        }
+    }
+}
