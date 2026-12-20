@@ -121,6 +121,15 @@ extension SiteLoginTests {
     }
 
     func testCancelRetiresPendingVerification() async throws {
+        try await pendingVerification { browser, _ in await browser.cancel() }
+    }
+
+    func testClosingDuringVerificationNeverCommits() async throws {
+        try await pendingVerification { browser, page in browser.webViewDidClose(page) }
+        try await pendingVerification { browser, page in browser.webViewWebContentProcessDidTerminate(page) }
+    }
+
+    private func pendingVerification(_ stop: (WebLogin, WKWebView) async -> Void) async throws {
         let vault = LoginVault()
         let started = expectation(description: "verification started")
         let (events, release) = AsyncStream<Void>.makeStream()
@@ -133,7 +142,7 @@ extension SiteLoginTests {
         try await setCookie(browser)
         let pending = Task { await browser.confirm() }
         await fulfillment(of: [started], timeout: 5)
-        await browser.cancel()
+        await stop(browser, try XCTUnwrap(browser.view))
         release.finish()
         let change = await pending.value
         XCTAssertEqual(change, .stale)
