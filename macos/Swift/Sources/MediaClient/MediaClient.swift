@@ -7,13 +7,32 @@ public enum ClientError: Error {
 
 public struct MediaClient {
     let root: URL
-    public init(root: URL) { self.root = root }
+    let library: URL?
+    let allowLoopbackSamples: Bool
+
+    public init(root: URL, library: URL? = nil, allowLoopbackSamples: Bool = false) {
+        self.root = root
+        self.library = library
+        self.allowLoopbackSamples = allowLoopbackSamples
+    }
 
     public func run(input: FileHandle, emit: (Data) throws -> Void) throws {
         let engine = Process()
         let commands = Pipe(), replies = Pipe(), errors = Pipe()
         engine.executableURL = root.appendingPathComponent(".venv-macos/bin/python")
         engine.arguments = ["-I", "-B", root.appendingPathComponent("macos/engine/media_engine.py").path]
+        if let library {
+            // Foundation may shorten /private/var to /var. Canonicalize only the
+            // trusted parent. Python must reject a symlink at the library itself.
+            let parent = library.deletingLastPathComponent()
+            guard library.isFileURL, let resolved = realpath(parent.path, nil) else {
+                throw ClientError.invalidMessage
+            }
+            defer { free(resolved) }
+            let path = String(cString: resolved) + "/" + library.lastPathComponent
+            engine.arguments?.append(contentsOf: ["--library", path])
+            if allowLoopbackSamples { engine.arguments?.append("--allow-loopback-samples") }
+        }
         engine.currentDirectoryURL = root
         engine.standardInput = commands
         engine.standardOutput = replies
@@ -151,6 +170,8 @@ public struct MediaClient {
         var shutdown: Data?
         var canSend: Bool { awaiting == nil && shutdown == nil }
         private var handshake = true
+        private var supportsJobs = false
+        private var openedLibrary = false
         private var parseID: Int?
         private var items = 0
         private var downloads = Set<String>()
@@ -206,10 +227,18 @@ public struct MediaClient {
             }
             switch request.method {
             case "hello":
-                guard try decoder.decode(Reply<Hello>.self, from: line).result.major == 1 else {
+                let hello = try decoder.decode(Reply<Hello>.self, from: line).result
+                guard hello.major == 1, hello.credentials != true else {
                     throw ClientError.invalidMessage
                 }
+                supportsJobs = hello.capabilities.contains("jobsV1") && hello.credentials == false
                 handshake = false
+            case "openLibrary", "settings":
+                guard supportsJobs, openedLibrary == (request.method == "settings") else {
+                    throw ClientError.invalidMessage
+                }
+                _ = try decoder.decode(Reply<LibrarySettings>.self, from: line)
+                openedLibrary = true
             case "resolve":
                 let url = try decoder.decode(Reply<Resolved>.self, from: line).result.url
                 guard !url.isEmpty else { throw ClientError.invalidMessage }
@@ -274,6 +303,7 @@ public struct MediaClient {
     private struct Hello: Decodable {
         let major: Int
         let capabilities: [String]
+        let credentials: Bool?
     }
 
     private struct Reply<Value: Decodable>: Decodable {

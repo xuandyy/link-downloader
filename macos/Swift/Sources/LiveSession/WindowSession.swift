@@ -64,15 +64,27 @@ public final class WindowSession: ObservableObject {
     var requestIDToTask: [Int: UUID] = [:]
     var cancellations: [Int: (UUID, DownloadStatus)] = [:]
     var engineTasks: [String: UUID] = [:]
-    var defaultFolder: URL?
+    let defaultFolder: URL
+    let library: URL?
+    let allowLoopbackSamples: Bool
+    var preferences: LibrarySettings?
+    var settingsRequest: Int?
+    var refreshingSettings = false
+    var startupError: String?
+    var chosenDirectory: DirectoryIdentity?
+    @Published public internal(set) var savingSettings = false
+    @Published public internal(set) var settingsMessage = ""
     var presentFile: (URL, Bool) -> Bool = WindowSession.showFile
     var checkingFiles: [UUID: Task<Bool, Never>] = [:]
     let root: URL
-    public init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil) {
+    public init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil,
+                library: URL? = nil, allowLoopbackSamples: Bool = false) {
+        self.library = library
+        self.allowLoopbackSamples = allowLoopbackSamples
         self.root = root
         let url = directory ?? (downloadsFolder ?? URL.downloadsDirectory)
             .appendingPathComponent("链接解析下载器", isDirectory: true)
-        defaultFolder = directory == nil ? url : nil
+        defaultFolder = url
         self.directory = url
     }
 
@@ -93,7 +105,8 @@ public final class WindowSession: ObservableObject {
         notice = "正在启动媒体引擎…"
         let engine = EngineConnection()
         connection = engine
-        engine.run(root: root) { [weak self] line in
+        startupError = nil
+        engine.run(root: root, library: library, allowLoopbackSamples: allowLoopbackSamples) { [weak self] line in
             guard let self, self.connection === engine else { return }
             if let line { self.receive(line) }
             else { self.stopped() }
@@ -133,7 +146,9 @@ public final class WindowSession: ObservableObject {
             reportDownload(tasks[i])
         }
         disconnected = closing.isEmpty
-        if disconnected { notice = "媒体引擎已断开，请检查环境后重启引擎。" }
+        savingSettings = false
+        settingsRequest = nil
+        if disconnected { notice = startupError ?? "媒体引擎已断开，请检查环境后重启引擎。" }
         let callbacks = closing
         closing.removeAll()
         callbacks.forEach { $0() }
@@ -150,7 +165,7 @@ public final class WindowSession: ObservableObject {
         return true
     }
 
-    func request(_ method: String, _ params: [String: String]) -> Int? {
+    func request(_ method: String, _ params: [String: Any]) -> Int? {
         let id = nextID()
         let data = try? JSONSerialization.data(withJSONObject: ["method": method, "params": params, "id": id])
         return send(data) ? id : nil
@@ -242,8 +257,24 @@ public final class WindowSession: ObservableObject {
         } else if let id, id == resolveID {
             resolved(frame)
         } else if id == 17, frame["event"] == nil, closing.isEmpty {
-            ready = true
-            notice = ""
+            guard library != nil else { ready = true; notice = ""; return }
+            let hello = frame["result"] as? [String: Any]
+            guard let capabilities = hello?["capabilities"] as? [String],
+                  capabilities.contains("jobsV1"), hello?["credentials"] as? Bool == false else {
+                startupError = "媒体引擎版本不支持任务资料，请换用完整的应用副本。"
+                connection?.finish()
+                return
+            }
+            notice = "正在读取任务资料…"
+            connection?.write(Data(#"{"id":18,"method":"openLibrary","params":{}}"#.utf8))
+        } else if let id, id == 18 || id == settingsRequest, closing.isEmpty {
+            let error = (frame["error"] as? [String: Any])?["code"] as? String
+            if id == 18, let error {
+                startupError = advice(error)
+                connection?.finish()
+                return
+            }
+            receiveSettings(data, error: error, opening: id == 18)
         } else if let id, id == parseID, let event = try? JSONDecoder().decode(ParseEvent.self, from: data) {
             switch event {
             case .accepted: break

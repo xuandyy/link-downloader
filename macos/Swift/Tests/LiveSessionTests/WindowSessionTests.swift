@@ -8,7 +8,8 @@ final class WindowSessionTests: XCTestCase {
     // Exercise the same MediaClient, pipes and observable state as the window.
     // Only the remote end is scripted to reproduce event order and faults.
     @MainActor
-    func session(_ commands: String = "") async throws -> WindowSession {
+    func session(_ commands: String = "", persistent: Bool = false,
+                 startupFailure: Bool = false, capability: Bool = true) async throws -> WindowSession {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: folder.appendingPathComponent("macos/engine"), withIntermediateDirectories: true)
@@ -25,7 +26,8 @@ final class WindowSessionTests: XCTestCase {
             req = json.loads(line)
             id, method, p = req['id'], req['method'], req['params']
             if method == 'hello':
-                send(id=id, result=dict(major=1, capabilities=[]))
+                send(id=id, result=dict(major=1, capabilities=['jobsV1'] if \(capability && persistent ? "True" : "False") else [],
+                                     credentials=False))
             elif method == 'shutdown':
                 for task in active:
                     send(event='task', taskId=task, status='failed', code='interrupted')
@@ -57,14 +59,16 @@ final class WindowSessionTests: XCTestCase {
                 \(commands.replacingOccurrences(of: "\n", with: "\n        "))
         """
         try script.write(to: folder.appendingPathComponent("macos/engine/media_engine.py"), atomically: true, encoding: .utf8)
-        let session = WindowSession(root: folder, downloadsFolder: folder)
+        let session = WindowSession(root: folder, downloadsFolder: folder,
+                                    library: persistent ? folder.appendingPathComponent("library") : nil,
+                                    allowLoopbackSamples: persistent)
         addTeardownBlock {
             await withCheckedContinuation { continuation in
                 Task { @MainActor in session.shutdown { continuation.resume() } }
             }
         }
         session.start()
-        try await waitFor { session.ready }
+        try await waitFor { startupFailure ? session.disconnected : session.ready }
         return session
     }
 

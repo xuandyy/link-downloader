@@ -61,8 +61,8 @@ private struct Metrics: Decodable {
 }
 
 extension WindowSession {
-    func prepare(_ url: URL) -> DirectoryIdentity? {
-        if defaultFolder == url {
+    func prepare(_ url: URL, selecting: Bool = false) -> DirectoryIdentity? {
+        if !selecting, defaultFolder == url, chosenDirectory == nil {
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         }
         var info = stat()
@@ -71,18 +71,27 @@ extension WindowSession {
             notice = "保存目录不可用，请检查权限或另选可写目录。"
             return nil
         }
-        defaultFolder = nil
-        return DirectoryIdentity(device: info.st_dev, inode: info.st_ino)
+        let identity = DirectoryIdentity(device: info.st_dev, inode: info.st_ino)
+        if !selecting, directory == url {
+            if let chosenDirectory, identity != chosenDirectory {
+                notice = "保存目录已被替换，请重新选择目录。"
+                return nil
+            }
+            chosenDirectory = identity
+        }
+        return identity
     }
 
     public func changeDirectory(_ url: URL) {
-        guard prepare(url) != nil else { return }
+        guard let identity = prepare(url, selecting: true) else { settingsMessage = notice; return }
+        if library != nil { saveDirectory(url, identity: identity); return }
         directory = url
+        chosenDirectory = identity
         notice = "已切换保存目录，已提交任务的位置保持不变。"
     }
 
     public func openDirectory() {
-        if prepare(directory) != nil, !NSWorkspace.shared.open(directory) {
+        if ready, prepare(directory) != nil, !NSWorkspace.shared.open(directory) {
             notice = "无法打开保存目录，请检查路径和访问权限。"
         }
     }
@@ -156,7 +165,7 @@ extension WindowSession {
     }
 
     public func canDownload(_ card: ResultCard) -> Bool {
-        guard ready, cards.contains(where: { $0.id == card.id && !$0.expired }) else { return false }
+        guard ready, !savingSettings, cards.contains(where: { $0.id == card.id && !$0.expired }) else { return false }
         guard let last = latest(card) else { return true }
         return !last.active && last.status != .unknown && last.status != .failed
     }
@@ -188,7 +197,7 @@ extension WindowSession {
         }
         card.formatID = task.formatID
         let folder = directory ?? task.directory
-        guard latest(card)?.id == task.id, let identity = prepare(folder) else { return }
+        guard latest(card)?.id == task.id, let identity = prepare(folder, selecting: directory != nil) else { return }
         guard directory != nil || identity == task.directoryIdentity else {
             notice = "原保存目录已被替换，请使用「换目录重试」重新选择。"
             return
@@ -310,6 +319,11 @@ extension WindowSession {
 
     func advice(_ code: String) -> String {
         switch code {
+        case "library_busy": return "另一个实例正在使用资料库，请先退出它，再重启引擎。"
+        case "library_newer": return "资料库版本较新，请使用新版应用打开。"
+        case "library_invalid": return "无法安全读取资料库，请保留原件并检查目录和数据。"
+        case "library_write": return "未能保存资料，请检查可用空间和目录权限后重试。"
+        case "stale_version": return "记录已有更改，请刷新后再试。"
         case "invalid_selection": return "选择已失效，请重新解析，确认格式后再下载。"
         case "proxy_failed": return "经代理的请求失败，请检查系统代理与网络连接后重试。"
         case "proxy_unsupported": return "暂不支持当前代理，请检查系统的 HTTP 和 HTTPS 代理配置。"

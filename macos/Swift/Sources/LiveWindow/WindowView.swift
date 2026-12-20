@@ -35,6 +35,9 @@ struct WindowView: View {
         .foregroundColor(.ink)
         .buttonStyle(.plain)
         .background(Color.page)
+        .sheet(isPresented: $navigation.settings) {
+            SettingsView(session: session)
+        }
         .onChange(of: session.duplicate?.id) { _ in
             if let task = session.duplicate { askAboutDuplicate(task) }
         }
@@ -62,7 +65,7 @@ struct WindowView: View {
                         Label("全部下载", systemImage: "arrow.down.to.line")
                     }
                     .buttonStyle(DownloadButtonStyle())
-                    .disabled(!session.ready)
+                    .disabled(!session.ready || session.savingSettings)
                     .help("按各卡当前选择下载，跳过已提交或需要单独处理的项目")
                 }
             }
@@ -162,6 +165,11 @@ struct WindowView: View {
                 }
             }
             Spacer(minLength: 12)
+            Button { navigation.settings = true } label: {
+                Label("设置", systemImage: "gearshape")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10).contentShape(Rectangle())
+            }.help("设置 ⌘,")
             Button(action: session.openDirectory) {
                 Label("打开下载文件夹", systemImage: "folder")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -270,7 +278,8 @@ struct WindowView: View {
                 .help("打开 " + session.directory.path)
                 Spacer()
                 Button("更换目录…") { chooseFolder(session.changeDirectory) }
-                    .help("仅影响本次会话后续新建的下载")
+                    .disabled(!session.ready || session.savingSettings)
+                    .help("更改默认位置，仅影响之后新建的下载")
             }
             .foregroundColor(.detail).padding(.horizontal, 10)
         }
@@ -302,7 +311,7 @@ func chooseFolder(retry: Bool = false, _ select: @escaping (URL) -> Void) {
     panel.canChooseFiles = false
     panel.canCreateDirectories = true
     panel.prompt = retry ? "在这里重试" : "选择目录"
-    panel.message = retry ? "仅本次重试改用所选目录。" : "已开始的下载仍保存到原目录。"
+    panel.message = retry ? "仅本次重试改用所选目录。" : "设为默认保存位置，已提交的任务仍保存到原目录。"
     panel.beginSheetModal(for: window) { response in
         if response == .OK, let url = panel.url { select(url) }
     }
