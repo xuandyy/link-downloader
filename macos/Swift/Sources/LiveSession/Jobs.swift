@@ -78,3 +78,36 @@ extension WindowSession {
         if let existing { tasks[existing] = task } else { tasks.append(task) }
     }
 }
+
+extension WindowSession {
+    public func openOriginalDirectory(_ task: DownloadTask) {
+        var info = stat()
+        guard lstat(task.directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              DirectoryIdentity(device: info.st_dev, inode: info.st_ino) == task.directoryIdentity else {
+            notice = "原保存目录已被替换或不可访问，请先核对位置。"
+            return
+        }
+        if !presentFile(task.directory, false) { notice = "无法打开原保存目录。" }
+    }
+
+    public func reconcile(_ task: DownloadTask) {
+        guard task.status == .unknown else { return }
+        startAttempt(task, method: "reconcile")
+    }
+
+    func startAttempt(_ task: DownloadTask, method: String, options: [String: Any] = [:]) {
+        guard let job = task.jobID, let i = tasks.firstIndex(where: {
+            $0.id == task.id && $0.version == task.version && $0.status == task.status && !$0.active
+        }) else { return }
+        var fields = options
+        fields["jobId"] = job
+        fields["version"] = task.version
+        guard let id = request(method, fields) else { return }
+        requestIDToTask[id] = task.id
+        pendingAttempts[id] = tasks[i]
+        tasks[i].status = .submitting
+        tasks[i].reconciling = method == "reconcile"
+        tasks[i].message = ""
+        tasks[i].stage = nil
+    }
+}

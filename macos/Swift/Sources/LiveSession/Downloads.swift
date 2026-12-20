@@ -147,6 +147,7 @@ extension WindowSession {
             NSWorkspace.shared.activateFileViewerSelecting([file])
             return true
         }
+        if file.hasDirectoryPath { return NSWorkspace.shared.open(file) }
         guard let type = UTType(filenameExtension: file.pathExtension),
               type.conforms(to: .audiovisualContent) else { return false }
         return NSWorkspace.shared.open(file)
@@ -155,7 +156,9 @@ extension WindowSession {
     public func cancel(_ task: DownloadTask) {
         guard let i = tasks.firstIndex(where: { $0.id == task.id && $0.canCancel }),
               let engineID = engineTasks.first(where: { $0.value == task.id })?.key,
-              let requestID = request("cancel", ["taskId": engineID]) else { return }
+              let requestID = request("cancel", tasks[i].jobID.map {
+                  ["taskId": engineID, "jobId": $0, "version": tasks[i].version]
+              } ?? ["taskId": engineID]) else { return }
         cancellations[requestID] = (task.id, tasks[i].status)
         tasks[i].status = .cancelling
     }
@@ -241,6 +244,16 @@ extension WindowSession {
         case let .accepted(id, taskID):
             guard let key = requestIDToTask.removeValue(forKey: id),
                   let i = tasks.firstIndex(where: { $0.id == key }) else { return }
+            if let previous = pendingAttempts.removeValue(forKey: id) {
+                guard let attempt = try? JSONDecoder().decode(JobAttempt.Reply.self, from: data).result,
+                      attempt.jobId == previous.jobID, attempt.version > previous.version,
+                      tasks[i].version == previous.version else {
+                    tasks[i].status = .unknown
+                    tasks[i].message = advice("unknown_outcome")
+                    refreshJobs()
+                    return
+                }
+            }
             batch?.resolve(id, rejection: nil)
             engineTasks[taskID] = key
             if library != nil, let attempt = try? JSONDecoder().decode(JobAttempt.Reply.self, from: data).result {
@@ -284,6 +297,7 @@ extension WindowSession {
             let file = URL(fileURLWithPath: path)
             var task = tasks[i]
             task.status = .delivered
+            task.reconciling = false
             task.path = path
             if file.deletingLastPathComponent().path == task.directory.path {
                 // Never adopt a same-name replacement while this frame waits for the main thread.
@@ -302,7 +316,7 @@ extension WindowSession {
         case let .failed(taskID, code), let .cancelled(taskID, code):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
-            if case .cancelled = event, code == nil {
+            if case .cancelled = event, code == nil, !tasks[i].reconciling {
                 tasks[i].status = .cancelled
                 reportDownload(tasks[i])
             } else {
@@ -319,13 +333,20 @@ extension WindowSession {
     private func rejected(_ id: Int, _ code: String) {
         guard let key = requestIDToTask.removeValue(forKey: id),
               let i = tasks.firstIndex(where: { $0.id == key }) else { return }
+        if let previous = pendingAttempts.removeValue(forKey: id) {
+            if tasks[i].version == previous.version { tasks[i] = previous }
+            notice = advice(code)
+            if code == "stale_version" { refreshJobs() }
+            return
+        }
         batch?.resolve(id, rejection: advice(code))
         failure(i, code, rejected: true)
     }
 
     private func failure(_ i: Int, _ code: String, rejected: Bool, detail: String? = nil) {
-        let code = detail == "unknown" ? "unknown_outcome" : code
         var task = tasks[i]
+        let code = task.reconciling || detail == "unknown" ? "unknown_outcome" : code
+        task.reconciling = false
         task.status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
         task.message = (rejected ? "未受理。" : "") + advice(code, detail: detail)
         // A failure may arrive after the original selection was cleared or expired.
