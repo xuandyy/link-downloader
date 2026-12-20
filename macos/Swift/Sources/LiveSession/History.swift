@@ -94,6 +94,8 @@ extension WindowSession {
         item.version = record.version
         item.receipt = receipt
         item.sha256 = digest
+        item.subtitles = record.subtitles ?? false
+        item.subtitleResults = record.subtitleResults ?? []
         item.path = path
         item.status = .delivered
         if let gaps = record.missingFragments, gaps > 0 {

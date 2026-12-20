@@ -59,6 +59,8 @@ public struct DownloadTask: Identifiable {
         return [.accepted, .downloading, .processing].contains(status) && stage != "saving"
     }
     public var active: Bool { [.submitting, .accepted, .downloading, .processing, .pausing, .cancelling].contains(status) }
+    public internal(set) var subtitles = false
+    public internal(set) var subtitleResults: [SubtitleResult] = []
     var receipt: FileIdentity?
     var sha256: Data?
     public internal(set) var canRetry = false
@@ -66,6 +68,8 @@ public struct DownloadTask: Identifiable {
 
 @MainActor
 public final class WindowSession: ObservableObject {
+    @Published public var saveSubtitles = false
+    @Published public private(set) var supportsSubtitles = false
     @Published public var input = ""
     @Published public var duplicate: DownloadTask?
     @Published public internal(set) var directory: URL
@@ -141,6 +145,7 @@ public final class WindowSession: ObservableObject {
         guard connection == nil else { return }
         disconnected = false
         notice = "正在启动媒体引擎…"
+        supportsSubtitles = false
         let engine = EngineConnection()
         connection = engine
         startupError = nil
@@ -344,6 +349,7 @@ public final class WindowSession: ObservableObject {
                 connection?.finish()
                 return
             }
+            supportsSubtitles = capabilities.contains("subtitlesV1")
             notice = "正在读取任务资料…"
             connection?.write(Data(#"{"id":18,"method":"openLibrary","params":{}}"#.utf8))
         } else if let id, id == 18 || id == settingsRequest, closing.isEmpty {

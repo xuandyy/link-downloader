@@ -272,6 +272,11 @@ struct WindowView: View {
                 HStack {
                     Text("回车解析 · Shift + 回车换行").foregroundColor(.hint).font(.callout)
                     Spacer()
+                    if session.supportsSubtitles {
+                        Toggle("外挂字幕", isOn: $session.saveSubtitles)
+                            .toggleStyle(.checkbox)
+                            .help("新视频任务另存 SRT，优先中文和原语言。仅音频不下载字幕。")
+                    }
                     Button(action: submit) {
                         HStack(spacing: 9) {
                             Text(session.parsing ? "解析中" : "解析")

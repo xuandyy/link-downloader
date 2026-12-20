@@ -29,6 +29,10 @@ def prepare(samples):
         '-c:a', 'aac', '-f', 'hls', '-hls_time', '1', '-hls_playlist_type', 'vod', 'sample.m3u8',
     ], cwd=root, check=True, timeout=15)
     (root / 'sample2.ts').rename(root / 'withheld.ts')
+    (root / 'zh.vtt').write_text('WEBVTT\n\n00:00:00.150 --> 00:00:00.900\n你好\n')
+    (root / 'captions.html').write_text(
+        '<title>字幕示例</title><video controls><source src="/clip.mp4" type="video/mp4">'
+        '<track kind="subtitles" srclang="zh" src="/zh.vtt"></video>')
     (root / 'multi.html').write_text(
         '<title>Two films</title><video poster="/poster.png" src="/clip.mp4"></video>'
         '<video src="/other.mp4"></video>')
@@ -93,7 +97,7 @@ def main():
             (work / 'port.tmp').write_text(str(samples.port))
             (work / 'port.tmp').rename(work / 'port')
         else:
-            for page in ['multi.html', 'manifest.mpd', 'slow.mp4', 'sample.m3u8']:
+            for page in ['multi.html', 'captions.html', 'manifest.mpd', 'slow.mp4', 'sample.m3u8']:
                 print(samples.url(page), flush=True)
             print('输入 release 继续慢速样本，输入 quit 停止服务。', flush=True)
         for line in sys.stdin:
