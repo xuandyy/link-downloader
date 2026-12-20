@@ -250,14 +250,29 @@ class ToolShutdownTest(unittest.TestCase):
         from unittest.mock import patch
         from macos.engine.media_core import MediaError
         from macos.engine.media_process import ManagedTool
+
+        now = 100.0
+        probes = []
+
+        def monotonic():
+            return now
+
+        def sleep(delay):
+            nonlocal now
+            now = round(now + delay, 9)
+
         # A group number can be reused. Probe only, never signal another owner.
         def unconfirmed(group, sig):
             self.assertEqual(sig, 0)
+            probes.append(now)
             raise PermissionError()
 
-        start = time.monotonic()
         with patch.object(os, 'killpg', unconfirmed), self.assertRaisesRegex(MediaError, 'unknown_outcome'):
             with ManagedTool(['/usr/bin/false'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL) as tool:
+                             stderr=subprocess.DEVNULL, monotonic=monotonic, sleep=sleep) as tool:
                 self.assertNotEqual(tool.wait(3), 0)
-        self.assertLess(time.monotonic() - start, 4)
+        self.assertGreater(len(probes), 1)
+        self.assertEqual(probes[0], 100.0)
+        self.assertLess(probes[-2], 101.0)
+        self.assertEqual(probes[-1], 101.0)
+        self.assertEqual(now, 101.0)

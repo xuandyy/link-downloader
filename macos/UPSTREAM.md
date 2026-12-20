@@ -110,6 +110,12 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 
 同步时核对 [分段和读取](../pan/internal/engine/download.go)、[限速器](../pan/internal/engine/ratelimit.go)、探测和默认缓冲。若上游已稳定覆盖等价行为，验证后撤销本补丁。若产品改变末段等待策略，按新承诺重新推导边界。单独回退测试不影响应用或资料库，旧用例可能重新出现波动。
 
+### Python 测试服务器关闭轮询
+
+只改 [support.py](../tools/offline/support.py) 和 [test_app_update.py](../tools/test_app_update.py) 共 3 行测试代码，将本地 `ThreadingHTTPServer.serve_forever` 线程参数从 Python 默认的 `poll_interval=0.5` 改为 `args=(0.05,)`（与 [media_samples.py](tests/media_samples.py) 一致）。不改动 `app/` 产品代码，也不放宽任何测试断言，用以消除百余个离线和更新用例退出时累计的 `shutdown()` 轮询等待。
+
+验证方式为完整通过 [test_app_update.py](../tools/test_app_update.py) 与 [test_core_offline.py](../tools/test_core_offline.py)。上游同步时若上游已缩短 `poll_interval` 或重构对应测试服务器，直接撤除本补丁；否则继续保留为独立的最小共享补丁提交。
+
 ## 媒体引擎适配复核
 
 同步上游或升级 yt-dlp 后，即使 Git 无冲突，也要从[匿名环境](engine/media_core.py)和[下载适配器](engine/media_download.py)追踪实际调用。重点检查运行时替换的函数，用[真实 CLI](tests/test_media_cli.py)、[窗口联验](TESTING.md#真实窗口联验)和完整回归验证。上游提供等效保护时，先在候选上移除相应适配，复跑同组用例并通过后再集成。

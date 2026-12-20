@@ -49,8 +49,10 @@ class Stop(threading.Event):
 
 
 class Jobs:
-    def __init__(self, library):
+    def __init__(self, library, *, monotonic=time.monotonic, join=None):
         self.library = library
+        self._monotonic = monotonic
+        self._join = join
         self.checks = {}
         self.lock = threading.RLock()
         self.pending = {}
@@ -197,14 +199,16 @@ class Jobs:
         thread.start()
         return ref
 
-    def stop_checks(self):
+    def stop_checks(self, *, monotonic=None, join=None):
+        clock = monotonic or self._monotonic
+        await_thread = join or self._join or (lambda thread, timeout: thread.join(timeout))
         with self.lock:
             active = list(self.checks.values())
         for _, _, stop in active:
             stop.request('paused')
-        deadline = time.monotonic() + 3
+        deadline = clock() + 3
         for _, thread, _ in active:
-            thread.join(max(0, deadline - time.monotonic()))
+            await_thread(thread, max(0, deadline - clock()))
             if thread.is_alive():
                 raise TimeoutError('Inspection has not stopped')
 

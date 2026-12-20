@@ -77,7 +77,9 @@ def _stop_group(group, direct=None):
 class ManagedTool(subprocess.Popen):
     """One invocation with an independent cancellation and completion boundary."""
 
-    def __init__(self, args, *, pass_fds=(), **kwargs):
+    def __init__(self, args, *, pass_fds=(), monotonic=time.monotonic, sleep=time.sleep, **kwargs):
+        self._monotonic = monotonic
+        self._sleep = sleep
         # Only the engine owns the write end. Its death and explicit cancellation
         # both wake the invocation leader, even if the engine cannot run finally.
         control, sender = os.pipe()
@@ -101,7 +103,7 @@ class ManagedTool(subprocess.Popen):
         # Escalation may kill the group leader along with the command.
         # Once reaped, its PID is no longer ours. Only probe the group.
         if self.returncode:
-            deadline = time.monotonic() + 1
+            deadline = self._monotonic() + 1
             while True:
                 try:
                     os.killpg(self.pid, 0)
@@ -109,10 +111,10 @@ class ManagedTool(subprocess.Popen):
                     break
                 except PermissionError:
                     pass  # Darwin can report EPERM briefly while exiting.
-                if time.monotonic() >= deadline:
+                if self._monotonic() >= deadline:
                     from macos.engine.media_core import MediaError
                     raise MediaError('unknown_outcome')
-                time.sleep(.01)
+                self._sleep(.01)
 
 
 def _invoke(control, handles, command):

@@ -1,5 +1,5 @@
 import XCTest
-import MediaClient
+@testable import MediaClient
 
 final class MediaClientTests: XCTestCase {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -66,22 +66,144 @@ extension MediaClientTests {
 
     func testColdLaunchCanFinishAfterOrdinaryCommandDeadline() throws {
         // On a newly moved app the first import of native modules took 11.43 s.
-        let folder = try fixture("""
-        import time
-        input()
-        time.sleep(11)
-        print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
-        input()
-        print('{"id":23,"result":true}')
-        """)
-        let pipe = Pipe()
-        try pipe.fileHandleForWriting.close()
-        var ids = [Int]()
-        try MediaClient(root: folder).run(input: pipe.fileHandleForReading) { line in
-            let reply = try JSONSerialization.jsonObject(with: line) as! NSDictionary
-            ids.append(reply["id"] as! Int)
+        // 1) Initial hello succeeding at 11.43 s (above 10 s command deadline, below 30 s hello deadline) succeeds.
+        do {
+            let runtime = VirtualEngineRuntime()
+            runtime.scheduleInput(at: .zero, data: Data())
+            runtime.exitAfterEOF = .milliseconds(10)
+            runtime.onCommandReceived = { line, rt in
+                let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                switch frame?["method"] as? String {
+                case "hello":
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(11_430),
+                        data: Data(#"{"id":17,"result":{"major":1,"capabilities":[]}}"#.utf8) + Data([10])
+                    )
+                case "shutdown":
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(10),
+                        data: Data(#"{"id":23,"result":true}"#.utf8) + Data([10])
+                    )
+                    rt.scheduleOutput(at: rt.currentTime + .milliseconds(10), data: Data())
+                default:
+                    break
+                }
+            }
+            var ids = [Int]()
+            try MediaClient(root: root).run(using: runtime) { line in
+                let reply = try JSONSerialization.jsonObject(with: line) as! NSDictionary
+                ids.append(reply["id"] as! Int)
+            }
+            XCTAssertEqual(ids, [17, 23])
+            XCTAssertGreaterThanOrEqual(runtime.currentTime, .milliseconds(11_430))
+            XCTAssertLessThan(runtime.currentTime, .seconds(30))
+            XCTAssertTrue(runtime.closedCleanly)
+            XCTAssertFalse(runtime.terminated)
         }
-        XCTAssertEqual(ids, [17, 23])
+
+        // 2) Initial hello timing out past 30.0 s fails with disconnected and terminates the engine.
+        do {
+            let runtime = VirtualEngineRuntime()
+            runtime.onCommandReceived = { line, rt in
+                let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                if frame?["method"] as? String == "hello" {
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(30_010),
+                        data: Data(#"{"id":17,"result":{"major":1,"capabilities":[]}}"#.utf8) + Data([10])
+                    )
+                }
+            }
+            var emitted = [Data]()
+            XCTAssertThrowsError(try MediaClient(root: root).run(using: runtime) { emitted.append($0) }) { error in
+                XCTAssertEqual(error as? ClientError, .disconnected)
+            }
+            XCTAssertTrue(emitted.isEmpty)
+            XCTAssertEqual(runtime.currentTime, .seconds(30))
+            XCTAssertTrue(runtime.terminated)
+            XCTAssertFalse(runtime.closedCleanly)
+        }
+
+        // 3) Ordinary command after hello succeeds before 10.0 s (9.99 s) and fails past 10.0 s (10.01 s).
+        do {
+            let runtime = VirtualEngineRuntime()
+            runtime.scheduleInput(
+                at: .zero,
+                data: Data(#"{"id":42,"method":"resolve","params":{"url":"https://example.com"}}"#.utf8) + Data([10])
+            )
+            runtime.scheduleInput(at: .zero, data: Data())
+            runtime.exitAfterEOF = .milliseconds(10)
+            runtime.onCommandReceived = { line, rt in
+                let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                switch frame?["method"] as? String {
+                case "hello":
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(10),
+                        data: Data(#"{"id":17,"result":{"major":1,"capabilities":[]}}"#.utf8) + Data([10])
+                    )
+                case "resolve":
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(9_990),
+                        data: Data(#"{"id":42,"result":{"url":"https://example.com"}}"#.utf8) + Data([10])
+                    )
+                case "shutdown":
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(10),
+                        data: Data(#"{"id":23,"result":true}"#.utf8) + Data([10])
+                    )
+                    rt.scheduleOutput(at: rt.currentTime + .milliseconds(10), data: Data())
+                default:
+                    break
+                }
+            }
+            var ids = [Int]()
+            try MediaClient(root: root).run(using: runtime) { line in
+                let reply = try JSONSerialization.jsonObject(with: line) as! NSDictionary
+                ids.append(reply["id"] as! Int)
+            }
+            XCTAssertEqual(ids, [17, 42, 23])
+            XCTAssertTrue(runtime.closedCleanly)
+            XCTAssertFalse(runtime.terminated)
+        }
+
+        do {
+            let runtime = VirtualEngineRuntime()
+            runtime.scheduleInput(
+                at: .zero,
+                data: Data(#"{"id":42,"method":"resolve","params":{"url":"https://example.com"}}"#.utf8) + Data([10])
+            )
+            runtime.scheduleInput(at: .zero, data: Data())
+            var resolveSentAt: Duration?
+            runtime.onCommandReceived = { line, rt in
+                let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                switch frame?["method"] as? String {
+                case "hello":
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(10),
+                        data: Data(#"{"id":17,"result":{"major":1,"capabilities":[]}}"#.utf8) + Data([10])
+                    )
+                case "resolve":
+                    resolveSentAt = rt.currentTime
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(10_010),
+                        data: Data(#"{"id":42,"result":{"url":"https://example.com"}}"#.utf8) + Data([10])
+                    )
+                default:
+                    break
+                }
+            }
+            var ids = [Int]()
+            XCTAssertThrowsError(try MediaClient(root: root).run(using: runtime) { line in
+                let reply = try JSONSerialization.jsonObject(with: line) as! NSDictionary
+                ids.append(reply["id"] as! Int)
+            }) { error in
+                XCTAssertEqual(error as? ClientError, .disconnected)
+            }
+            XCTAssertEqual(ids, [17])
+            let sentAt = try XCTUnwrap(resolveSentAt)
+            XCTAssertEqual(runtime.currentTime - sentAt, .seconds(10))
+            XCTAssertTrue(runtime.terminated)
+            XCTAssertFalse(runtime.closedCleanly)
+        }
     }
 
     func testRejectsWrongAcknowledgement() throws {
@@ -167,18 +289,341 @@ extension MediaClientTests {
 
 extension MediaClientTests {
     func testAckRequiresActualExit() throws {
-        let folder = try fixture("""
-        import os, time
-        input()
-        print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
-        input()
-        print('{"id":23,"result":true}', flush=True)
-        os.close(1)
-        time.sleep(4)
-        """)
-        let pipe = Pipe()
-        try pipe.fileHandleForWriting.close()
-        XCTAssertThrowsError(try MediaClient(root: folder).run(input: pipe.fileHandleForReading) { _ in })
+        func makeRuntime(exitAfterEOF: Duration?, exitStatus: Int32 = 0) -> VirtualEngineRuntime {
+            let runtime = VirtualEngineRuntime()
+            runtime.scheduleInput(at: .zero, data: Data())
+            runtime.exitAfterEOF = exitAfterEOF
+            runtime.exitStatus = exitStatus
+            runtime.onCommandReceived = { line, rt in
+                let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                switch frame?["method"] as? String {
+                case "hello":
+                    rt.scheduleOutput(
+                        at: rt.currentTime,
+                        data: Data(#"{"id":17,"result":{"major":1,"capabilities":[]}}"#.utf8) + Data([10])
+                    )
+                case "shutdown":
+                    rt.scheduleOutput(
+                        at: rt.currentTime,
+                        data: Data(#"{"id":23,"result":true}"#.utf8) + Data([10])
+                    )
+                    rt.scheduleOutput(at: rt.currentTime, data: Data())
+                default:
+                    break
+                }
+            }
+            return runtime
+        }
+
+        // 1) Engine does not exit within 2.0 s after clean stdout EOF -> disconnect & kill without emitting ack.
+        do {
+            let runtime = makeRuntime(exitAfterEOF: .seconds(4))
+            var ids = [Int]()
+            XCTAssertThrowsError(try MediaClient(root: root).run(using: runtime) { line in
+                let reply = try JSONSerialization.jsonObject(with: line) as! NSDictionary
+                ids.append(reply["id"] as! Int)
+            }) { error in
+                XCTAssertEqual(error as? ClientError, .disconnected)
+            }
+            XCTAssertEqual(ids, [17])
+            XCTAssertEqual(runtime.exitWaitTimeouts, [.seconds(2)])
+            XCTAssertEqual(runtime.currentTime, .seconds(2))
+            XCTAssertTrue(runtime.terminated)
+            XCTAssertFalse(runtime.closedCleanly)
+        }
+
+        // 2) Engine exits cleanly (status 0) before 2.0 s -> succeeds and emits ack.
+        do {
+            let runtime = makeRuntime(exitAfterEOF: .milliseconds(1_990), exitStatus: 0)
+            var ids = [Int]()
+            try MediaClient(root: root).run(using: runtime) { line in
+                let reply = try JSONSerialization.jsonObject(with: line) as! NSDictionary
+                ids.append(reply["id"] as! Int)
+            }
+            XCTAssertEqual(ids, [17, 23])
+            XCTAssertEqual(runtime.exitWaitTimeouts, [.seconds(2)])
+            XCTAssertEqual(runtime.currentTime, .milliseconds(1_990))
+            XCTAssertTrue(runtime.closedCleanly)
+            XCTAssertFalse(runtime.terminated)
+        }
+
+        // 3) Engine exits with non-zero status before 2.0 s -> disconnect without emitting ack.
+        do {
+            let runtime = makeRuntime(exitAfterEOF: .milliseconds(100), exitStatus: 1)
+            var ids = [Int]()
+            XCTAssertThrowsError(try MediaClient(root: root).run(using: runtime) { line in
+                let reply = try JSONSerialization.jsonObject(with: line) as! NSDictionary
+                ids.append(reply["id"] as! Int)
+            }) { error in
+                XCTAssertEqual(error as? ClientError, .disconnected)
+            }
+            XCTAssertEqual(ids, [17])
+            XCTAssertTrue(runtime.terminated)
+            XCTAssertFalse(runtime.closedCleanly)
+        }
+    }
+
+    func testWriteTimeoutRequiresStalledBytes() throws {
+        let largePayload = Data(
+            (#"{"id":72,"method":"future","text":""# + String(repeating: "x", count: 524_288) + "\"}\n").utf8
+        )
+
+        // Case A: Stalled write with noisy stderr (every 0.2 s) and EAGAIN must not reset the 3.0 s deadline.
+        do {
+            let runtime = VirtualEngineRuntime()
+            runtime.writablePolicy = .stalled(eagainAt: [.milliseconds(1_500)])
+            runtime.scheduleInput(at: .zero, data: largePayload)
+            runtime.scheduleInput(at: .zero, data: Data())
+            for tick in 1...24 {
+                runtime.scheduleDiagnostics(at: .milliseconds(Int64(tick) * 200), data: Data("busy\n".utf8))
+            }
+            runtime.onCommandReceived = { line, rt in
+                let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                if frame?["method"] as? String == "hello" {
+                    rt.scheduleOutput(
+                        at: rt.currentTime,
+                        data: Data(#"{"id":17,"result":{"major":1,"capabilities":[]}}"#.utf8) + Data([10])
+                    )
+                }
+            }
+            var emitted = [Data]()
+            XCTAssertThrowsError(try MediaClient(root: root).run(using: runtime) { emitted.append($0) }) { error in
+                XCTAssertEqual(error as? ClientError, .disconnected)
+            }
+            XCTAssertEqual(runtime.currentTime, .seconds(3))
+            XCTAssertEqual(runtime.eagainCount, 1)
+            // Verify client stayed alive and drained stderr right up to the 3.0 s deadline, then stopped.
+            XCTAssertTrue(runtime.drainedDiagnostics.contains(where: { $0.time == .milliseconds(2_800) }))
+            XCTAssertTrue(runtime.drainedDiagnostics.allSatisfy { $0.time <= .seconds(3) })
+            XCTAssertEqual(emitted.count, 1)
+            for line in emitted {
+                XCTAssertFalse(String(decoding: line, as: UTF8.self).contains("busy"))
+            }
+            XCTAssertTrue(runtime.terminated)
+            XCTAssertFalse(runtime.closedCleanly)
+        }
+
+        // Case B: Partial writes (chunks every 0.5 s) reset the 3.0 s stall deadline across > 4.0 s total time.
+        do {
+            let runtime = VirtualEngineRuntime()
+            runtime.writablePolicy = .chunked(chunkSize: 65_536, interval: .milliseconds(500))
+            runtime.scheduleInput(at: .zero, data: largePayload)
+            runtime.scheduleInput(at: .zero, data: Data())
+            runtime.exitAfterEOF = .milliseconds(10)
+            var receivedLargeLength = 0
+            runtime.onCommandReceived = { line, rt in
+                let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                switch frame?["method"] as? String {
+                case "hello":
+                    rt.scheduleOutput(
+                        at: rt.currentTime,
+                        data: Data(#"{"id":17,"result":{"major":1,"capabilities":[]}}"#.utf8) + Data([10])
+                    )
+                case "future":
+                    receivedLargeLength = (frame?["text"] as? String)?.count ?? 0
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(100),
+                        data: Data(#"{"id":72,"error":{"code":"unknown_method"}}"#.utf8) + Data([10])
+                    )
+                case "shutdown":
+                    rt.scheduleOutput(
+                        at: rt.currentTime + .milliseconds(10),
+                        data: Data(#"{"id":23,"result":true}"#.utf8) + Data([10])
+                    )
+                    rt.scheduleOutput(at: rt.currentTime + .milliseconds(10), data: Data())
+                default:
+                    break
+                }
+            }
+            var replies = [NSDictionary]()
+            try MediaClient(root: root).run(using: runtime) { line in
+                replies.append(try JSONSerialization.jsonObject(with: line) as! NSDictionary)
+            }
+            XCTAssertEqual(receivedLargeLength, 524_288)
+            XCTAssertGreaterThan(runtime.currentTime, .seconds(4))
+            XCTAssertGreaterThanOrEqual(runtime.partialWriteCount, 9)
+            XCTAssertEqual(replies.count, 3)
+            if replies.count == 3 {
+                XCTAssertEqual(replies[0]["id"] as? Int, 17)
+                XCTAssertEqual(replies[1], ["id": 72, "error": ["code": "unknown_method"]] as NSDictionary)
+                XCTAssertEqual(replies[2], ["id": 23, "result": true] as NSDictionary)
+            }
+            XCTAssertTrue(runtime.closedCleanly)
+            XCTAssertFalse(runtime.terminated)
+        }
+    }
+}
+
+private final class VirtualEngineRuntime: EngineRuntime {
+    enum WritablePolicy {
+        case immediate
+        case stalled(eagainAt: [Duration])
+        case chunked(chunkSize: Int, interval: Duration)
+    }
+
+    var currentTime: Duration = .zero
+    var writablePolicy: WritablePolicy = .immediate {
+        didSet {
+            if case .stalled(let times) = writablePolicy {
+                pendingEagainTimes = times.sorted()
+            } else {
+                pendingEagainTimes = []
+            }
+            nextWritableAt = nil
+        }
+    }
+    var exitAfterEOF: Duration? = .zero
+    var exitStatus: Int32 = 0
+    var onCommandReceived: ((Data, VirtualEngineRuntime) -> Void)?
+
+    private(set) var drainedDiagnostics: [(time: Duration, data: Data)] = []
+    private(set) var exitWaitTimeouts: [Duration] = []
+    private(set) var eagainCount = 0
+    private(set) var partialWriteCount = 0
+    private(set) var terminated = false
+    private(set) var closedCleanly = false
+
+    private var outputEvents: [(at: Duration, data: Data)] = []
+    private var diagnosticsEvents: [(at: Duration, data: Data)] = []
+    private var inputEvents: [(at: Duration, data: Data)] = []
+    private var pendingEagainTimes: [Duration] = []
+    private var nextWritableAt: Duration?
+    private var stdinBuffer = Data()
+
+    func scheduleOutput(at time: Duration, data: Data) {
+        insert((time, data), into: &outputEvents)
+    }
+
+    func scheduleDiagnostics(at time: Duration, data: Data) {
+        insert((time, data), into: &diagnosticsEvents)
+    }
+
+    func scheduleInput(at time: Duration, data: Data) {
+        insert((time, data), into: &inputEvents)
+    }
+
+    private func insert(_ event: (at: Duration, data: Data), into list: inout [(at: Duration, data: Data)]) {
+        if let index = list.firstIndex(where: { $0.at > event.at }) {
+            list.insert(event, at: index)
+        } else {
+            list.append(event)
+        }
+    }
+
+    func now() -> Duration {
+        currentTime
+    }
+
+    func writeInitial(_ data: Data) throws {
+        consumeEngineStdin(data)
+    }
+
+    func poll(watching: EnginePollChannels, timeoutMilliseconds: Int32) -> EnginePollOutcome {
+        var candidates: [(at: Duration, channel: EnginePollChannels)] = []
+        if watching.contains(.output), let next = outputEvents.first {
+            candidates.append((max(currentTime, next.at), .output))
+        }
+        if watching.contains(.diagnostics), let next = diagnosticsEvents.first {
+            candidates.append((max(currentTime, next.at), .diagnostics))
+        }
+        if watching.contains(.input), let next = inputEvents.first {
+            candidates.append((max(currentTime, next.at), .input))
+        }
+        if watching.contains(.writable) {
+            switch writablePolicy {
+            case .immediate:
+                candidates.append((currentTime, .writable))
+            case .stalled:
+                if let next = pendingEagainTimes.first {
+                    candidates.append((max(currentTime, next), .writable))
+                }
+            case .chunked(_, let interval):
+                let target = nextWritableAt ?? (currentTime + interval)
+                nextWritableAt = target
+                candidates.append((max(currentTime, target), .writable))
+            }
+        }
+
+        let pollDeadline: Duration? = timeoutMilliseconds >= 0
+            ? currentTime + .milliseconds(Int64(timeoutMilliseconds))
+            : nil
+        let earliest = candidates.map(\.at).min()
+
+        if let earliest, pollDeadline == nil || earliest <= pollDeadline! {
+            currentTime = earliest
+            var ready: EnginePollChannels = []
+            for candidate in candidates where candidate.at == earliest {
+                ready.insert(candidate.channel)
+            }
+            return .ready(ready)
+        }
+
+        if let pollDeadline {
+            currentTime = pollDeadline
+            return .timedOut
+        }
+        return .failed
+    }
+
+    func readDiagnostics() -> Data {
+        let event = diagnosticsEvents.removeFirst()
+        drainedDiagnostics.append((currentTime, event.data))
+        return event.data
+    }
+
+    func readOutput() -> Data {
+        outputEvents.removeFirst().data
+    }
+
+    func writePending(_ data: Data) -> EngineWriteOutcome {
+        switch writablePolicy {
+        case .immediate:
+            consumeEngineStdin(data)
+            return .wrote(data.count)
+        case .stalled:
+            if !pendingEagainTimes.isEmpty {
+                pendingEagainTimes.removeFirst()
+            }
+            eagainCount += 1
+            return .wouldBlock
+        case .chunked(let chunkSize, let interval):
+            let count = min(chunkSize, data.count)
+            partialWriteCount += 1
+            consumeEngineStdin(Data(data.prefix(count)))
+            nextWritableAt = count < data.count ? currentTime + interval : nil
+            return .wrote(count)
+        }
+    }
+
+    func readInput() -> EngineReadOutcome {
+        .data(inputEvents.removeFirst().data)
+    }
+
+    func waitForExit(timeout: Duration) -> Int32? {
+        exitWaitTimeouts.append(timeout)
+        if let delay = exitAfterEOF, delay <= timeout {
+            currentTime += delay
+            return exitStatus
+        }
+        currentTime += timeout
+        return nil
+    }
+
+    func close(cleanExit: Bool) {
+        if cleanExit {
+            closedCleanly = true
+        } else {
+            terminated = true
+        }
+    }
+
+    private func consumeEngineStdin(_ chunk: Data) {
+        stdinBuffer.append(chunk)
+        while let newline = stdinBuffer.firstIndex(of: 10) {
+            let line = Data(stdinBuffer[..<newline])
+            stdinBuffer.removeSubrange(...newline)
+            onCommandReceived?(line, self)
+        }
     }
 }
 

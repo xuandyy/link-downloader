@@ -598,22 +598,28 @@ Jobs.finish = fault
                 library.settings(params)
 
     def test_direct_resume_requests_only_missing_bytes(self):
+        import time
         from macos.tests.resume_samples import ResumeSamples
         from uuid import uuid4
         for parallel in (False, True):
-            with self.subTest(parallel=parallel), ResumeSamples(parallel=parallel, seconds=3) as sample:
+            gate = 128 * 1024 if parallel else 1024 * 1024
+            with self.subTest(parallel=parallel), ResumeSamples(parallel=parallel, seconds=0) as sample:
                 p = self.engine()
                 self.call(p, 'openLibrary')
                 item = self.parse(p, sample.url)
+                sample.gate_bytes = gate
                 first = self.call(p, 'download', **self.directory(), resultId=item['resultId'],
                                   formatId=item['formats'][0]['formatId'], operationId=str(uuid4()))['result']
-                while True:
-                    event = self.read(p)
-                    self.assertEqual(event['status'], 'progress')
-                    if event.get('downloaded', 0) > 768 * 1024:
-                        break
+                self.assertTrue(sample.gated.wait(5))
+                deadline = time.monotonic() + 5
+                while not any(part.stat().st_size > 768 * 1024 for part in self.library.rglob('*.part')):
+                    self.assertLess(time.monotonic(), deadline, 'partial download did not write gated bytes')
+                    time.sleep(.01)
                 self.call(p, 'pause', **first)
-                end = self.finish(p, first['taskId'])[-1]
+                sample.release.set()
+                events = self.finish(p, first['taskId'])
+                self.assertTrue(all(e['status'] == 'progress' for e in events[:-1]))
+                end = events[-1]
                 self.assertEqual(end['status'], 'paused')
                 self.stop(p)
                 with closing(sqlite3.connect(self.library / 'library.sqlite')) as db:
@@ -876,7 +882,21 @@ MediaCore.__init__ = setup
         release = self.home / 'unblock'
         again = self.engine(injection=f"""
 from macos.engine.media_core import MediaCore
+from macos.engine.media_jobs import Jobs
 import time
+now = 0.0
+def clock():
+    return now
+def virtual_join(thread, timeout):
+    global now
+    if os.path.exists({str(release)!r}):
+        thread.join(timeout)
+    else:
+        now += timeout
+real_init = Jobs.__init__
+def init_jobs(self, library):
+    real_init(self, library, monotonic=clock, join=virtual_join)
+Jobs.__init__ = init_jobs
 def hold(*args):
     open({str(marker)!r}, 'xb').close()
     for _ in range(800):
@@ -927,3 +947,164 @@ media_workspace.snapshot = once
         record, = self.call(again, 'jobs')['result']['items']
         self.assertEqual(record['status'], 'paused')
         self.stop(again)
+
+    def test_shutdown_deadline_uses_three_second_boundary(self):
+        import threading
+        from types import SimpleNamespace
+        from app import core
+        from macos.engine.media_download import Downloads
+        from macos.engine.media_jobs import Jobs, Stop
+        from macos.engine.media_library import Library
+
+        class FakeTask:
+            def __init__(self):
+                self._settled = threading.Event()
+                self._stop = False
+                self.jobs = None
+                self.status = core.PAUSED
+                self.files = SimpleNamespace(storage=SimpleNamespace(attempted=False))
+
+        def fake_task():
+            return FakeTask()
+
+        # Downloads.close(): still waits before 3.0s, succeeds when settled before 3.0s.
+        now = 50.0
+        waits = []
+        events = []
+
+        def clock():
+            return now
+
+        downloads = Downloads(SimpleNamespace(), monotonic=clock)
+        downloads.manager.pause_for_exit = lambda: None
+        t1, t2 = fake_task(), fake_task()
+        fin = threading.Event()
+        downloads.active[t1] = ('t1', events.append)
+        downloads.active[t2] = ('t2', events.append)
+        downloads.finishing[object()] = fin
+
+        def wait_before_deadline(event, timeout):
+            nonlocal now
+            waits.append(timeout)
+            if event is t1._settled:
+                now = 52.5
+            elif event is t2._settled:
+                now = 52.875
+            else:
+                now = 52.9375
+            event.set()
+            return True
+
+        downloads.close(wait=wait_before_deadline)
+        self.assertEqual(waits, [3.0, 0.5, 0.125])
+        self.assertEqual([e['taskId'] for e in events], ['t1', 't2'])
+
+        # Downloads.close(): stops waiting and raises once virtual time reaches 3.0s.
+        now = 50.0
+        waits.clear()
+        downloads = Downloads(SimpleNamespace(), monotonic=clock)
+        downloads.manager.pause_for_exit = lambda: None
+        t1, t2 = fake_task(), fake_task()
+        downloads.active[t1] = ('t1', lambda _: None)
+        downloads.active[t2] = ('t2', lambda _: None)
+
+        def wait_worker_timeout(event, timeout):
+            nonlocal now
+            waits.append(timeout)
+            if event is t1._settled:
+                now = 52.875
+                event.set()
+                return True
+            now += timeout
+            return False
+
+        with self.assertRaisesRegex(TimeoutError, 'Media worker did not stop'):
+            downloads.close(wait=wait_worker_timeout)
+        self.assertEqual(waits, [3.0, 0.125])
+        self.assertEqual(now, 53.0)
+
+        # Downloads.close(): finalizer at exact 3.0s gets 0 remaining and raises.
+        now = 50.0
+        waits.clear()
+        downloads = Downloads(SimpleNamespace(), monotonic=clock)
+        downloads.manager.pause_for_exit = lambda: None
+        t1 = fake_task()
+        fin = threading.Event()
+        downloads.active[t1] = ('t1', lambda _: None)
+        downloads.finishing[object()] = fin
+
+        def wait_finalizer_timeout(event, timeout):
+            nonlocal now
+            waits.append(timeout)
+            if event is t1._settled:
+                now = 53.0
+                event.set()
+                return True
+            return False
+
+        with self.assertRaisesRegex(TimeoutError, 'Media checkpoint not saved'):
+            downloads.close(wait=wait_finalizer_timeout)
+        self.assertEqual(waits, [3.0, 0.0])
+
+        # Jobs.stop_checks(): still waits before 3.0s, raises once virtual time reaches 3.0s.
+        class FakeThread:
+            def __init__(self):
+                self.alive = True
+
+            def is_alive(self):
+                return self.alive
+
+        with closing(Library(self.library)) as library:
+            jobs = Jobs(library, monotonic=clock)
+
+            now = 20.0
+            joins = []
+            th1, th2 = FakeThread(), FakeThread()
+            s1, s2 = Stop(), Stop()
+            jobs.checks['c1'] = ({'jobId': 'j1'}, th1, s1)
+            jobs.checks['c2'] = ({'jobId': 'j2'}, th2, s2)
+
+            def join_before_deadline(thread, timeout):
+                nonlocal now
+                joins.append(timeout)
+                now = 22.5 if thread is th1 else 22.9375
+                thread.alive = False
+
+            jobs.stop_checks(join=join_before_deadline)
+            self.assertEqual(joins, [3.0, 0.5])
+            self.assertEqual((s1.reason, s2.reason), ('paused', 'paused'))
+
+            now = 20.0
+            joins.clear()
+            th1, th2 = FakeThread(), FakeThread()
+            jobs.checks = {'c1': ({'jobId': 'j1'}, th1, Stop()), 'c2': ({'jobId': 'j2'}, th2, Stop())}
+
+            def join_reaches_deadline(thread, timeout):
+                nonlocal now
+                joins.append(timeout)
+                if thread is th1:
+                    now = 22.875
+                    thread.alive = False
+                else:
+                    now += timeout
+
+            with self.assertRaisesRegex(TimeoutError, 'Inspection has not stopped'):
+                jobs.stop_checks(join=join_reaches_deadline)
+            self.assertEqual(joins, [3.0, 0.125])
+            self.assertEqual(now, 23.0)
+
+            now = 20.0
+            joins.clear()
+            th1, th2 = FakeThread(), FakeThread()
+            jobs.checks = {'c1': ({'jobId': 'j1'}, th1, Stop()), 'c2': ({'jobId': 'j2'}, th2, Stop())}
+
+            def join_at_exact_deadline(thread, timeout):
+                nonlocal now
+                joins.append(timeout)
+                if thread is th1:
+                    now = 23.0
+                    thread.alive = False
+
+            with self.assertRaisesRegex(TimeoutError, 'Inspection has not stopped'):
+                jobs.stop_checks(join=join_at_exact_deadline)
+            self.assertEqual(joins, [3.0, 0.0])

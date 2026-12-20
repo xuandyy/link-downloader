@@ -42,34 +42,33 @@ public struct MediaClient {
         try engine.run()
         let pid = engine.processIdentifier
         let identity = Self.childIdentity(pid)
+        let runtime = LiveEngineRuntime(
+            engine: engine,
+            commands: commands,
+            replies: replies,
+            errors: errors,
+            input: input,
+            exited: exited,
+            pid: pid,
+            identity: identity
+        )
+        try run(using: runtime, emit: emit)
+    }
+
+    internal func run(using runtime: EngineRuntime, emit: (Data) throws -> Void) throws {
         var cleanExit = false
-        let writer = commands.fileHandleForWriting
-        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         defer {
-            try? writer.close()
-            if !cleanExit, pid > 1, pid != getpgrp() {
-                // A dead group leader can leave its children in the original group.
-                let group = getpgid(pid)
-                if group == -1 && errno == ESRCH {
-                    kill(-pid, SIGKILL)
-                } else if let identity, identity == Self.childIdentity(pid) {
-                    kill(group == pid ? -pid : pid, SIGKILL)
-                }
-            }
+            runtime.close(cleanExit: cleanExit)
         }
-        try writer.write(contentsOf: Data("{\"id\":17,\"method\":\"hello\",\"params\":{\"major\":1}}\n".utf8))
-        let output = replies.fileHandleForReading
-        let diagnostics = errors.fileHandleForReading
+        try runtime.writeInitial(Data("{\"id\":17,\"method\":\"hello\",\"params\":{\"major\":1}}\n".utf8))
         var diagnosticsClosed = false
         var responses = MessageReader(), requests = MessageReader()
         var session = Session()
         var queued = ArraySlice<Data>()
-        let fd = writer.fileDescriptor
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw ClientError.disconnected }
         var pending = Data()
         // A relocated interpreter may take longer on its first native imports.
         // Only the initial hello gets this allowance. Keep command deadlines below.
-        var deadline = ContinuousClock.now + .seconds(30)
+        var deadline = runtime.now() + .seconds(30)
 
         func pollOnce() throws {
             // Python validates each raw frame, including ambiguous field types.
@@ -79,37 +78,40 @@ public struct MediaClient {
                 session.awaiting = Request(id: fields?["id"] as? Int, method: fields?["method"] as? String)
                 pending = line
                 pending.append(10)
-                deadline = .now + .seconds(3)
+                deadline = runtime.now() + .seconds(3)
             }
-            var sources = [output, diagnostics, input].map {
-                pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            }
-            if diagnosticsClosed { sources[1].fd = -1 }
-            if !session.canSend { sources[2].fd = -1 }
-            sources.append(pollfd(fd: pending.isEmpty ? -1 : fd, events: Int16(POLLOUT), revents: 0))
+            var watching: EnginePollChannels = [.output]
+            if !diagnosticsClosed { watching.insert(.diagnostics) }
+            if session.canSend { watching.insert(.input) }
+            if !pending.isEmpty { watching.insert(.writable) }
             // Unrelated events or stderr must not keep a stalled command alive.
             // Once accepted, a long-running task has no deadline here.
             var timeout: Int32 = -1
             if !session.canSend {
-                let remaining = deadline - ContinuousClock.now
+                let remaining = deadline - runtime.now()
                 guard remaining > .zero else { throw ClientError.disconnected }
                 timeout = Int32((remaining / .milliseconds(1)).rounded(.up))
             }
-            let count = poll(&sources, 4, timeout)
-            if count < 0 && errno == EINTR { return }
-            guard count > 0 else { throw ClientError.disconnected }
-            if sources[1].revents != 0 {
-                // Never forward raw engine diagnostics to callers.
-                diagnosticsClosed = diagnostics.availableData.isEmpty
+            let ready: EnginePollChannels
+            switch runtime.poll(watching: watching, timeoutMilliseconds: timeout) {
+            case .interrupted:
+                return
+            case .timedOut, .failed:
+                throw ClientError.disconnected
+            case .ready(let channels):
+                ready = channels
             }
-            if sources[0].revents != 0 {
-                let chunk = output.availableData
+            if ready.contains(.diagnostics) {
+                // Never forward raw engine diagnostics to callers.
+                diagnosticsClosed = runtime.readDiagnostics().isEmpty
+            }
+            if ready.contains(.output) {
+                let chunk = runtime.readOutput()
                 if chunk.isEmpty {
                     guard let ack = session.shutdown, responses.isEmpty else { throw ClientError.disconnected }
-                    guard exited.wait(timeout: .now() + 2) == .success else {
+                    guard runtime.waitForExit(timeout: .seconds(2)) == 0 else {
                         throw ClientError.disconnected
                     }
-                    guard engine.terminationStatus == 0 else { throw ClientError.disconnected }
                     cleanExit = true
                     try emit(ack)
                     return
@@ -120,25 +122,33 @@ public struct MediaClient {
                     if session.shutdown == nil && !session.discard { try emit(line) }
                 }
             }
-            if sources[3].revents != 0 {
-                let wrote = pending.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-                if wrote == pending.count {
-                    // removeFirst advances a Data slice, keeping its prefix alive.
-                    pending = Data()
-                    deadline = .now + .seconds(10)
-                } else if wrote > 0 {
-                    pending.removeFirst(wrote)
-                    deadline = .now + .seconds(3)
-                } else if errno != EAGAIN && errno != EINTR {
+            if ready.contains(.writable) {
+                switch runtime.writePending(pending) {
+                case .wrote(let wrote):
+                    if wrote == pending.count {
+                        // removeFirst advances a Data slice, keeping its prefix alive.
+                        pending = Data()
+                        deadline = runtime.now() + .seconds(10)
+                    } else if wrote > 0 {
+                        pending.removeFirst(wrote)
+                        deadline = runtime.now() + .seconds(3)
+                    }
+                case .wouldBlock:
+                    break
+                case .failed:
                     throw ClientError.disconnected
                 }
             }
-            if sources[2].revents != 0 {
-                var bytes = [UInt8](repeating: 0, count: 16384)
-                let size = read(input.fileDescriptor, &bytes, bytes.count)
-                if size < 0 && errno == EINTR { return }
-                guard size >= 0 else { throw ClientError.disconnected }
-                let chunk = Data(bytes.prefix(size))
+            if ready.contains(.input) {
+                let chunk: Data
+                switch runtime.readInput() {
+                case .data(let data):
+                    chunk = data
+                case .interrupted:
+                    return
+                case .failed:
+                    throw ClientError.disconnected
+                }
                 let lines = chunk.isEmpty && requests.isEmpty
                     ? [Data(#"{"id":23,"method":"shutdown","params":{}}"#.utf8)]
                     : try requests.append(chunk.isEmpty ? Data([10]) : chunk)
@@ -153,7 +163,7 @@ public struct MediaClient {
         }
     }
 
-    private static func childIdentity(_ pid: pid_t) -> Int? {
+    fileprivate static func childIdentity(_ pid: pid_t) -> Int? {
         var keys = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         var info = kinfo_proc()
         var length = MemoryLayout.size(ofValue: info)
@@ -363,5 +373,165 @@ public struct MessageReader {
         }
         guard pending.count <= 1_048_576 else { throw ClientError.invalidMessage }
         return lines
+    }
+}
+
+internal struct EnginePollChannels: OptionSet {
+    let rawValue: UInt8
+    static let output = EnginePollChannels(rawValue: 1 << 0)
+    static let diagnostics = EnginePollChannels(rawValue: 1 << 1)
+    static let input = EnginePollChannels(rawValue: 1 << 2)
+    static let writable = EnginePollChannels(rawValue: 1 << 3)
+}
+
+internal enum EnginePollOutcome {
+    case ready(EnginePollChannels)
+    case timedOut
+    case interrupted
+    case failed
+}
+
+internal enum EngineWriteOutcome {
+    case wrote(Int)
+    case wouldBlock
+    case failed
+}
+
+internal enum EngineReadOutcome {
+    case data(Data)
+    case interrupted
+    case failed
+}
+
+internal protocol EngineRuntime: AnyObject {
+    func now() -> Duration
+    func writeInitial(_ data: Data) throws
+    func poll(watching: EnginePollChannels, timeoutMilliseconds: Int32) -> EnginePollOutcome
+    func readDiagnostics() -> Data
+    func readOutput() -> Data
+    func writePending(_ data: Data) -> EngineWriteOutcome
+    func readInput() -> EngineReadOutcome
+    func waitForExit(timeout: Duration) -> Int32?
+    func close(cleanExit: Bool)
+}
+
+private final class LiveEngineRuntime: EngineRuntime {
+    private let engine: Process
+    private let commands: Pipe
+    private let replies: Pipe
+    private let errors: Pipe
+    private let writer: FileHandle
+    private let output: FileHandle
+    private let diagnostics: FileHandle
+    private let input: FileHandle
+    private let exited: DispatchSemaphore
+    private let pid: pid_t
+    private let identity: Int?
+    private let origin = ContinuousClock.now
+
+    init(
+        engine: Process,
+        commands: Pipe,
+        replies: Pipe,
+        errors: Pipe,
+        input: FileHandle,
+        exited: DispatchSemaphore,
+        pid: pid_t,
+        identity: Int?
+    ) {
+        self.engine = engine
+        self.commands = commands
+        self.replies = replies
+        self.errors = errors
+        self.writer = commands.fileHandleForWriting
+        self.output = replies.fileHandleForReading
+        self.diagnostics = errors.fileHandleForReading
+        self.input = input
+        self.exited = exited
+        self.pid = pid
+        self.identity = identity
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+    }
+
+    func now() -> Duration {
+        ContinuousClock.now - origin
+    }
+
+    func writeInitial(_ data: Data) throws {
+        try writer.write(contentsOf: data)
+        guard fcntl(writer.fileDescriptor, F_SETFL, O_NONBLOCK) == 0 else {
+            throw ClientError.disconnected
+        }
+    }
+
+    func poll(watching: EnginePollChannels, timeoutMilliseconds: Int32) -> EnginePollOutcome {
+        var sources = [
+            pollfd(fd: watching.contains(.output) ? output.fileDescriptor : -1, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: watching.contains(.diagnostics) ? diagnostics.fileDescriptor : -1, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: watching.contains(.input) ? input.fileDescriptor : -1, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: watching.contains(.writable) ? writer.fileDescriptor : -1, events: Int16(POLLOUT), revents: 0),
+        ]
+        let count = Darwin.poll(&sources, 4, timeoutMilliseconds)
+        if count < 0 {
+            return errno == EINTR ? .interrupted : .failed
+        }
+        if count == 0 {
+            return .timedOut
+        }
+        var ready: EnginePollChannels = []
+        if sources[0].revents != 0 { ready.insert(.output) }
+        if sources[1].revents != 0 { ready.insert(.diagnostics) }
+        if sources[2].revents != 0 { ready.insert(.input) }
+        if sources[3].revents != 0 { ready.insert(.writable) }
+        return .ready(ready)
+    }
+
+    func readDiagnostics() -> Data {
+        diagnostics.availableData
+    }
+
+    func readOutput() -> Data {
+        output.availableData
+    }
+
+    func writePending(_ data: Data) -> EngineWriteOutcome {
+        let wrote = data.withUnsafeBytes { Darwin.write(writer.fileDescriptor, $0.baseAddress, $0.count) }
+        if wrote > 0 || wrote == data.count {
+            return .wrote(wrote)
+        }
+        if errno == EAGAIN || errno == EINTR {
+            return .wouldBlock
+        }
+        return .failed
+    }
+
+    func readInput() -> EngineReadOutcome {
+        var bytes = [UInt8](repeating: 0, count: 16384)
+        let size = Darwin.read(input.fileDescriptor, &bytes, bytes.count)
+        if size < 0 {
+            return errno == EINTR ? .interrupted : .failed
+        }
+        return .data(Data(bytes.prefix(size)))
+    }
+
+    func waitForExit(timeout: Duration) -> Int32? {
+        let nanos = timeout.components.seconds * 1_000_000_000 + timeout.components.attoseconds / 1_000_000_000
+        guard exited.wait(timeout: .now() + .nanoseconds(Int(clamping: nanos))) == .success else {
+            return nil
+        }
+        return engine.terminationStatus
+    }
+
+    func close(cleanExit: Bool) {
+        try? writer.close()
+        if !cleanExit, pid > 1, pid != getpgrp() {
+            // A dead group leader can leave its children in the original group.
+            let group = getpgid(pid)
+            if group == -1 && errno == ESRCH {
+                kill(-pid, SIGKILL)
+            } else if let identity, identity == MediaClient.childIdentity(pid) {
+                kill(group == pid ? -pid : pid, SIGKILL)
+            }
+        }
     }
 }

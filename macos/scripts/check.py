@@ -62,7 +62,6 @@ MAC_REQUIRED = {
         "CLITest.test_unsafe_destination",
         "CLITest.test_merge",
         "CLITest.test_invalid_frames_cannot_confirm_shutdown",
-        "CLITest.test_write_timeout_requires_stalled_bytes",
         "CLITest.test_missing_tool",
         "CLITest.test_control_during_merge",
         "CLITest.test_failed_merge_keeps_streams",
@@ -109,6 +108,7 @@ MAC_REQUIRED = {
         "LibraryTest.test_shutdown_during_validation_rechecks_whole_input",
         "LibraryTest.test_merge_exit_reuses_two_verified_inputs",
         "LibraryTest.test_hls_pause_requires_fresh_confirmation_and_recounts_gaps",
+        "LibraryTest.test_shutdown_deadline_uses_three_second_boundary",
     ),
     "test_media_checkpoint": (
         "CheckpointTest.test_second_pause_uses_a_new_verified_checkpoint",
@@ -199,6 +199,7 @@ MAC_REQUIRED = {
         "MediaEngineTest.test_real_request_examples",
         "MediaEngineTest.test_parse_terminal_before_next_acceptance",
         "MediaEngineTest.test_stalled_reader_disconnects",
+        "ParseTimeoutTest.test_parse_timeout_discards_late_item",
     ),
     "test_bootstrap": ("BootstrapTest.test_failed_rebuild_restores_previous_environment",),
     "test_check": ("CheckTest.test_failure_and_mixed",),
@@ -214,7 +215,7 @@ SWIFT_REQUIRED = {
         "testRealHandshake", "testFragmentAndMultipleLines", "testKilledEngineAndExplicitRestart",
         "testColdLaunchCanFinishAfterOrdinaryCommandDeadline",
         "testInvalidShutdownIsRejectedAndSessionContinues", "testFrameLimitAlsoAppliesToTerminatedLines",
-        "testMissingToolDetails", "testIncompleteDelivery",
+        "testMissingToolDetails", "testIncompleteDelivery", "testWriteTimeoutRequiresStalledBytes",
     )
 } | {
     "LiveSessionTests.WindowIntegrationTests testLibraryRestoresDestinationAndRejectsSecondWriter",

@@ -83,6 +83,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self.wfile.write(block)
                     lo += len(block)
                     record['sent'] += len(block)
+                    if sample.gate_bytes is not None and sample.wait_gate(record, self.wfile.flush):
+                        break
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
@@ -93,24 +95,42 @@ class _Handler(BaseHTTPRequestHandler):
 class ResumeSamples:
     """Request end offsets are exclusive. Sent bytes may exceed saved bytes."""
 
-    def __init__(self, *, parallel=True, seconds=40, trace=False):
+    def __init__(self, *, parallel=True, seconds=40, trace=False, gate_bytes=None):
         self.parallel = parallel
         self.seconds = seconds
         self.trace = trace
+        self.gate_bytes = gate_bytes
         self.requests = []
         self.payload = _movie()
         self.tag = '"' + hashlib.sha256(self.payload).hexdigest() + '"'
         self.lock = threading.Lock()
         self.stop = threading.Event()
+        self.gated = threading.Event()
+        self.release = threading.Event()
         self.next_send = 0
 
     def delay(self, size):
+        if self.seconds <= 0:
+            return self.stop.is_set()
         # All connections share one bandwidth budget, even after a pause.
         with self.lock:
             current = time.monotonic()
             deadline = max(current, self.next_send)
             self.next_send = deadline + self.seconds * size / len(self.payload)
         return self.stop.wait(deadline - current)
+
+    def wait_gate(self, record, flush=None):
+        if self.gate_bytes is None or self.release.is_set():
+            return False
+        if (record['status'] == 206) != self.parallel:
+            return False
+        if record['sent'] < self.gate_bytes:
+            return False
+        if flush is not None:
+            flush()
+        self.gated.set()
+        self.release.wait()
+        return self.stop.is_set()
 
     def __enter__(self):
         with ExitStack() as stack:
@@ -121,6 +141,7 @@ class ResumeSamples:
             thread.start()
             stack.callback(thread.join)
             stack.callback(server.shutdown)
+            stack.callback(self.release.set)
             stack.callback(self.stop.set)
             self.stack = stack.pop_all()
             return self

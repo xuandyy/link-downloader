@@ -96,22 +96,59 @@ MediaCore.__init__ = wrapped
             cover.write_bytes(bytes(2**20))
 
     def test_timeout_frees_parser_and_discards_late_result(self):
+        import time
         c = self.client
         s = c.samples()
-        self.extractor("""
-    import __main__, time
-    __main__.PARSE_TIMEOUT = 0.5
+        release = c.home / 'release'
+        late_done = c.home / 'late_done'
+        self.extractor(f"""
+    import __main__, os, threading, time
+    entered = threading.Event()
+    late_ok = False
+    real_parse_items = __main__.parse_items
+    def tracked_parse_items(core, url, rid, events, slots):
+        if 'other.mp4' not in url:
+            return real_parse_items(core, url, rid, events, slots)
+        class SignalTimer:
+            def __init__(self, interval, callback, args=()):
+                assert interval == __main__.PARSE_TIMEOUT == 90
+                self.callback = callback
+                self.args = args
+                self.cancelled = False
+            def start(self):
+                def run():
+                    if entered.wait(5) and not self.cancelled:
+                        self.callback(*self.args)
+                threading.Thread(target=run, daemon=True).start()
+            def cancel(self):
+                self.cancelled = True
+        try:
+            return real_parse_items(core, url, rid, events, slots, timer_factory=SignalTimer)
+        finally:
+            if late_ok:
+                open({str(late_done)!r}, 'xb').close()
+    __main__.parse_items = tracked_parse_items
     def extract(options, url):
+        nonlocal late_ok
         if 'other.mp4' in url:
-            time.sleep(1)
+            entered.set()
+            deadline = time.monotonic() + 5
+            while not os.path.exists({str(release)!r}) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            result = original(options, url)
+            late_ok = bool(result)
+            return result
         return original(options, url)
 """)
         rid = c.send('parse', url=s.url('other.mp4'))
         self.assertTrue(c.receive()['result']['accepted'])
         self.assertEqual(c.receive(), dict(id=rid, event='parse_end', count=0, code='timeout'))
         item, = c.parse(s.url('clip.mp4'))
-        import time
-        time.sleep(1)
+        release.touch()
+        deadline = time.monotonic() + 5
+        while not late_done.exists():
+            self.assertLess(time.monotonic(), deadline, 'timed-out parser did not finish unwinding')
+            time.sleep(0.01)
         rid = c.send('release', resultId=item['resultId'])
         self.assertEqual(c.receive(), dict(id=rid, result=True))
 

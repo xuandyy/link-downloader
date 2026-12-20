@@ -420,12 +420,14 @@ def _metrics(task):
 
 
 class Downloads:
-    def __init__(self, settings):
+    def __init__(self, settings, *, monotonic=time.monotonic, wait=None):
         self.extended = False
         self.installed = False
         self.active = {}
         self.finishing = {}
         self.lock = threading.RLock()
+        self._monotonic = monotonic
+        self._wait = wait
         # Upstream captures the current settings before it launches an expired
         # URL re-extraction on another thread. Keep the snapshot in that copy.
         def current_settings():
@@ -601,15 +603,17 @@ class Downloads:
                     return
         raise MediaError("invalid_task")
 
-    def close(self):
+    def close(self, *, monotonic=None, wait=None):
+        clock = monotonic or self._monotonic
+        await_event = wait or self._wait or (lambda event, timeout: event.wait(timeout))
         self.manager.pause_for_exit()
         with self.lock:
             pending = list(self.active)
         for task in pending:
             _stop_tool(task)
-        deadline = time.monotonic() + 3
+        deadline = clock() + 3
         for task in pending:
-            if not task._settled.wait(max(0, deadline - time.monotonic())):
+            if not await_event(task._settled, max(0, deadline - clock())):
                 raise TimeoutError("Media worker did not stop")
             # The manager signals settlement just before its last callback.
             # Complete the notification here if that callback has not run yet.
@@ -623,5 +627,5 @@ class Downloads:
         with self.lock:
             finalizers = list(self.finishing.values())
         for done in finalizers:
-            if not done.wait(max(0, deadline - time.monotonic())):
+            if not await_event(done, max(0, deadline - clock())):
                 raise TimeoutError('Media checkpoint not saved')

@@ -324,40 +324,6 @@ sys.stdout.buffer.write({tail!r})
                 for line in out.splitlines():
                     self.assertIsInstance(json.loads(line), dict)
 
-    def test_write_timeout_requires_stalled_bytes(self):
-        root = self.isolated_tools()
-        request = json.dumps(dict(id=72, method='future', text='x' * 524288)).encode() + b'\n'
-        for stalled in (True, False):
-            with self.subTest(stalled=stalled):
-                (root / 'macos/engine/media_engine.py').write_text(f"""
-import sys, time
-sys.stdin.buffer.readline()
-print('{{"id":17,"result":{{"major":1,"capabilities":[]}}}}', flush=True)
-if {stalled}:
-    for _ in range(24):
-        print('busy', file=sys.stderr, flush=True)
-        time.sleep(.2)
-    sys.stdin.buffer.readline()
-else:
-    while not sys.stdin.buffer.readline(65536).endswith(b'\\n'):
-        time.sleep(.5)
-print('{{"id":72,"error":{{"code":"unknown_method"}}}}', flush=True)
-sys.stdin.buffer.readline()
-print('{{"id":23,"result":true}}')
-""")
-                self.start(root)
-                engine = self.engine_pid()
-                out, err = self.cli.communicate(request, timeout=10)
-                self.assert_gone(engine)
-                if stalled:
-                    self.assertNotEqual(self.cli.returncode, 0)
-                    self.assertIn(b'unknown_outcome', err)
-                    self.assertNotIn(b'busy', err)
-                else:
-                    self.assertEqual(self.cli.returncode, 0)
-                    self.assertEqual([json.loads(line) for line in out.splitlines()], [
-                        dict(id=72, error=dict(code='unknown_method')), dict(id=23, result=True)])
-
     def test_missing_tool(self):
         self.start(self.isolated_tools())
         item, = self.parse(self.samples().dash())

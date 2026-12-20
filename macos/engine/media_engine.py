@@ -211,7 +211,7 @@ def frames(commands, replies, events):
 PARSE_TIMEOUT = 90
 
 
-def parse_items(core, url, rid, events, slots):
+def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer):
     from macos.engine.media_core import MediaError
     # A timed-out extractor can return after the next request. Never let
     # its old items consume a result slot or reach the new session.
@@ -230,7 +230,7 @@ def parse_items(core, url, rid, events, slots):
                 end['code'] = code or 'empty_result'
             events.update(end)
 
-    timer = threading.Timer(PARSE_TIMEOUT, finish, args=('timeout',))
+    timer = timer_factory(PARSE_TIMEOUT, finish, args=('timeout',))
     timer.start()
     try:
         for item, video, formats in core.parse(url):

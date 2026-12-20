@@ -160,3 +160,78 @@ class MediaEngineTest(unittest.TestCase):
         self.assertTrue(events.begin_parse(2))
         events.update(dict(id=2, event='parse_end', count=0))
         self.assertEqual(list(events.finish()), [dict(id=2, event='parse_end', count=0)])
+
+
+class ParseTimeoutTest(unittest.TestCase):
+    def test_parse_timeout_discards_late_item(self):
+        import threading
+        from macos.engine.media_engine import PARSE_TIMEOUT, TaskEvents, parse_items
+
+        started = threading.Event()
+        release = threading.Event()
+        retained = []
+        timers = []
+
+        class VirtualTimer:
+            def __init__(self, interval, callback, args=()):
+                self.interval = interval
+                self.callback = callback
+                self.args = args
+                self.started = False
+                self.cancelled = False
+                timers.append(self)
+
+            def start(self):
+                self.started = True
+
+            def cancel(self):
+                self.cancelled = True
+
+            def fire(self):
+                if not self.cancelled:
+                    self.callback(*self.args)
+
+        class FakeCore:
+            def parse(self, url):
+                started.set()
+                release.wait(5)
+                yield dict(resultId='late', title='Late'), object(), {}
+
+            def retain(self, result_id, video, formats):
+                retained.append(result_id)
+
+        events = TaskEvents()
+        self.addCleanup(events.close)
+        self.assertTrue(events.begin_parse(7))
+        slots = threading.BoundedSemaphore(2)
+        self.assertTrue(slots.acquire(blocking=False))
+
+        worker = threading.Thread(
+            target=parse_items,
+            args=(FakeCore(), 'https://example.invalid/video', 7, events, slots),
+            kwargs=dict(timer_factory=VirtualTimer),
+            daemon=True,
+        )
+        worker.start()
+        self.assertTrue(started.wait(5))
+        self.assertEqual(len(timers), 1)
+        timer = timers[0]
+        self.assertEqual(timer.interval, PARSE_TIMEOUT)
+        self.assertEqual(timer.interval, 90)
+        self.assertTrue(timer.started)
+        self.assertFalse(timer.cancelled)
+
+        timer.fire()
+        self.assertEqual(list(events.take()), [dict(id=7, event='parse_end', count=0, code='timeout')])
+        self.assertTrue(events.begin_parse(8))
+
+        release.set()
+        worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(timer.cancelled)
+        self.assertEqual(retained, [])
+        self.assertTrue(slots.acquire(blocking=False))
+        self.assertTrue(slots.acquire(blocking=False))
+        self.assertFalse(slots.acquire(blocking=False))
+        events.update(dict(id=8, event='parse_end', count=0))
+        self.assertEqual(list(events.take()), [dict(id=8, event='parse_end', count=0)])
