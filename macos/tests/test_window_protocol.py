@@ -106,7 +106,8 @@ MediaCore.__init__ = wrapped
     entered = threading.Event()
     late_ok = False
     real_parse_items = __main__.parse_items
-    def tracked_parse_items(core, url, rid, events, slots):
+    def tracked_parse_items(core, url, rid, events, slots, *, access_revision=None):
+        assert access_revision is None
         if 'other.mp4' not in url:
             return real_parse_items(core, url, rid, events, slots)
         class SignalTimer:

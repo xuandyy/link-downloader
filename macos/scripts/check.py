@@ -115,6 +115,8 @@ MAC_REQUIRED = {
         "ConcurrencyTest.test_failed_task_does_not_stop_peer",
     ),
     "test_media_library": (
+        "LibraryTest.test_bilibili_episode_identity_without_subtitle_download",
+        "LibraryTest.test_legacy_bilibili_record_without_episode_proof_keeps_task",
         "LibraryTest.test_member_resume_rechecks_grant_and_retains_checkpoint_after_denial",
         "LibraryTest.test_member_resume_pins_grant_and_work_without_persisting_signed_links",
         "LibraryTest.test_preferences_across_sessions",
@@ -248,6 +250,7 @@ SWIFT_REQUIRED = {
     "LiveSessionTests.WindowIntegrationTests testPrivateChannelSelectsAuthorizedMediaThenRevokes",
     "LiveSessionTests.WindowIntegrationTests testAccountsReopenLockedAndAnonymousWindowRemainsUsable",
     "LiveSessionTests.WindowIntegrationTests testBilibiliCCAfterScanMatchesAccountAndEpisode",
+    "LiveSessionTests.WindowIntegrationTests testSiteSharesReopenImportedAndWebAccountsInWindow",
     "LiveSessionTests.WindowIntegrationTests testSubtitleChoiceIsFrozenAndHistoryChecksTheFile",
     "LiveSessionTests.WindowSessionTests testOldPeerCannotResumeAccountJobAnonymously",
     "LiveSessionTests.CredentialVaultTests testTamperAndStaleWriterNeverReplaceFile",
