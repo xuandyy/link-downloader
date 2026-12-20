@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,8 +46,10 @@ media_engine.main()
         self.assertEqual('jobsV1' in hello['capabilities'], library)
         return p
 
-    def read(self, p, timeout=20):
+    def read(self, p, *, deadline=None):
         while b'\n' not in p.buffer:
+            timeout = 20 if deadline is None else deadline - time.monotonic()
+            self.assertGreater(timeout, 0, 'download progress deadline exceeded')
             self.assertTrue(select.select([p.stdout], [], [], timeout)[0], 'protocol timeout')
             data = os.read(p.stdout.fileno(), 65536)
             self.assertTrue(data, 'unexpected EOF')
@@ -626,8 +629,9 @@ MediaCore.__init__ = setup
                 self.assertTrue(sample.gated.wait(5))
                 # A high-offset write can grow a sparse file past the threshold
                 # long before the client has actually received that many bytes.
+                deadline = time.monotonic() + 5
                 while True:
-                    event = self.read(p, timeout=5)
+                    event = self.read(p, deadline=deadline)
                     self.assertEqual(event['taskId'], first['taskId'])
                     self.assertEqual(event['status'], 'progress')
                     if event.get('downloaded', 0) > 768 * 1024:
