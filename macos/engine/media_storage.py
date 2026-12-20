@@ -305,6 +305,15 @@ class Storage:
                 pass
         raise MediaError('unknown_outcome')
 
+    def receipt(self):
+        import base64
+        self.confirm(for_delivery=True)
+        name, _, stamp = self.published
+        identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
+                        modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
+        return dict(status='delivered', path=str(self.destination / name), identity=identity,
+                    sha256=base64.b64encode(self.published_digest).decode('ascii'))
+
     def cleanup(self):
         try:
             self._location()
