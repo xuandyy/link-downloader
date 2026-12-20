@@ -1,5 +1,5 @@
 import XCTest
-import LiveSession
+@testable import LiveSession
 
 // Same operations as the window, with real Swift/Python pipes and disposable
 // HTTP sources. Only the external site and system proxy settings are replaced.
@@ -350,5 +350,83 @@ extension WindowIntegrationTests {
             let origin = card.id == s.cards.first?.id ? "other.mp4" : "clip.mp4"
             XCTAssertEqual(try Data(contentsOf: url), try Data(contentsOf: samples.appendingPathComponent(origin)))
         }
+    }
+}
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testAudioAfterMetadataChange() async throws {
+        let session = try await launch()
+        let card = try await parse("manifest.mpd", in: session)
+        let audio = try XCTUnwrap(card.item.formats.first { $0.kind == "audio" })
+        session.select(card, formatID: audio.formatId)
+        session.download(try XCTUnwrap(session.cards.first))
+        try await waitFor { session.activeCount == 0 }
+        let task = try XCTUnwrap(session.tasks.first)
+        let path = try XCTUnwrap(task.path)
+        XCTAssertEqual(try tracks(task), ["audio"])
+        var actions = [Bool]()
+        session.presentFile = { file, reveal in
+            XCTAssertEqual(file.path, path)
+            actions.append(reveal)
+            return true
+        }
+        session.open(task)
+        XCTAssertEqual(actions, [false])
+        // An ordinary player can add a last-used attribute after the first open.
+        // Use a synthetic attribute and never touch actual usage history.
+        XCTAssertEqual(setxattr(path, "dev.test.last-used", "x", 1, 0, 0), 0)
+        for reveal in [true, false] {
+            session.notice = ""
+            session.open(task, reveal: reveal)
+            try await waitFor { session.checkingFiles.isEmpty }
+            XCTAssertEqual(actions.last, reveal, session.notice)
+        }
+        XCTAssertEqual(actions, [false, true, false])
+        XCTAssertEqual(setxattr(path, "dev.test.last-used", "y", 1, 0, 0), 0)
+        session.open(task)
+        await withCheckedContinuation { continuation in session.shutdown { continuation.resume() } }
+        try await waitFor { session.checkingFiles.isEmpty }
+        XCTAssertEqual(actions, [false, true, false], "Quit must not launch another player")
+    }
+
+    @MainActor
+    func testTamperedOrReplacedDelivery() async throws {
+        let session = try await launch()
+        let card = try await parse("clip.mp4", in: session)
+        session.download(card)
+        try await waitFor { session.activeCount == 0 }
+        let task = try XCTUnwrap(session.tasks.first)
+        let path = try XCTUnwrap(task.path)
+        let file = URL(fileURLWithPath: path)
+        let bytes = try Data(contentsOf: file)
+        let original = try XCTUnwrap(task.receipt)
+        var before = stat()
+        XCTAssertEqual(lstat(path, &before), 0)
+        let times = [before.st_atimespec, before.st_mtimespec]
+        session.presentFile = { _, _ in XCTFail("Unverified file reached the system opener"); return false }
+
+        // Change just one byte on the same inode and put the original mtime back.
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.write(contentsOf: Data([bytes[0] ^ 1]))
+        try handle.close()
+        XCTAssertEqual(utimensat(AT_FDCWD, path, times, 0), 0)
+        let changed = try XCTUnwrap(FileIdentity(file))
+        XCTAssertEqual(changed.inode, original.inode)
+        XCTAssertEqual(changed.modified, original.modified)
+        XCTAssertNotEqual(changed.changed, original.changed)
+        session.open(task, reveal: true)
+        try await waitFor { session.checkingFiles.isEmpty }
+        XCTAssertTrue(session.notice.contains("替换"))
+
+        // Even identical bytes with the original mtime cannot replace the receipt's file.
+        try FileManager.default.moveItem(at: file, to: work.appendingPathComponent("aside.mp4"))
+        try bytes.write(to: file)
+        XCTAssertEqual(utimensat(AT_FDCWD, path, times, 0), 0)
+        XCTAssertNotEqual(FileIdentity(file)?.inode, original.inode)
+        session.notice = ""
+        session.open(task)
+        try await waitFor { session.checkingFiles.isEmpty }
+        XCTAssertTrue(session.notice.contains("替换"))
     }
 }

@@ -402,6 +402,8 @@ if '--package-path' in sys.argv:
         print(f"Test Case '-[MediaClientTests.{cls} {name}]' passed (0.082 seconds).")
     window = [] if mode == 'swift-without-window' else [
         'LiveSessionTests.WindowIntegrationTests testRealSelectionAndPublication',
+        'LiveSessionTests.WindowIntegrationTests testAudioAfterMetadataChange',
+        'LiveSessionTests.WindowIntegrationTests testTamperedOrReplacedDelivery',
         'LiveSessionTests.WindowIntegrationTests testBothFormatsStayBound',
         'LiveSessionTests.WindowIntegrationTests testCancelWhilePeerDelivers',
         'LiveSessionTests.WindowIntegrationTests testCancelFirstOfTwoActiveTransfers',

@@ -34,6 +34,7 @@ public struct DownloadTask: Identifiable {
     public var canCancel: Bool { [.accepted, .downloading, .processing].contains(status) }
     public var active: Bool { canCancel || status == .submitting || status == .cancelling }
     var receipt: FileIdentity?
+    var sha256: Data?
     public internal(set) var canRetry = false
 }
 
@@ -57,6 +58,8 @@ public final class WindowSession: ObservableObject {
     var cancellations: [Int: (UUID, DownloadStatus)] = [:]
     var engineTasks: [String: UUID] = [:]
     var defaultFolder: URL?
+    var presentFile: (URL, Bool) -> Bool = WindowSession.showFile
+    var checkingFiles: [UUID: Task<Bool, Never>] = [:]
     let root: URL
     public init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil) {
         self.root = root
@@ -91,6 +94,8 @@ public final class WindowSession: ObservableObject {
     }
 
     public func shutdown(_ completion: @escaping () -> Void) {
+        for check in checkingFiles.values { check.cancel() }
+        checkingFiles.removeAll()
         guard let connection else { completion(); return }
         ready = false
         closing.append(completion)

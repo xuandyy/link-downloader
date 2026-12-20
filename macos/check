@@ -172,6 +172,8 @@ SWIFT_REQUIRED = {
     )
 } | {
     "LiveSessionTests.WindowIntegrationTests testRealSelectionAndPublication",
+    "LiveSessionTests.WindowIntegrationTests testAudioAfterMetadataChange",
+    "LiveSessionTests.WindowIntegrationTests testTamperedOrReplacedDelivery",
     "LiveSessionTests.WindowIntegrationTests testBothFormatsStayBound",
     "LiveSessionTests.WindowIntegrationTests testCancelWhilePeerDelivers",
     "LiveSessionTests.WindowIntegrationTests testCancelFirstOfTwoActiveTransfers",

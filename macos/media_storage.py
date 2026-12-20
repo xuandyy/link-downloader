@@ -139,6 +139,7 @@ class Storage:
         self.resources = ExitStack()
         self.attempted = False
         self.published = None
+        self.published_digest = None
         try:
             self.dest = self._own(os.open(directory, os.O_DIRECTORY | os.O_RDONLY))
             with _guard:
@@ -259,6 +260,7 @@ class Storage:
                             raise MediaError('unknown_outcome')
                         self.published = (target, self._own(os.dup(fd)), stamp)
                         self.confirm()
+                        self.published_digest = expected
                         return result
                     raise MediaError('unsafe_destination')
         except OSError as exc:

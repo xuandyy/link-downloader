@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import MediaClient
 import UniformTypeIdentifiers
 
@@ -10,16 +11,49 @@ struct FileIdentity: Equatable, Decodable {
 
     init?(_ url: URL) {
         var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        guard lstat(url.path, &info) == 0 else { return nil }
+        self.init(info)
+    }
+
+    private init?(_ info: stat) {
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return nil }
         device = info.st_dev
         inode = info.st_ino
         size = info.st_size
         modified = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
         changed = Int64(info.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(info.st_ctimespec.tv_nsec)
     }
+
+    func sameObject(as other: FileIdentity) -> Bool {
+        device == other.device && inode == other.inode && size == other.size && modified == other.modified
+    }
+
+    // Opening a file may set a last-used xattr. A ctime change can also mean
+    // an in-place edit with a restored mtime, so require the publication hash.
+    func matchesContents(of file: URL, expected: Data) -> Bool {
+        let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, FileIdentity(info) == self else { return false }
+        var hash = SHA256()
+        var remaining = size
+        var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        while remaining > 0 {
+            if Task.isCancelled { return false }
+            let length = min(buffer.count, Int(remaining))
+            let count = Darwin.read(fd, &buffer, length)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { return false }
+            buffer.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[..<count])) }
+            remaining -= Int64(count)
+        }
+        return fstat(fd, &info) == 0 && FileIdentity(info) == self && Data(hash.finalize()) == expected
+    }
 }
 
 private struct Metrics: Decodable {
+    var sha256: Data?
     var downloaded, total: Int64?
     var speed, eta: Double?
     var stage, code: String?
@@ -59,18 +93,54 @@ extension WindowSession {
             return
         }
         let file = URL(fileURLWithPath: path)
-        guard FileIdentity(file) == receipt else {
-            notice = "成品已移动、被替换或不可访问，请检查保存目录。"
+        let unavailable = "成品已移动、被替换或不可访问，请检查保存目录。"
+        guard let current = FileIdentity(file), current.sameObject(as: receipt) else {
+            notice = unavailable
             return
         }
-        if reveal {
-            NSWorkspace.shared.activateFileViewerSelecting([file])
-        } else if let type = UTType(filenameExtension: file.pathExtension),
-                  type.conforms(to: .audiovisualContent), NSWorkspace.shared.open(file) {
-            notice = "已请求打开成品。"
+        if current == receipt {
+            present(file, reveal: reveal)
+            return
+        }
+        guard let digest = task.sha256 else {
+            notice = unavailable
+            return
+        }
+        let id = task.id
+        guard checkingFiles[id] == nil else { return }
+        notice = "正在核对成品内容…"
+        let check = Task.detached(priority: .userInitiated) {
+            current.matchesContents(of: file, expected: digest)
+        }
+        checkingFiles[id] = check
+        Task { [weak self] in
+            let valid = await check.value
+            guard let self, !check.isCancelled else { return }
+            self.checkingFiles[id] = nil
+            guard valid, FileIdentity(file) == current else {
+                self.notice = unavailable
+                return
+            }
+            self.present(file, reveal: reveal)
+        }
+    }
+
+    private func present(_ file: URL, reveal: Bool) {
+        if presentFile(file, reveal) {
+            notice = reveal ? "已请求在 Finder 中显示成品。" : "已请求打开成品。"
         } else {
             notice = "无法直接播放，请在 Finder 中显示并选择播放器。"
         }
+    }
+
+    static func showFile(_ file: URL, reveal: Bool) -> Bool {
+        if reveal {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+            return true
+        }
+        guard let type = UTType(filenameExtension: file.pathExtension),
+              type.conforms(to: .audiovisualContent) else { return false }
+        return NSWorkspace.shared.open(file)
     }
 
     public func cancel(_ task: DownloadTask) {
@@ -185,6 +255,7 @@ extension WindowSession {
             if file.deletingLastPathComponent().path == task.directory.path {
                 // Never adopt a same-name replacement while this frame waits for the main thread.
                 task.receipt = details?.identity
+                task.sha256 = details?.sha256
             }
             if case let .deliveredWithGaps(_, _, count, seconds) = event {
                 task.status = .incomplete

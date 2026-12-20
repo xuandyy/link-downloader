@@ -1,5 +1,6 @@
 """Translate upstream task ownership and worker completion to protocol events."""
 from contextlib import ExitStack
+import base64
 import copy
 import hashlib
 import os
@@ -394,6 +395,7 @@ class Downloads:
                     identity = dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
                                     modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns)
                     event.update(status='delivered', path=task.filepath, identity=identity,
+                                 sha256=base64.b64encode(task.files.storage.published_digest).decode('ascii'),
                                  **media_fragments.summary(task))
                     if task.files.failure:
                         event.update(code=task.files.failure)
