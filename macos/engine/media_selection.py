@@ -34,3 +34,46 @@ def basename(video, option, params, naming):
                 c in '/:\\' or unicodedata.category(c).startswith('C') for c in name)):
         raise MediaError('invalid_name')
     return name.strip()
+
+
+def fingerprint(value):
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def source(url, samples):
+    # Reconstruct only known public IDs. A loopback fixture must be explicitly
+    # enabled at launch and never retains query parameters or arbitrary paths.
+    parts = urlsplit(url)
+    if (samples and parts.hostname == '127.0.0.1' and parts.port and not parts.query and not parts.fragment
+            and re.fullmatch(r'/[a-zA-Z0-9_-]{1,32}\.(mp4|mpd|m3u8|html)', parts.path)):
+        return url
+    if parts.hostname in ('www.bilibili.com', 'bilibili.com'):
+        match = re.fullmatch(r'/video/(BV[a-zA-Z0-9]{10})/?', parts.path)
+        if match:
+            from urllib.parse import parse_qs
+            episode = parse_qs(parts.query).get('p', ['1'])
+            if len(episode) == 1 and re.fullmatch('[1-9][0-9]{0,5}', episode[0]):
+                return 'https://www.bilibili.com/video/' + match[1] + '?p=' + episode[0]
+    if parts.hostname == 'www.douyin.com' and re.fullmatch('/video/[0-9]{10,25}', parts.path):
+        return 'https://www.douyin.com' + parts.path
+    return None
+
+
+def selection(video, option, samples):
+    info = video.info
+    def fields(data, names):
+        return [data.get(key) for key in names.split()]
+
+    page = source(video.url, samples)
+    work = fields(info, 'extractor_key id playlist_id playlist_index episode_number uploader_id duration')
+    tracks = []
+    for fid, _ in option.streams:
+        selected = [f for f in info.get('formats') or [info] if f.get('format_id') == fid]
+        if len(selected) != 1:
+            raise MediaError('invalid_selection')
+        tracks.append(fields(selected[0], 'format_id protocol ext vcodec acodec width height fps '
+                             'tbr abr language audio_channels dynamic_range'))
+    return dict(page=page, sourceKey=fingerprint(page or video.url),
+                selection=fingerprint([work, option.kind, option.variant, option.format, tracks]))

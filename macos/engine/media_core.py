@@ -55,7 +55,7 @@ class MediaCore:
     capabilities = ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel"]
 
     def __init__(self):
-        self.library = None
+        self.library = self.jobs = None
         self.results = {}
         self.lock = threading.Lock()
         self.home = tempfile.TemporaryDirectory(prefix='link-anonymous-')
@@ -113,7 +113,8 @@ class MediaCore:
         if self.library:
             from macos.engine.media_selection import basename
             name = basename(video, option, params, self.library.settings()['naming'])
-        self.downloads.start(video, option, directory, task_id, update, expected, name)
+        return self.downloads.start(video, option, directory, task_id, update, expected, name,
+                                    jobs=self.jobs, params=params)
 
     def cancel(self, task_id):
         self.downloads.cancel(task_id)

@@ -274,3 +274,35 @@ os.fstat = other_volume
         self.assertEqual({path.name for path in paths}, {'试片 (2).mp4', '试片 (3).mp4'})
         self.assertEqual((self.dest / '试片.mp4').read_bytes(), b'keep')
         self.stop(p)
+
+    def submit(self, p, sample, name='slow.mp4', **options):
+        from uuid import uuid4
+        item = self.parse(p, sample.url(name))
+        params = dict(self.directory(), resultId=item['resultId'], formatId=item['formats'][0]['formatId'],
+                      operationId=str(uuid4()))
+        params.update(options)
+        return self.call(p, 'download', **params)['result'], params
+
+    def test_job_is_durable_and_operation_is_unique(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        job, params = self.submit(p, sample)
+        self.assertTrue(job['jobId'])
+        self.assertTrue(sample.started.wait(5))
+        self.assertEqual(self.call(p, 'download', **params)['error']['code'], 'stale_version')
+        self.call(p, 'release', resultId=params['resultId'])
+        active, = self.call(p, 'jobs')['result']['items']
+        self.assertEqual(active['jobId'], job['jobId'])
+        self.assertEqual(active['status'], 'active')
+        p.kill()
+        p.wait(timeout=5)
+        again = self.engine()
+        self.call(again, 'openLibrary')
+        old, = self.call(again, 'jobs')['result']['items']
+        self.assertEqual(old['jobId'], job['jobId'])
+        self.assertNotEqual(old['status'], 'active')
+        self.assertGreater(old['version'], active['version'])
+        self.assertFalse(list(self.dest.iterdir()))
+        self.stop(again)

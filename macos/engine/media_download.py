@@ -43,9 +43,9 @@ def _tracks(task):
 
 
 class _OwnedFiles(TaskFiles):
-    def __init__(self, directory):
+    def __init__(self, directory, parent=None):
         super().__init__(directory)
-        self.storage = Storage(directory)
+        self.storage = Storage(directory, parent)
         self.digests = {}
         self.failure = None
         self.detail = None
@@ -193,8 +193,20 @@ _current = threading.local()
 
 
 class _Manager(core.DownloadManager):
+    def _download(self, task):
+        if task.jobs:
+            try:
+                task.jobs.started(task.job)
+            except MediaError:
+                task.files.failure = 'library_write'
+                self._transition(task, core.FAILED)
+                return
+        super()._download(task)
+
     def _build_opts(self, task, logger):
         options = super()._build_opts(task, logger)
+        if task.jobs:
+            options['outtmpl'] = {'default': os.path.join(task.out_dir.replace('%', '%%'), 'stream.%(ext)s')}
         options.pop('mac_selection', None)
         options['mac_connections'] = options.pop('vd_connections', 1)
         options['vd_cancel_http'] = options['vd_should_stop']
@@ -346,7 +358,7 @@ class Downloads:
 
         self.manager = _Manager(current_settings, self._updated, lambda *args: None)
 
-    def start(self, video, option, directory, task_id, update, expected=None, name=None):
+    def start(self, video, option, directory, task_id, update, expected=None, name=None, *, jobs=None, params=None):
         folder = Path(directory)
         try:
             usable = folder.is_absolute() and folder.is_dir() and os.access(folder, os.W_OK | os.X_OK)
@@ -363,7 +375,8 @@ class Downloads:
         with self.lock:
             if len(self.active) >= 32:
                 raise MediaError('busy')
-            task.files = _OwnedFiles(str(folder))
+            task.jobs = jobs
+            task.files = _OwnedFiles(str(folder), jobs.library.root if jobs else None)
             task.files.extended = self.extended
             task.basename = name
             # The folder may have changed since the window captured the selection.
@@ -375,11 +388,21 @@ class Downloads:
                     store.close()
                     raise MediaError('unsafe_destination')
             task.out_dir = str(task.files.storage.folder)
+            receipt = dict(taskId=task_id)
+            if jobs:
+                try:
+                    task.job = jobs.accept(video, option, params, name, task_id)
+                    receipt.update(jobId=task.job['jobId'], version=task.job['version'])
+                except BaseException:
+                    task.files.storage.cleanup()
+                    task.files.storage.close()
+                    raise
             self.active[task] = task_id, update
         if not self.installed:
             _install_hooks()
             self.installed = True
         self.manager.add(task)
+        return receipt
 
     def _updated(self, task):
         with self.lock:
@@ -425,6 +448,13 @@ class Downloads:
                     if detail:
                         event['detail'] = detail
                 storage.close()
+            if task.jobs:
+                event.update(jobId=task.job['jobId'], version=task.job['version'])
+                if event['status'] != 'progress':
+                    try:
+                        task.jobs.finish(task.job, event)
+                    except MediaError:
+                        event.update(status='failed', code='unknown_outcome', version=task.job['version'] + 1)
             update(event)
 
     def cancel(self, task_id):

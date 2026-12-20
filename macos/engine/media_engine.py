@@ -323,9 +323,12 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
             error = 'handshake_required'
         elif method == 'openLibrary' and library_path:
             from macos.engine.media_library import Library
+            from macos.engine.media_jobs import Jobs
             try:
                 if core.library is None:
                     core.library = Library(library_path, samples)
+                if not core.jobs:
+                    core.jobs = Jobs(core.library)
                 reply['result'] = core.library.settings()
                 core.downloads.extended = True
             except MediaError as exc:
@@ -333,6 +336,11 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
         elif method == 'settings' and core.library:
             try:
                 reply['result'] = core.library.settings(params)
+            except MediaError as exc:
+                error = exc.code
+        elif method == 'jobs' and core.jobs:
+            try:
+                reply['result'] = core.jobs.page(params)
             except MediaError as exc:
                 error = exc.code
         elif method == 'cancel':
@@ -354,8 +362,7 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                     expected = None
                     if 'directoryDevice' in params or 'directoryInode' in params:
                         expected = (params.get('directoryDevice'), params.get('directoryInode'))
-                    core.download(*fields, task, events.update, expected, params)
-                    reply['result'] = {'taskId': task}
+                    reply['result'] = core.download(*fields, task, events.update, expected, params)
                 except MediaError as exc:
                     reply['error'] = dict(code=exc.code, **exc.details)
         elif method == 'release':
