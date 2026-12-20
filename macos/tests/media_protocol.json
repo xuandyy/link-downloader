@@ -3,6 +3,12 @@
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},
     "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel"], "credentials": false}}
   },
+  "authorizedJob": {
+    "scenario": "仅在 sessionGrantsV1 与 subtitlesV1 协商后。访问版本是当前会话的随机编号，凭据只经专用通道。",
+    "parse": {"id": 301, "method": "parse", "params": {"url": "https://example.invalid/watch", "accessRevision": "85ac855a-faba-4f63-96b9-eb4cd3478630"}},
+    "request": {"id": 302, "method": "download", "params": {"operationId": "6be2c660-507d-41f2-a983-adfa92c02f75", "resultId": "r1", "formatId": "f1", "subtitles": true, "directory": "/tmp/media", "directoryDevice": "16777234", "directoryInode": "42"}},
+    "resume": {"id": 303, "method": "continue", "params": {"jobId": "j1", "version": 2, "accessRevision": "85ac855a-faba-4f63-96b9-eb4cd3478630"}}
+  },
   "jobsHello": {
     "scenario": "以下独立样例串联一次协商、任务受理、暂停、分页、手动继续和交付。目录与身份为虚构值。",
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},

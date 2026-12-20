@@ -321,7 +321,7 @@ class TrafficTest(unittest.TestCase):
                 self.assertEqual((valid, sent), (path.startswith('/member/hd'),) * 2, path)
         self.shutdown()
 
-    def test_echoed_secret_cannot_leave_its_origin_or_reach_the_window(self):
+    def test_echoed_grant_cannot_leave_its_origin_or_reach_the_window(self):
         def route(path, member):
             if path == '/member/page.html':
                 content = b'<title>fixture-session</title><video src="/member/clip.mp4"></video>'

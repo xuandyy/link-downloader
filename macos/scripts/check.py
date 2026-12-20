@@ -25,6 +25,27 @@ CORE = [*REQUIRED["core_offline"],
         "SeparateHlsAudioTest.test_merge", "YouTubeLoginTest.test_v8_head"]
 # Independent of discovery: missing modules or renamed safety cases must fail.
 MAC_REQUIRED = {
+    "test_media_access": (
+        "AccessTest.test_revocation_during_request_preparation",
+        "AccessTest.test_short_lived_cookie_is_not_a_login",
+        "TrafficTest.test_member_and_anonymous_downloads",
+        "TrafficTest.test_echoed_grant_cannot_leave_its_origin_or_reach_the_window",
+        "TrafficTest.test_revoked_attachment_does_not_follow_or_return_late_bytes",
+    ),
+    "test_media_subtitles": (
+        "SubtitleTest.test_opt_in_real_files_and_name_conflicts",
+        "SubtitleTest.test_bilibili_current_episode_cc_deferred_until_opt_in",
+        "SubtitleTest.test_inlined_and_decoded_login_echo_never_reaches_publication",
+        "SubtitleTest.test_receipt_loss_inspects_each_file_without_republishing",
+        "SubtitleTest.test_first_receipt_rechecked_before_reporting_second",
+        "SubtitleTest.test_shutdown_during_second_save_drains_then_confirms_history",
+        "SubtitleTest.test_paused_choice_survives_restart",
+        "SubtitleTest.test_cancel_waits_for_blocked_second_track",
+    ),
+    "test_site_shares": (
+        "SiteShareTests.test_anonymous_and_scoped_share_links",
+        "SiteShareTests.test_missing_note_does_not_imply_expired_login",
+    ),
     "test_build_app": (
         "BuildAppTest.test_signed_bundle", "BuildAppTest.test_refuse_foreign_outputs",
         "BuildAppTest.test_rebuild_preserves_last_verified_app",
@@ -94,6 +115,8 @@ MAC_REQUIRED = {
         "ConcurrencyTest.test_failed_task_does_not_stop_peer",
     ),
     "test_media_library": (
+        "LibraryTest.test_member_resume_rechecks_grant_and_retains_checkpoint_after_denial",
+        "LibraryTest.test_member_resume_pins_grant_and_work_without_persisting_signed_links",
         "LibraryTest.test_preferences_across_sessions",
         "LibraryTest.test_invalid_library_never_reset",
         "LibraryTest.test_swapped_library_and_full_disk_abort",
@@ -222,6 +245,19 @@ SWIFT_REQUIRED = {
     )
 } | {
     "LiveSessionTests.WindowIntegrationTests testLibraryRestoresDestinationAndRejectsSecondWriter",
+    "LiveSessionTests.WindowIntegrationTests testPrivateChannelSelectsAuthorizedMediaThenRevokes",
+    "LiveSessionTests.WindowIntegrationTests testAccountsReopenLockedAndAnonymousWindowRemainsUsable",
+    "LiveSessionTests.WindowIntegrationTests testBilibiliCCAfterScanMatchesAccountAndEpisode",
+    "LiveSessionTests.WindowIntegrationTests testSubtitleChoiceIsFrozenAndHistoryChecksTheFile",
+    "LiveSessionTests.WindowSessionTests testOldPeerCannotResumeAccountJobAnonymously",
+    "LiveSessionTests.CredentialVaultTests testTamperAndStaleWriterNeverReplaceFile",
+    "LiveSessionTests.CredentialVaultTests testFailedRecheckWritePermanentlyRevokesBothExpiredAndSwitchedIdentity",
+    "LiveSessionTests.SiteAccountTests testExitRevokesImmediatelyRejectsDelayedVerificationAndRetriesAfterRestart",
+    "LiveSessionTests.LoginCodeTests testVirtualExpiryAndLateConfirmationAfterCancel",
+    "LiveSessionTests.CookieImportTests testPreviewRestrictsSitesAndOnlyConfirmedCookiesSurviveRestart",
+    "LiveSessionTests.CookieImportTests testEncodedFrameBudgetIsEnforcedBeforeOverwritingAUsableLogin",
+    "LiveWindowTests.SiteLoginTests testClosingDuringVerificationNeverCommits",
+    "LiveWindowTests.SiteLoginTests testLocalPageRequiresConfirmationAndDoesNotShareCookies",
     "LiveSessionTests.WindowIntegrationTests testInterruptedJobSurvivesClearAndReopenWithoutReplay",
     "LiveSessionTests.WindowIntegrationTests testRealPauseAndQuitRetainStoppedJobWhilePeerFinishes",
     "LiveSessionTests.WindowIntegrationTests testStrongEntityRelaunchFetchesOnlyVerifiedGaps",
