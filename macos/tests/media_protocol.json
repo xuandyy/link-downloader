@@ -3,6 +3,42 @@
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},
     "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel"], "credentials": false}}
   },
+  "jobsHello": {
+    "scenario": "以下独立样例串联一次协商、任务受理、暂停、分页、手动继续和交付。目录与身份为虚构值。",
+    "request": {"id": 17, "method": "hello", "params": {"major": 1}},
+    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel", "jobsV1"], "credentials": false}}
+  },
+  "openLibrary": {
+    "request": {"id": 18, "method": "openLibrary", "params": {}},
+    "reply": {"id": 18, "result": {"version": 1, "naming": "quality"}}
+  },
+  "admitJob": {
+    "request": {"id": 201, "method": "download", "params": {"operationId": "51B6F633-2F30-45AA-8E18-9235AE134DB9", "resultId": "r1", "formatId": "f1", "basename": "clip", "directory": "/tmp/media", "directoryDevice": "16777234", "directoryInode": "42"}},
+    "reply": {"id": 201, "result": {"jobId": "j1", "taskId": "a1", "version": 1}},
+    "events": [{"event": "task", "status": "progress", "jobId": "j1", "taskId": "a1", "version": 1, "stage": "downloading", "progress": 0.5, "downloaded": 524288, "total": 1048576}]
+  },
+  "pauseJob": {
+    "request": {"id": 202, "method": "pause", "params": {"jobId": "j1", "taskId": "a1", "version": 1}},
+    "reply": {"id": 202, "result": {"accepted": true}},
+    "events": [{"event": "task", "status": "paused", "jobId": "j1", "taskId": "a1", "version": 2}]
+  },
+  "jobs": {
+    "request": {"id": 203, "method": "jobs", "params": {}},
+    "reply": {"id": 203, "result": {"items": [
+      {"jobId": "j1", "taskId": "a1", "version": 2, "status": "paused", "title": "Clip", "label": "MP4", "basename": "clip", "directory": "/tmp/media", "directoryDevice": "16777234", "directoryInode": "42", "size": 1048576}
+    ]}}
+  },
+  "continueJob": {
+    "request": {"id": 204, "method": "continue", "params": {"jobId": "j1", "version": 2}},
+    "reply": {"id": 204, "result": {"jobId": "j1", "taskId": "a2", "version": 3}},
+    "events": [{"event": "task", "status": "delivered", "jobId": "j1", "taskId": "a2", "version": 4, "path": "/tmp/media/clip.mp4", "identity": {"device": 16777234, "inode": 99, "size": 1048576, "modified": 1700000000000000000, "changed": 1700000000000000000}, "sha256": "MOFJVevxNSJm3C/4Bn5oEEYH51CrudOzZYK4r5Cfy1g="}]
+  },
+  "history": {
+    "request": {"id": 205, "method": "history", "params": {}},
+    "reply": {"id": 205, "result": {"items": [
+      {"jobId": "j1", "taskId": "a2", "version": 4, "status": "delivered", "title": "Clip", "label": "MP4", "basename": "clip", "directory": "/tmp/media", "directoryDevice": "16777234", "directoryInode": "42", "size": 1048576, "deliveredAt": 1700000001.5, "path": "/tmp/media/clip.mp4", "identity": {"device": 16777234, "inode": 99, "size": 1048576, "modified": 1700000000000000000, "changed": 1700000000000000000}, "sha256": "MOFJVevxNSJm3C/4Bn5oEEYH51CrudOzZYK4r5Cfy1g="}
+    ]}}
+  },
   "shutdown": {
     "request": {"id": 23, "method": "shutdown", "params": {}},
     "reply": {"id": 23, "result": true}

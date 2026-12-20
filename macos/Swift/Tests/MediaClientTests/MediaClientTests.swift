@@ -374,3 +374,52 @@ extension MediaClientTests {
         }
     }
 }
+
+extension MediaClientTests {
+    func testSharedJobProtocolAcrossTwoAttemptsAndHistory() throws {
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/tests/media_protocol.json"))
+        let samples = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
+        let names = ["jobsHello", "openLibrary", "admitJob", "pauseJob", "jobs", "continueJob", "history", "shutdown"]
+        let folder = try fixture("""
+        import json
+        with open("media_protocol.json") as file:
+            examples = json.load(file)
+        for key in \(names):
+            example = examples[key]
+            assert json.loads(input()) == example['request']
+            print(json.dumps(example['reply']), flush=True)
+            for event in example.get('events', []):
+                print(json.dumps(event), flush=True)
+        """)
+        try data.write(to: folder.appendingPathComponent("media_protocol.json"))
+        let pipe = Pipe()
+        for name in names.dropFirst().dropLast() {
+            let command = try XCTUnwrap(samples[name]?["request"] as? NSDictionary, name)
+            try pipe.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: command) + [10])
+        }
+        try pipe.fileHandleForWriting.close()
+        var ids = [Int]()
+        var attempts = [JobAttempt]()
+        var events = [DownloadEvent]()
+        try MediaClient(root: folder, library: folder.appendingPathComponent("library"))
+            .run(input: pipe.fileHandleForReading) { line in
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
+                if let id = frame["id"] as? Int {
+                    ids.append(id)
+                    if let reply = try? JSONDecoder().decode(JobAttempt.Reply.self, from: line) {
+                        attempts.append(reply.result)
+                    }
+                } else {
+                    events.append(try JSONDecoder().decode(DownloadEvent.self, from: line))
+                }
+            }
+        XCTAssertEqual(ids, [17, 18, 201, 202, 203, 204, 205, 23])
+        XCTAssertEqual(attempts.map(\.jobId), ["j1", "j1"])
+        XCTAssertEqual(attempts.map(\.taskId), ["a1", "a2"])
+        XCTAssertEqual(attempts.map(\.version), [1, 3])
+        guard events.count == 3, case .progress("a1", 0.5, nil, nil) = events[0],
+              case .paused("a1") = events[1], case .delivered("a2", "/tmp/media/clip.mp4") = events[2] else {
+            return XCTFail("Expected progress, confirmed pause and delivery")
+        }
+    }
+}
