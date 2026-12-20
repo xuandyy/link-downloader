@@ -85,6 +85,8 @@ final class QuitFlow {
     private enum State { case running, stopping, stopped }
     private var state = State.running
 
+    func abort() { state = .running }
+
     func request(active: Int, confirm: (Int) -> Bool, stop: (@escaping () -> Void) -> Void,
                  terminate: @escaping () -> Void) -> NSApplication.TerminateReply {
         if state == .stopped { return .terminateNow }
@@ -157,20 +159,42 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        quit.request(active: session.activeCount, confirm: confirmQuit, stop: { finished in
+        if session.disconnected, session.shutdownIssue != nil {
+            let alert = NSAlert()
+            alert.messageText = "保存结果未确认，仍要退出吗？"
+            alert.informativeText = "建议返回并重启引擎，先核对未完成任务。"
+            alert.addButton(withTitle: "返回")
+            alert.addButton(withTitle: "仍要退出")
+            return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        }
+        return quit.request(active: session.activeCount, confirm: confirmQuit, stop: { finished in
             window.ignoresMouseEvents = true
             window.title = "正在停止并退出…"
-            session.shutdown(finished)
+            session.shutdown { [weak self] in
+                guard let self, let issue = self.session.shutdownIssue else { finished(); return }
+                self.quit.abort()
+                self.window.ignoresMouseEvents = false
+                self.window.title = "链接解析下载器"
+                self.showDownloads()
+                DispatchQueue.main.async {
+                    let alert = NSAlert()
+                    alert.messageText = "未能确认任务已保存"
+                    alert.informativeText = issue
+                    alert.addButton(withTitle: "返回窗口")
+                    if self.session.ready { alert.addButton(withTitle: "重试保存并退出") }
+                    if alert.runModal() == .alertSecondButtonReturn { sender.terminate(nil) }
+                }
+            }
         }, terminate: { DispatchQueue.main.async { sender.terminate(nil) } })
     }
 
     private func confirmQuit(_ count: Int) -> Bool {
         show()
         let alert = NSAlert()
-        alert.messageText = "还有 \(count) 个下载任务未完成，要停止并退出吗？"
-        alert.informativeText = "退出后无法自动恢复这些任务。只关闭窗口，下载会在后台继续。"
+        alert.messageText = "还有 \(count) 个下载任务未完成，要暂停并退出吗？"
+        alert.informativeText = "下次打开后需手动继续。部分来源可能需要重新下载。只关闭窗口，下载会在后台继续。"
         alert.addButton(withTitle: "返回").keyEquivalent = "\r"
-        alert.addButton(withTitle: "停止并退出").hasDestructiveAction = true
+        alert.addButton(withTitle: "暂停并退出")
         return alert.runModal() == .alertSecondButtonReturn
     }
 
