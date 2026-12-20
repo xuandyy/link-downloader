@@ -516,3 +516,44 @@ Jobs.intent = no_space
         self.assertEqual(event['jobId'], first['jobId'])
         self.assertEqual((self.dest / '保留.mp4').read_bytes(), original)
         self.stop(p)
+
+    def test_clear_history_is_durable_and_does_not_delete_files(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        entries = []
+        for _ in range(2):
+            accepted, params = self.submit(p, sample, 'clip.mp4', basename='本地记录')
+            self.finish(p, accepted['taskId'])
+            entries.append(accepted['jobId'])
+        self.stop(p)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        rows = self.call(p, 'history')['result']['items']
+        self.assertEqual([r['jobId'] for r in rows], entries[::-1])
+        self.assertNotEqual(rows[0]['path'], rows[1]['path'])
+        self.assertTrue(all(r['deliveredAt'] and r['sha256'] and r['identity'] for r in rows))
+        self.assertTrue(self.call(p, 'removeHistory', jobId=entries[0])['result'])
+        self.assertEqual(len(self.call(p, 'history')['result']['items']), 1)
+        active, _ = self.submit(p, sample)
+        self.assertTrue(sample.started.wait(4))
+        self.call(p, 'pause', **active)
+        sample.release.set()
+        self.finish(p, active['taskId'])
+        self.assertTrue(self.call(p, 'clearHistory')['result'])
+        self.stop(p)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        self.assertFalse(self.call(p, 'history')['result']['items'])
+        self.assertEqual(self.call(p, 'jobs')['result']['items'][0]['jobId'], active['jobId'])
+        item = self.parse(p, sample.url('clip.mp4'))
+        params.update(resultId=item['resultId'], formatId=item['formats'][0]['formatId'])
+        self.assertEqual(self.call(p, 'download', **params)['error']['code'], 'stale_version')
+        self.assertFalse(self.call(p, 'history')['result']['items'])
+        self.stop(p)
+        for row in rows:
+            self.assertEqual(Path(row['path']).read_bytes(), (sample.root / 'clip.mp4').read_bytes())
+        with closing(sqlite3.connect(self.library / 'library.sqlite')) as db:
+            self.assertEqual(db.execute("SELECT data FROM jobs WHERE status='delivered'").fetchall(),
+                             [(None,), (None,)])

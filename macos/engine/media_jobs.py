@@ -299,3 +299,17 @@ class Jobs:
             self.checks[job['taskId']] = (ref, thread, stop)
         thread.start()
         return ref
+
+    def remove_history(self, params, *, clear):
+        with self.library.transaction() as db:
+            if clear:
+                db.execute("UPDATE jobs SET data=NULL WHERE status='delivered'")
+                db.execute('DELETE FROM history')
+            else:
+                key = params.get('jobId')
+                if not isinstance(key, str):
+                    raise MediaError('invalid_request')
+                if not db.execute('DELETE FROM history WHERE id=?', (key,)).rowcount:
+                    raise MediaError('stale_version')
+                db.execute("UPDATE jobs SET data=NULL WHERE status='delivered' AND id=?", (key,))
+        return True

@@ -348,9 +348,14 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 reply['result'] = core.jobs.reconcile(params, events.update)
             except MediaError as exc:
                 error = exc.code
-        elif method == 'jobs' and core.jobs:
+        elif method in ('removeHistory', 'clearHistory') and core.jobs:
             try:
-                reply['result'] = core.jobs.page(params)
+                reply['result'] = core.jobs.remove_history(params, clear=method == 'clearHistory')
+            except MediaError as exc:
+                error = exc.code
+        elif method in ('jobs', 'history') and core.jobs:
+            try:
+                reply['result'] = core.jobs.page(params, history=method == 'history')
             except MediaError as exc:
                 error = exc.code
         elif method in ('pause', 'cancel') and core.jobs:
