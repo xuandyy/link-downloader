@@ -256,6 +256,39 @@ extension MediaClientTests {
         XCTAssertEqual(try JSONSerialization.jsonObject(with: request) as? NSDictionary,
                        samples["download"]?["request"] as? NSDictionary)
     }
+
+    func testVerifiedProtocolSampleMatchesClientContract() throws {
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/tests/media_protocol.json"))
+        let samples = try JSONSerialization.jsonObject(with: data) as! [String: [String: Any]]
+        let hello = try XCTUnwrap((samples["hello"]?["reply"] as? [String: Any])?["result"] as? [String: Any])
+        let capabilities = try XCTUnwrap(hello["capabilities"] as? [String])
+        XCTAssertTrue(capabilities.contains("resolve"))
+        XCTAssertTrue(capabilities.contains("cover"))
+        XCTAssertNotNil(samples["resolve"]?["request"])
+        XCTAssertNotNil(samples["cover"]?["events"])
+
+        let items = try XCTUnwrap(samples["parse"]?["events"] as? [NSDictionary])
+        let parsed = try JSONDecoder().decode(ParseEvent.self, from: JSONSerialization.data(withJSONObject: items[0]))
+        guard case .item(_, let item) = parsed else { return XCTFail("Expected an item") }
+        let selection = try XCTUnwrap(item.select(formatId: "f1"))
+        let verifiedRequest = try selection.downloadRequest(
+            id: 112, directory: URL(fileURLWithPath: "/tmp/media"),
+            expectedDirectory: (device: 16777234, inode: 42))
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: verifiedRequest) as? NSDictionary,
+                       samples["downloadVerified"]?["request"] as? NSDictionary)
+
+        struct Sample: Decodable {
+            let reply: DownloadEvent
+            let events: [DownloadEvent]
+        }
+        struct Container: Decodable { let downloadVerified: Sample }
+        let sample = try JSONDecoder().decode(Container.self, from: data).downloadVerified
+        guard case .accepted(id: 112, taskId: "t3") = sample.reply,
+              sample.events.count == 2,
+              case .progress("t3", 0.5, nil, nil) = sample.events[0],
+              case .deliveredWithGaps("t3", "/tmp/media/clip.mp4", 1, 1.25) = sample.events[1]
+        else { return XCTFail("Unexpected downloadVerified sequence") }
+    }
 }
 
 extension MediaClientTests {

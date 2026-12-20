@@ -2,13 +2,15 @@ import XCTest
 import LiveSession
 
 final class WindowSessionTests: XCTestCase {
+    private let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+    var protocolSample: URL { root.appendingPathComponent("macos/tests/media_protocol.json") }
+
     // Exercise the same MediaClient, pipes and observable state as the window.
     // Only the remote end is scripted to reproduce event order and faults.
     @MainActor
     func session(_ commands: String = "") async throws -> WindowSession {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
         try fm.createDirectory(at: folder.appendingPathComponent("macos/engine"), withIntermediateDirectories: true)
         addTeardownBlock { try fm.removeItem(at: folder) }
         try fm.createSymbolicLink(at: folder.appendingPathComponent(".venv-macos"),
@@ -159,6 +161,11 @@ extension WindowSessionTests {
         try await waitFor { s.cards.last?.cover != nil && !s.parsing }
         XCTAssertNil(s.cards.first?.cover)
         XCTAssertEqual(s.cards.last?.item.title, "C1")
+        let data = try Data(contentsOf: protocolSample)
+        let samples = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
+        let events = try XCTUnwrap(samples["cover"]?["events"] as? [[String: Any]])
+        let encoded = try XCTUnwrap(events.first?["data"] as? String)
+        XCTAssertEqual(s.cards.last?.cover, try XCTUnwrap(Data(base64Encoded: encoded)))
     }
 }
 
@@ -310,6 +317,72 @@ extension WindowSessionTests {
         s.retry(failed)
         s.retry(s.tasks[0])
         XCTAssertEqual(s.tasks.count, 2)
+    }
+
+    @MainActor
+    func testClearDisablesRetryForExistingFailedTasks() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        send(event='task', taskId=tid, status='failed', code='network_failed')
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.download(try XCTUnwrap(s.cards.first))
+        try await waitFor { s.activeCount == 0 }
+        let failed = try XCTUnwrap(s.tasks.first)
+        XCTAssertTrue(failed.canRetry)
+        s.clear()
+        XCTAssertFalse(s.tasks[0].canRetry)
+        s.retry(s.tasks[0])
+        XCTAssertEqual(s.tasks.count, 1)
+    }
+
+    @MainActor
+    func testClearBeforeFailureOrRejectionKeepsRetryDisabled() async throws {
+        let s = try await session("""
+        if number == 1:
+            send(id=id, result=dict(taskId=tid))
+            send(event='task', taskId=tid, status='failed', code='network_failed')
+        else:
+            send(id=id, error=dict(code='busy'))
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.downloadAll()
+        // Clear before the main actor can receive either download reply.
+        s.clear()
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.map(\.status), [.failed, .failed])
+        XCTAssertFalse(s.tasks.contains(where: \.canRetry))
+    }
+
+    @MainActor
+    func testCardExpiryDisablesRetryForEarlierAndLaterFailures() async throws {
+        let s = try await session("""
+        if p['formatId'] == 'v':
+            send(id=id, result=dict(taskId=tid))
+            if number == 1:
+                send(event='task', taskId=tid, status='failed', code='network_failed')
+            else:
+                pending = tid
+        else:
+            send(id=id, error=dict(code='invalid_selection'))
+            if number == 4:
+                send(event='task', taskId=pending, status='failed', code='network_failed')
+        """)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.downloadAll()
+        try await waitFor { s.tasks.last?.canRetry == true && s.tasks.first?.canCancel == true }
+        for card in s.cards { s.select(card, formatID: "a") }
+        s.downloadAll()
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.cards.map(\.expired), [true, true])
+        XCTAssertEqual(s.tasks.map(\.status), [.failed, .failed, .failed, .failed])
+        XCTAssertFalse(s.tasks.contains(where: \.canRetry))
     }
 }
 

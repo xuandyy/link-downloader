@@ -10,6 +10,63 @@ from urllib.parse import urlsplit
 from macos.tests import test_media_cli
 
 
+class ResponseTest(unittest.TestCase):
+    def test_lengths(self):
+        from macos.engine.media_requests import parse_content_length
+
+        self.assertEqual(parse_content_length('0'), 0)
+        self.assertEqual(parse_content_length('0012'), 12)
+        for value in ('', ' 1', '1 ', '1\n', '１', '1,1', '-1', '+1', '1_0', 'bad', None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_content_length(value)
+
+    def test_cover_length(self):
+        from unittest.mock import patch
+        from macos.engine import media_requests
+
+        with patch('requests.Session.send') as send, patch.object(media_requests.Network, 'proxies', return_value={}):
+            response = send.return_value.__enter__.return_value
+            response.is_redirect = False
+            response.status_code = 200
+            response.headers = {'Content-Length': '-1', 'Content-Type': 'image/png'}
+            response.raw.read1.side_effect = [b'abc', b'']
+            self.assertIsNone(media_requests.fetch_cover('http://127.0.0.1/cover'))
+            response.raw.read1.assert_not_called()
+
+    def test_transport_and_hook(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from yt_dlp.networking._requests import RequestsRH
+        from yt_dlp.networking.exceptions import TransportError
+        from macos.engine import media_requests
+
+        class Director:
+            def build_request_director(self, handlers):
+                handler = handlers[0]
+                return SimpleNamespace(handlers={handler.RH_KEY: object.__new__(handler)})
+
+        runtime = SimpleNamespace(YoutubeDL=Director)
+        media_requests.install(runtime)
+        dl = runtime.YoutubeDL()
+        network = Mock()
+        dl.params = {'mac_network': network}
+        handler, = dl.build_request_director([]).handlers.values()
+        error = TransportError('stream')
+        network.proxies.side_effect = ValueError('proxy')
+        with patch.object(RequestsRH, '_send') as send:
+            send.return_value.read.side_effect = error
+            with self.assertRaises(TransportError) as caught:
+                handler._send(None).read()
+            self.assertIs(caught.exception, error)
+            self.assertEqual(network.failure, 'network_failed')
+        with patch.object(RequestsRH, '_create_instance') as create:
+            create.return_value.hooks = {'response': []}
+            hook, = handler._create_instance().hooks['response']
+            network.failure = None
+            hook(SimpleNamespace(status_code=502, cookies={}))
+            self.assertEqual(network.failure, 'network_failed')
+
+
 def controlled_root(root: Path, settings: Path):
     """Test-only engine launcher. Both 'direct' and 'proxy' hosts stay on loopback."""
     root.mkdir(parents=True, exist_ok=True)

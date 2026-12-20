@@ -126,6 +126,7 @@ public final class WindowSession: ObservableObject {
             cards[i].expired = true
             cards[i].cover = nil
         }
+        invalidateRetries()
         for i in tasks.indices where tasks[i].active {
             tasks[i].status = .unknown
             tasks[i].message = advice("unknown_outcome")
@@ -195,6 +196,7 @@ public final class WindowSession: ObservableObject {
         retained.removeAll()
         covers.removeAll()
         cards.removeAll()
+        invalidateRetries()
         duplicate = nil
         focusCard = nil
         notice = "已清空解析结果，下载任务保留。"
@@ -275,19 +277,31 @@ public final class WindowSession: ObservableObject {
         retained.removeAll { $0 == id }
         cards[index].expired = true
         cards[index].cover = nil
+        invalidateRetries(for: id)
+    }
+
+    private func invalidateRetries(for cardID: UUID? = nil) {
+        for i in tasks.indices where tasks[i].canRetry && (cardID == nil || tasks[i].cardID == cardID) {
+            tasks[i].canRetry = false
+        }
     }
 
     private func finishParsing(code: String?) {
+        let completedID = parseID
         parsing = false
         parseID = nil
         guard !discarded else { return }
         switch code {
         case nil:
-            for i in 0..<inserted { cards[i].parseCompleted = true }
+            if let completedID {
+                for i in cards.indices where cards[i].parseID == completedID {
+                    cards[i].parseCompleted = true
+                }
+            }
             // A refreshed playlist need not contain the same items or formats.
             // Keep accepted tasks attached to their original cards.
             var refreshed = false
-            for i in inserted..<cards.count where cards[i].source == source {
+            for i in cards.indices where cards[i].parseID != completedID && cards[i].source == source {
                 refreshed = true
                 if !cards[i].expired {
                     _ = request("release", ["resultId": cards[i].item.resultId])

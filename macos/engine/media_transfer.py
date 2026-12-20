@@ -8,6 +8,7 @@ import time
 
 from app import fastdl, fastfd
 from macos.engine.media_core import MediaError
+from macos.engine.media_requests import download_length
 
 
 BLOCK = 64 * 1024
@@ -53,7 +54,7 @@ def install(current):
         with request() as first, task.files.open_part(tmp, 'wb') as out:
             if first.status != 200 or first.headers.get('Content-Encoding', 'identity') != 'identity':
                 raise MediaError('invalid_response')
-            total = int(first.headers.get('Content-Length') or 0)
+            total = download_length(first.headers, task.network, 'invalid_response', default=0)
             tag = first.headers.get('ETag', '')
             resumable = total > 0 and re.fullmatch(r'"[!#-~]*"', tag)
             parallel = (resumable and first.headers.get('Accept-Ranges') == 'bytes'
@@ -91,11 +92,12 @@ def install(current):
                 check_owner()
                 with request(Range=f'bytes={lo}-{hi-1}', **{'If-Range': tag}) as response:
                     h = response.headers
+                    length = download_length(h, task.network, 'entity_changed', default=hi - lo)
                     if (response.status != 206 or response.url != first.url
                             or h.get('ETag') != tag
                             or h.get('Content-Encoding', 'identity') != 'identity'
                             or h.get('Content-Range') != f'bytes {lo}-{hi-1}/{total}'
-                            or int(h.get('Content-Length', hi - lo)) != hi - lo):
+                            or length != hi - lo):
                         raise MediaError('entity_changed')
                     return receive(response, lo, hi)
 

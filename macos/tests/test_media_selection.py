@@ -6,6 +6,21 @@ import unittest
 from macos.tests import test_media_cli
 
 
+class DisplayTest(unittest.TestCase):
+    def test_single_format(self):
+        from types import SimpleNamespace
+        from macos.engine.media_core import _display
+
+        video = SimpleNamespace(info=dict(vcodec='h264', tbr=512), title='clip',
+                                platform=None, uploader=None, duration=10)
+        option = SimpleNamespace(streams=[('one',)], kind='video', label='MP4', size=None)
+        for formats in (None, [], [{'format_id': 'other'}]):
+            if formats is not None:
+                video.info['formats'] = formats
+            item, = _display(video, 'r1', {'f1': option})['formats']
+            self.assertEqual((item['codec'], item['bitrate']), ('h264', 512))
+
+
 class SelectionTest(unittest.TestCase):
     def setUp(self):
         self.client = test_media_cli.CLITest()

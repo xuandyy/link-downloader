@@ -89,9 +89,25 @@ class StorageTest(unittest.TestCase):
         self.assertEqual((moved / 'file.mp4').read_bytes(), b'original')
         self.assertTrue(self.part.exists())
 
+    def test_cross_device_init(self):
+        fstat = os.fstat
+        dest = self.out.stat()
+
+        def other_volume(fd):
+            st = fstat(fd)
+            if os.path.samestat(st, dest):
+                return os.stat_result((*st[:2], st.st_dev + 1, *st[3:]))
+            return st
+
+        with patch.object(os, 'fstat', other_volume):
+            with self.assertRaisesRegex(MediaError, 'cross_device'):
+                media_storage.Storage(self.out, self.root)
+        self.assertEqual(list(self.store.folder.parent.iterdir()), [self.store.folder])
+        self.assertEqual(list(self.out.iterdir()), [])
+
     def test_cross_device_failure(self):
         with patch.object(media_storage, '_exclusive', side_effect=OSError(errno.EXDEV, 'cross-device')):
-            with self.assertRaisesRegex(MediaError, 'unsafe_destination'):
+            with self.assertRaisesRegex(MediaError, 'cross_device'):
                 self.store.publish(self.part, 'file.mp4', lambda fd: None)
         self.assertEqual(list(self.out.iterdir()), [])
         self.assertEqual(self.part.read_bytes(), b'original')

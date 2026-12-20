@@ -8,6 +8,22 @@ from unittest.mock import patch
 from macos.tests import media_samples, test_media_cli
 
 
+class LengthTest(unittest.TestCase):
+    def test_malformed_length(self):
+        from unittest.mock import MagicMock
+        from macos.engine.media_core import MediaError
+        from macos.engine.media_fragments import _read
+
+        fd = MagicMock()
+        fd.params = {'vd_cancel': lambda: False, 'mac_vod': MagicMock()}
+        response = fd.ydl.urlopen.return_value.__enter__.return_value
+        response.status = 200
+        response.headers = {'Content-Length': 'bad'}
+        response.read.return_value = b'abc'
+        with self.assertRaisesRegex(MediaError, 'invalid_fragment'):
+            _read(fd, {}, {'url': 'http://127.0.0.1/clip.ts'}, {})
+
+
 class FragmentTest(unittest.TestCase):
     def setUp(self):
         self.client = c = test_media_cli.CLITest()
@@ -62,6 +78,21 @@ class FragmentTest(unittest.TestCase):
         result = self.run_task()
         self.check_movie(result)
         self.assertNotIn('missingFragments', result)
+
+    def test_malformed_content_length(self):
+        send = media_samples._Handler.send_header
+
+        def malformed(request, name, value):
+            if request.path == '/sample2.ts' and name.lower() == 'content-length':
+                value = 'bad'
+            send(request, name, value)
+
+        with patch.object(media_samples._Handler, 'send_header', malformed):
+            result = self.run_task()
+        self.assertEqual(result['status'], 'failed')
+        self.assertFalse(list(self.out.iterdir()))
+        self.assertEqual(result['code'], 'incomplete_media')
+        self.check_movie(self.run_task())
 
     def test_missing_middle(self):
         (self.samples.root / 'sample2.ts').unlink()

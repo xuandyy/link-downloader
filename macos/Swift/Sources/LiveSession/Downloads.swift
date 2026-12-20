@@ -181,7 +181,7 @@ extension WindowSession {
     }
 
     public func retry(_ task: DownloadTask, directory: URL? = nil) {
-        guard ready, let i = tasks.firstIndex(where: { $0.id == task.id && $0.canRetry }) else { return }
+        guard ready, tasks.contains(where: { $0.id == task.id && $0.canRetry }) else { return }
         guard var card = cards.first(where: { $0.id == task.cardID && !$0.expired }) else {
             notice = advice("invalid_selection")
             return
@@ -193,7 +193,10 @@ extension WindowSession {
             notice = "原保存目录已被替换，请使用「换目录重试」重新选择。"
             return
         }
-        if submit(card, to: folder, identity: identity) != nil { tasks[i + 1].canRetry = false }
+        if submit(card, to: folder, identity: identity) != nil,
+           let original = tasks.firstIndex(where: { $0.id == task.id }) {
+            tasks[original].canRetry = false
+        }
     }
 
     @discardableResult
@@ -295,7 +298,9 @@ extension WindowSession {
         var task = tasks[i]
         task.status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
         task.message = (rejected ? "未受理。" : "") + advice(code)
+        // A failure may arrive after the original selection was cleared or expired.
         task.canRetry = task.status == .failed && code != "interrupted" && code != "invalid_selection"
+            && cards.contains { $0.id == task.cardID && !$0.expired }
         if code == "invalid_selection", let index = cards.firstIndex(where: { $0.id == task.cardID }) {
             expire(index)
         }

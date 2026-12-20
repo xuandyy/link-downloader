@@ -125,6 +125,8 @@ def _copy(src, dst):
 
 
 def _destination_error(exc):
+    if isinstance(exc, OSError) and exc.errno == errno.EXDEV:
+        return 'cross_device'
     if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
         return 'insufficient_space'
     return 'unsafe_destination'
@@ -144,6 +146,8 @@ class Storage:
             self.dest = self._own(os.open(directory, os.O_DIRECTORY | os.O_RDONLY))
             with _guard:
                 self.root = self._own(_private_folder(root, reuse=True))
+                if os.fstat(self.dest).st_dev != os.fstat(self.root).st_dev:
+                    raise OSError(errno.EXDEV, 'cross-device')
                 with self._serialized():
                     self.work = self._own(_private_folder(self.folder))
                     self._location()

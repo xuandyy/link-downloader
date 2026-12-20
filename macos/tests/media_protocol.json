@@ -1,7 +1,7 @@
 {
   "hello": {
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},
-    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "release", "download", "cancel"], "credentials": false}}
+    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel"], "credentials": false}}
   },
   "shutdown": {
     "request": {"id": 23, "method": "shutdown", "params": {}},
@@ -11,6 +11,24 @@
     "request": {"id": 101, "method": "parse", "params": {"url": "http://127.0.0.1/clip.mp4"}},
     "reply": {"id": 101, "result": {"accepted": true}},
     "events": [{"id": 101, "event": "item", "resultId": "r1", "title": "Clip", "formats": [{"formatId": "f1", "label": "MP4"}]}, {"id": 101, "event": "parse_end", "count": 1}]
+  },
+  "resolve": {
+    "request": {"id": 110, "method": "resolve", "params": {"text": "看这个视频 http://127.0.0.1/clip.mp4"}},
+    "reply": {"id": 110, "result": {"url": "http://127.0.0.1/clip.mp4"}}
+  },
+  "cover": {
+    "request": {"id": 111, "method": "cover", "params": {"resultId": "r1"}},
+    "reply": {"id": 111, "result": {"accepted": true}},
+    "events": [{"id": 111, "event": "cover", "resultId": "r1", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]
+  },
+  "downloadVerified": {
+    "scenario": "目录核对、进度与缺片交付的独立示例。文件身份为虚构值，大小和摘要按 1 MiB 全零数据生成，仅验证协议字段。",
+    "request": {"id": 112, "method": "download", "params": {"resultId": "r1", "formatId": "f1", "directory": "/tmp/media", "directoryDevice": "16777234", "directoryInode": "42"}},
+    "reply": {"id": 112, "result": {"taskId": "t3"}},
+    "events": [
+      {"event": "task", "taskId": "t3", "status": "progress", "progress": 0.5, "post": null, "post_eta": null, "stage": "downloading", "downloaded": 524288, "total": 1048576, "speed": 262144.0, "eta": 2.0},
+      {"event": "task", "taskId": "t3", "status": "delivered", "path": "/tmp/media/clip.mp4", "identity": {"device": 16777234, "inode": 99, "size": 1048576, "modified": 1700000000000000000, "changed": 1700000000000000000}, "sha256": "MOFJVevxNSJm3C/4Bn5oEEYH51CrudOzZYK4r5Cfy1g=", "missingFragments": 1, "missingSeconds": 1.25}
+    ]
   },
   "download": {
     "request": {"id": 102, "method": "download", "params": {"resultId": "r1", "formatId": "f1", "directory": "/tmp/media"}},

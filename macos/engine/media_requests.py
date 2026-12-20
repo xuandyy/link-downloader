@@ -5,7 +5,27 @@ import socket
 import time
 from urllib.parse import urljoin, urlsplit
 
+from macos.engine.media_core import MediaError
 from macos.engine.media_proxy import bypass, system_settings
+
+
+def parse_content_length(value):
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+        raise ValueError('Invalid Content-Length')
+    return int(value)
+
+
+def download_length(headers, network, error, default=None):
+    if 'Content-Length' not in headers:
+        return default
+    try:
+        return parse_content_length(headers['Content-Length'])
+    except ValueError:
+        # The upstream worker flattens exceptions into text. Preserve the
+        # protocol classification unless a transport error already explains it.
+        if network.failure is None:
+            network.failure = 'incomplete_media'
+        raise MediaError(error) from None
 
 
 def _loopback(host):
@@ -94,7 +114,11 @@ def install(runtime):
                 try:
                     return read(*args, **kwargs)
                 except TransportError:
-                    network.failure = 'proxy_failed' if network.proxies(response.url) else 'network_failed'
+                    try:
+                        proxies = network.proxies(response.url)
+                    except Exception:
+                        proxies = None
+                    network.failure = 'proxy_failed' if proxies else 'network_failed'
                     raise
 
             response.read = read_body
@@ -115,7 +139,7 @@ def install(runtime):
                     response.close()
                     raise RequestError('Proxy authentication required')
                 if response.status_code in (502, 503, 504):
-                    self.network.failure = 'proxy_failed' if kwargs['proxies'] else 'network_failed'
+                    self.network.failure = 'proxy_failed' if kwargs.get('proxies') else 'network_failed'
                 elif response.status_code in (401, 403):
                     self.network.failure = 'site_restricted'
                 # Only accept temporary playback cookies set by this origin in
@@ -194,7 +218,7 @@ def fetch_cover(url):
                     if (response.status_code != 200 or mime not in
                             ('image/jpeg', 'image/png', 'image/webp', 'image/gif')
                             or response.headers.get('Content-Encoding', 'identity') != 'identity'
-                            or int(response.headers.get('Content-Length', 0)) > limit):
+                            or parse_content_length(response.headers.get('Content-Length', '0')) > limit):
                         return None
                     image = bytearray()
                     while len(image) <= limit and time.monotonic() < deadline:

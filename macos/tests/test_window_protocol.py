@@ -1,7 +1,11 @@
 """Window requests through the real Swift client, Python adapter and local media."""
+import base64
+import hashlib
+from pathlib import Path
 import unittest
 
 from macos.tests import test_media_cli
+from macos.tests.test_media_engine import SAMPLES
 
 
 class WindowProtocolTest(unittest.TestCase):
@@ -67,22 +71,29 @@ MediaCore.__init__ = wrapped
     def test_cover_is_separate(self):
         c = self.client
         s = c.samples()
-        (s.root / 'cover.jpg').write_bytes(b'photo')
+        sample = SAMPLES['cover']
+        request = sample['request']
+        event, = sample['events']
+        self.assertEqual(request['params'], {'resultId': event['resultId']})
+        self.assertEqual(request['id'], sample['reply']['id'])
+        self.assertEqual(request['id'], event['id'])
+        cover = s.root / 'cover.png'
+        cover.write_bytes(base64.b64decode(event['data'], validate=True))
         self.extractor("""
     def extract(options, url):
         info = original(options, url)
-        info.update(title='示例二', uploader='另一作者', thumbnail=url.rsplit('/', 1)[0] + '/cover.jpg')
+        info.update(title='示例二', uploader='另一作者', thumbnail=url.rsplit('/', 1)[0] + '/cover.png')
         return info
 """)
         item, = c.parse(s.url('clip.mp4'))
         self.assertEqual((item['title'], item['author']), ('示例二', '另一作者'))
         self.assertTrue(item['hasCover'])
-        self.assertNotIn('cover.jpg', str(item))
-        for value in ('cGhvdG8=', None):
-            rid = c.send('cover', resultId=item['resultId'])
-            self.assertEqual(c.receive(), dict(id=rid, result=dict(accepted=True)))
-            self.assertEqual(c.receive(), dict(event='cover', id=rid, resultId=item['resultId'], data=value))
-            (s.root / 'cover.jpg').write_bytes(bytes(2**20))
+        self.assertNotIn(cover.name, str(item))
+        for value in (event['data'], None):
+            rid = c.send(request['method'], resultId=item['resultId'])
+            self.assertEqual(c.receive(), dict(sample['reply'], id=rid))
+            self.assertEqual(c.receive(), dict(event, id=rid, resultId=item['resultId'], data=value))
+            cover.write_bytes(bytes(2**20))
 
     def test_timeout_frees_parser_and_discards_late_result(self):
         c = self.client
@@ -123,6 +134,14 @@ MediaCore.__init__ = wrapped
             if event.get('speed') and event.get('eta') is not None:
                 rates.append(event)
         self.assertIn('verifying', stages)
+        verified = SAMPLES['downloadVerified']['events'][-1]
+        self.assertEqual(event['status'], verified['status'])
+        self.assertEqual(base64.b64decode(event['sha256'], validate=True),
+                         hashlib.sha256((s.root / 'slow.mp4').read_bytes()).digest())
+        stamp = Path(event['path']).stat()
+        self.assertEqual(set(event['identity']), set(verified['identity']))
+        self.assertEqual(event['identity'], dict(device=stamp.st_dev, inode=stamp.st_ino, size=stamp.st_size,
+                                                modified=stamp.st_mtime_ns, changed=stamp.st_ctime_ns))
         self.assertIn('downloading', stages)
         self.assertTrue(rates)
         rate = rates[0]

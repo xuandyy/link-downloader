@@ -103,6 +103,12 @@ class MediaEngineTest(unittest.TestCase):
                              dict(SAMPLES['hello']['reply'], id=8),
                              {'id': 9, 'result': True}])
 
+    def test_resolve_example(self):
+        self.exchange('hello')
+        self.exchange('resolve')
+        self.assertEqual(SAMPLES['resolve']['reply']['result'], SAMPLES['parse']['request']['params'])
+        self.exchange('shutdown')
+
     def test_real_request_examples(self):
         from macos.tests.media_samples import MediaSamples
         samples = self.enterContext(MediaSamples())

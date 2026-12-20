@@ -37,7 +37,7 @@ def _display(video, result_id, options):
     streams = {s.get('format_id'): s for s in video.info.get('formats') or []}
     formats = []
     for key, option in options.items():
-        primary = streams.get(option.streams[0][0], {}) if option.streams else {}
+        primary = streams.get(option.streams[0][0], video.info) if option.streams else video.info
         codec = primary.get('acodec' if option.kind == 'audio' else 'vcodec')
         if codec in ('none', 'unknown'):
             codec = None
@@ -52,7 +52,7 @@ def _display(video, result_id, options):
 
 class MediaCore:
     """One instance per dedicated interpreter. Never import app before isolation."""
-    capabilities = ["anonymous", "parse", "release", "download", "cancel"]
+    capabilities = ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel"]
 
     def __init__(self):
         self.results = {}

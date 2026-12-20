@@ -8,6 +8,7 @@ import time
 
 from app import fastdl, fragfix
 from macos.engine.media_core import MediaError
+from macos.engine.media_requests import download_length
 
 
 def options(task):
@@ -52,9 +53,9 @@ def _read(fd, info, fragment, entities):
             with fd.ydl.urlopen(request) as response:
                 if response.status != (206 if span else 200):
                     raise MediaError('invalid_response')
+                length = download_length(response.headers, fd.params['mac_vod'].network, 'invalid_fragment')
                 data = response.read()
-                length = response.headers.get('Content-Length')
-                if not data or (length and len(data) != int(length)) or fastdl.is_page(data):
+                if not data or (length is not None and len(data) != length) or fastdl.is_page(data):
                     raise MediaError('invalid_fragment')
                 if span:
                     match = re.fullmatch(rf'bytes {start}-{end-1}/(\d+)', response.headers.get('Content-Range', ''))
