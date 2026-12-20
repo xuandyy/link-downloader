@@ -1,6 +1,6 @@
 # Mac 产品路线图
 
-先做自己能长期使用的 Mac 下载器，在实作中学习工程方法，再准备公开发布。交接看[手册](README.md#当前交接)，任务与进度看 [Issues](https://github.com/xuandyy/link-downloader/issues)。[治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20) 保留原决定，批次和协作按[现行规则](../AGENTS.md#大批次授权与协作)执行。
+先做个人能长期使用的原生 Mac 下载器，在实作中学习如何用 AI Agent 管理和维护大型项目。按[维护者的实际条件](../AGENTS.md#先认识项目和维护者)衡量收益与维护成本。M3 的分发要求不提前变成 M2 的开发前置。交接看[手册](README.md#当前交接)，进度看 [Issues](https://github.com/xuandyy/link-downloader/issues)。[治理规格 #20](https://github.com/xuandyy/link-downloader/issues/20) 保留原决定，批次和协作按[现行规则](../AGENTS.md#大批次授权与协作)执行。
 
 ## 三个可以验收的成果
 
@@ -27,7 +27,7 @@ M1–M3 表示产品目标。GitHub 里程碑组织阶段任务，[Phase 1](http
 |---|---|
 | 媒体与传输 | 独立启动，选择清晰度、编码或仅音频，合并音视频，安全多连接和多任务并发，保留同名原件 |
 | [Phase 3 任务与设置，已验收](specs/03-tasks.md#验收记录) | 暂停、继续、取消、重试，重启后恢复能确认的任务，查看历史，自定目录和文件名，保留基本设置，稳定退出。未知结果先核对，不重放副作用 |
-| [Phase 4 登录与授权画质](specs/04-login-subtitles.md#implementation-decisions) | 验证签名身份与 Keychain 保护后，支持 B 站扫码、必要的网站登录、手动导入 Cookie 文件、查看状态、更新、退出和清除本机凭据。按实际权限选画质，失效或换号后重新核实 |
+| [Phase 4 登录与授权画质](specs/04-login-subtitles.md#implementation-decisions) | 在[现有签名条件](../AGENTS.md#长期开发条件)下先用虚构资料验证。身份与 Keychain 保护达标且获准后，才能使用真实登录。支持 B 站扫码、必要的网站登录、手动导入 Cookie 文件、查看状态、更新、退出和清除本机凭据。按实际权限选画质，失效或换号后重新核实 |
 | [Phase 4 外挂字幕](specs/04-login-subtitles.md#user-stories) | 保存外挂 SRT，包括 B 站 CC、中文和原语言。来源提供时复用自动字幕或翻译。缺少字幕或获取失败时说明原因，保留成功的视频 |
 | Phase 5 百度与夸克 | 复用 Go 引擎，识别分享链接和提取码，扫码登录并安全保存凭据。浏览、选择文件或文件夹、保留层级、查看进度、暂停、继续、取消、重试和恢复 |
 
