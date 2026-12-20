@@ -4,6 +4,7 @@ import json
 import os
 import select
 import sqlite3
+from contextlib import closing
 import subprocess
 import tempfile
 import unittest
@@ -118,7 +119,6 @@ media_engine.main()
 
     def test_swapped_library_and_full_disk_abort(self):
         from macos.engine.media_library import Library, MediaError
-        from contextlib import closing
         with closing(Library(self.library)) as library:
             with self.assertRaises(MediaError):
                 with library.transaction() as db:
@@ -191,7 +191,6 @@ media_engine.main()
 
     def test_other_volume_rejected_before_start(self):
         from macos.engine.media_library import Library, MediaError
-        from contextlib import closing
         from unittest.mock import patch
         params = self.directory()
         fstat = os.fstat
@@ -232,7 +231,6 @@ os.fstat = other_volume
         self.stop(p)
 
     def test_failed_schema_upgrade_rolls_back(self):
-        from contextlib import closing
         from macos.engine.media_library import Library, MediaError
         # No v0 importer. Exercise the migration boundary on a fresh real v1.
         with closing(Library(self.library)) as library:
@@ -308,7 +306,6 @@ os.fstat = other_volume
         self.stop(again)
 
     def test_only_first_page_loaded_and_no_raw_share_data(self):
-        from contextlib import closing
         from macos.engine.media_library import Library
         from macos.engine.media_jobs import Jobs
         from types import SimpleNamespace
@@ -400,7 +397,7 @@ media_jobs.Jobs.finish = lost
                     self.assertIn('error', self.call(again, 'reconcile', **ref))
                 self.stop(again)
                 self.assertEqual((self.dest / 'video.mp4').read_bytes(), b'original')
-                with sqlite3.connect(self.library / 'library.sqlite') as db:
+                with closing(sqlite3.connect(self.library / "library.sqlite")) as db:
                     self.assertEqual(db.execute('SELECT count(*) FROM history').fetchone()[0],
                                      int(stage in ('renamed', 'after_commit')))
 
@@ -438,4 +435,22 @@ media_jobs.Jobs.finish = lost
         self.assertFalse(self.call(p, 'jobs')['result']['items'])
         self.assertFalse(list((self.library / '.vd-media').iterdir()))
         self.assertEqual(len(list(self.dest.iterdir())), 2)
+        self.stop(p)
+
+    def test_intent_failure_prevents_publication(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine(injection="""
+from macos.engine.media_jobs import Jobs
+from macos.engine.media_core import MediaError
+def no_space(*args, **kwargs):
+    raise MediaError('library_write')
+Jobs.intent = no_space
+""")
+        self.call(p, 'openLibrary')
+        accepted, _ = self.submit(p, sample, 'clip.mp4')
+        reply = self.finish(p, accepted['taskId'])[-1]
+        self.assertEqual(reply['status'], 'failed')
+        self.assertEqual(reply['code'], 'library_write')
+        self.assertEqual(list(self.dest.iterdir()), [])
         self.stop(p)
