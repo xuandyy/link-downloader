@@ -213,3 +213,52 @@ extension WindowSessionTests {
         try await waitFor { s.tasks.first?.status == .cancelled }
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testRetryUsesBothReplacementLinkAndConsentAndIgnoresPreviousAttempt() async throws {
+        let s = try await session("""
+        if method == "openLibrary":
+            send(id=id, result=dict(version=1, naming='quality'))
+        elif method == 'download':
+            send(id=id, result=dict(jobId='job', taskId='first', version=1))
+            send(event='task', jobId='job', taskId='first', version=2, status='failed', code='network_failed')
+        elif method == 'retry':
+            assert p['jobId'] == 'job' and p['version'] == 2
+            if not p.get('url'):
+                send(id=id, error=dict(code='source_required'))
+            elif not p.get('fromStart'):
+                send(id=id, error=dict(code='restart_required'))
+            else:
+                assert p['url'] == 'replacement' and p['fromStart'] is True
+                send(id=id, result=dict(jobId='job', taskId='next', version=3))
+                send(event='task', jobId='job', taskId='first', version=2, status='failed', code='unknown_outcome')
+                send(event='task', jobId='job', taskId='next', version=4, status='paused')
+        else:
+            raise AssertionError()
+        """, persistent: true)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.download(try XCTUnwrap(s.cards.first))
+        try await waitFor { s.tasks.first?.status == .failed }
+        s.clear()
+        let previous = try XCTUnwrap(s.tasks.first)
+        s.resume(previous)
+        try await waitFor { s.tasks.first?.needsSource == true }
+        s.resume(try XCTUnwrap(s.tasks.first), source: "replacement")
+        try await waitFor { s.tasks.first?.needsRestart == true }
+        XCTAssertTrue(s.tasks.first?.needsSource == true)
+        let retry = try XCTUnwrap(s.tasks.first)
+        s.resume(previous)
+        XCTAssertEqual(s.activeCount, 0)
+        s.resume(retry, source: "replacement", fromStart: true)
+        try await waitFor { s.tasks.first?.status == .paused }
+        let current = try XCTUnwrap(s.tasks.first)
+        XCTAssertEqual(previous.jobID, current.jobID)
+        XCTAssertNotEqual(previous.id, current.id, "Old notifications must not select the new attempt")
+        s.cancel(previous)
+        XCTAssertEqual(s.activeCount, 0)
+        XCTAssertTrue(s.ready)
+    }
+}

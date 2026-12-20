@@ -298,9 +298,11 @@ extension WindowSession {
                     refreshJobs()
                     return
                 }
+                // Keep the job, but invalidate previous attempt notifications and UI callbacks.
+                tasks[i].id = UUID()
             }
             batch?.resolve(id, rejection: nil)
-            engineTasks[taskID] = key
+            engineTasks[taskID] = tasks[i].id
             if library != nil, let attempt = try? JSONDecoder().decode(JobAttempt.Reply.self, from: data).result {
                 tasks[i].jobID = attempt.jobId
                 tasks[i].version = attempt.version
