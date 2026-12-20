@@ -402,3 +402,29 @@ extension WindowSessionTests {
         XCTAssertEqual(try Data(contentsOf: path), original)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testNotificationsFollowSubmittedTasksThroughDisconnect() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        send(event='task', taskId=tid, status='progress', progress=1)
+        if number == 1:
+            send(event='task', taskId=tid, status='delivered', path='/private-title.mp4')
+        else:
+            os._exit(1)
+        """)
+        var events = [UUID: [DownloadStatus]]()
+        s.onDownloadStatus = { id, status in events[id, default: []].append(status) }
+        s.input = "http://127.0.0.1/private-title"
+        s.parse()
+        try await waitFor { !s.parsing }
+        XCTAssertTrue(events.isEmpty)
+        s.downloadAll()
+        let first = try XCTUnwrap(s.tasks.last?.id)
+        let second = try XCTUnwrap(s.tasks.first?.id)
+        XCTAssertEqual(events, [first: [.submitting], second: [.submitting]])
+        try await waitFor { s.disconnected }
+        XCTAssertEqual(events, [first: [.submitting, .delivered], second: [.submitting, .unknown]])
+    }
+}

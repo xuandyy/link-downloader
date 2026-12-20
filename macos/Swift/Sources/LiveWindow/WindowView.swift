@@ -84,6 +84,12 @@ struct WindowView: View {
                     if navigation.downloads {
                         ForEach(session.tasks) { task in
                             TaskRow(task: task, session: session, showTitle: true).cardSurface()
+                                .overlay {
+                                    if navigation.selectedTask == task.id {
+                                        RoundedRectangle(cornerRadius: 16).strokeBorder(Color.brand, lineWidth: 2)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
                         }
                     } else {
                         ForEach(session.cards) { card in

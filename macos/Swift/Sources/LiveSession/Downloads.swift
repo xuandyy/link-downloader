@@ -210,6 +210,7 @@ extension WindowSession {
                                 label: format.label, directory: folder, directoryIdentity: identity)
         tasks.insert(task, at: 0)
         requestIDToTask[id] = task.id
+        reportDownload(task)
         return id
     }
 
@@ -265,11 +266,13 @@ extension WindowSession {
             }
             if details?.code != nil { task.message += "成品已交付，清理异常，请核对保留材料。" }
             tasks[i] = task
+            reportDownload(task)
         case let .failed(taskID, code), let .cancelled(taskID, code):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
             if case .cancelled = event, code == nil {
                 tasks[i].status = .cancelled
+                reportDownload(tasks[i])
             } else {
                 failure(i, code ?? "download_failed", rejected: false)
             }
@@ -297,6 +300,7 @@ extension WindowSession {
             expire(index)
         }
         tasks[i] = task
+        reportDownload(task)
     }
 
     func advice(_ code: String) -> String {

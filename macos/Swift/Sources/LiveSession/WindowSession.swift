@@ -54,6 +54,13 @@ public final class WindowSession: ObservableObject {
     @Published public internal(set) var focusCard: UUID?
     public var activeCount: Int { tasks.filter(\.active).count }
 
+    // 通知只接收提交和终态，不传媒体信息。主动退出时不再打扰用户。
+    public var onDownloadStatus: ((UUID, DownloadStatus) -> Void)?
+
+    func reportDownload(_ task: DownloadTask) {
+        if closing.isEmpty { onDownloadStatus?(task.id, task.status) }
+    }
+
     var requestIDToTask: [Int: UUID] = [:]
     var cancellations: [Int: (UUID, DownloadStatus)] = [:]
     var engineTasks: [String: UUID] = [:]
@@ -122,6 +129,7 @@ public final class WindowSession: ObservableObject {
         for i in tasks.indices where tasks[i].active {
             tasks[i].status = .unknown
             tasks[i].message = advice("unknown_outcome")
+            reportDownload(tasks[i])
         }
         disconnected = closing.isEmpty
         if disconnected { notice = "媒体引擎已断开，请检查环境后重启引擎。" }
