@@ -525,3 +525,55 @@ extension WindowIntegrationTests {
         XCTAssertEqual(try Data(contentsOf: copy), data)
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testRealPauseAndQuitRetainStoppedJobWhilePeerFinishes() async throws {
+        let s = try await launch(persistent: true)
+        let slow = try await parse("slow.mp4", in: s)
+        s.download(slow)
+        try await waitFor { (s.tasks.first?.downloaded ?? 0) > 0 }
+        let active = try XCTUnwrap(s.tasks.first)
+        s.clear()
+        s.pause(active)
+        XCTAssertEqual(s.tasks.first?.status, .pausing)
+        let other = try await parse("other.mp4", in: s)
+        s.download(other)
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.map(\.status), [.delivered, .paused])
+        let file = URL(fileURLWithPath: try XCTUnwrap(s.tasks.first?.path))
+        XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: samples.appendingPathComponent("other.mp4")))
+        await withCheckedContinuation { done in s.shutdown { done.resume() } }
+        let next = try await connect(persistent: true)
+        try await waitFor { !next.loadingJobs }
+        XCTAssertEqual(next.tasks.map(\.jobID), [active.jobID])
+        let paused = try XCTUnwrap(next.tasks.first)
+        XCTAssertEqual(paused.status, .paused)
+        next.cancel(paused)
+        try await waitFor { next.activeCount == 0 }
+        XCTAssertEqual(next.tasks.first?.status, .cancelled, next.notice)
+        await withCheckedContinuation { done in next.shutdown { done.resume() } }
+        let afterCancel = try await connect(persistent: true)
+        try await waitFor { !afterCancel.loadingJobs }
+        XCTAssertTrue(afterCancel.tasks.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+}
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testRealQuitWaitsForActiveJobToPauseBeforeReopen() async throws {
+        let s = try await launch(persistent: true)
+        let card = try await parse("slow.mp4", in: s)
+        s.download(card)
+        try await waitFor { (s.tasks.first?.downloaded ?? 0) > 0 }
+        let job = try XCTUnwrap(s.tasks.first?.jobID)
+        await withCheckedContinuation { done in s.shutdown { done.resume() } }
+        XCTAssertEqual(s.tasks.first?.status, .paused)
+        let next = try await connect(persistent: true)
+        try await waitFor { !next.loadingJobs }
+        XCTAssertEqual(next.tasks.map(\.jobID), [job])
+        XCTAssertEqual(next.tasks.first?.status, .paused)
+        XCTAssertEqual(next.activeCount, 0)
+    }
+}
