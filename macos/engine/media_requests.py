@@ -195,6 +195,10 @@ def install(runtime):
 
 def fetch_cover(url):
     """Run only on an artwork worker. Return bounded bytes for UI decoding."""
+    return fetch_bytes(url, Network(), 512 * 1024, ('image/jpeg', 'image/png', 'image/webp', 'image/gif'))
+
+
+def fetch_bytes(url, network, limit, mimes=None):
     import requests
 
     class ArtworkSession(requests.Session):
@@ -203,9 +207,7 @@ def fetch_cover(url):
         def resolve_redirects(self, *args, **kwargs):
             return iter(())
 
-    network = Network()
     deadline = time.monotonic() + 6
-    limit = 512 * 1024
     try:
         with ArtworkSession() as session:
             session.trust_env = False
@@ -223,8 +225,7 @@ def fetch_cover(url):
                         url = urljoin(request.url, response.headers['Location'])
                         continue
                     mime = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
-                    if (response.status_code != 200 or mime not in
-                            ('image/jpeg', 'image/png', 'image/webp', 'image/gif')
+                    if (response.status_code != 200 or (mimes and mime not in mimes)
                             or response.headers.get('Content-Encoding', 'identity') != 'identity'
                             or parse_content_length(response.headers.get('Content-Length', '0')) > limit):
                         return None
