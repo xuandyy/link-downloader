@@ -12,7 +12,12 @@
 
 **本批到此停止，维护者无需操作。** 当前工作树可运行 `swift run --package-path macos/Swift live-window`。Phase 2C 尚未启动，是否转段由维护者在新对话中决定。
 
-2C 获准后，新对话先按[上游维护手册](UPSTREAM.md#何时同步)复核稳定版，实际同步另行决定。沿[路线图](ROADMAP.md#走到-m1)和[统一规格](specs/02-m1.md)从 [C01](https://github.com/xuandyy/link-downloader/issues/43) 开始，可参考 [KlaraGraff 的打包和实包测试](TESTING.md#apple-移植案例)。M1 在 [C05](https://github.com/xuandyy/link-downloader/issues/47) 由维护者从 Finder 冷启动最终应用，完成真实网页下载和播放后验收。
+2C 获准后，新对话先按[上游维护手册](UPSTREAM.md#何时同步)复核稳定版，实际同步另行决定。对照[统一规格](specs/02-m1.md)和工单核对前置与负责人，可参考 [KlaraGraff 的打包和实包测试](TESTING.md#apple-移植案例)。
+
+- [C01 运行资源](https://github.com/xuandyy/link-downloader/issues/43)与 [C02 应用入口](https://github.com/xuandyy/link-downloader/issues/44)可并行，先约定包内资源位置和缺件提示。两者齐备后由 [C03](https://github.com/xuandyy/link-downloader/issues/45) 联验整包。
+- [C04 后台通知](https://github.com/xuandyy/link-downloader/issues/46)取得 C02 的应用身份即可验证。拿到 C03 的完整应用和 C04 的通知结论后，进入 [C05](https://github.com/xuandyy/link-downloader/issues/47)，由维护者从 Finder 冷启动最终应用，完成真实网页下载和播放后验收 M1。
+
+[逐步降低对上游的依赖](ROADMAP.md#逐步降低对上游的依赖)是长期方向，现有架构和验收要求不变。任务身份、恢复依据及数据格式由谁维护，留到 [Phase 3 规划时重新评估](ROADMAP.md#phase-3-规划时重新评估)。
 
 ## 重看 Phase 2B 真实窗口
 
