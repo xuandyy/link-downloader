@@ -165,7 +165,7 @@ class DownloadInstaller(unittest.TestCase):
             def log_message(self, *a):
                 pass
         cls.srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, args=(0.05,), daemon=True).start()
         cls.url = f'http://127.0.0.1:{cls.srv.server_port}/LinkDownloader-9.9.9-windows-setup.exe'
 
     @classmethod
@@ -373,7 +373,7 @@ class DownloadPackage(unittest.TestCase):
                 pass
         self.srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
         self.srv.daemon_threads = True
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, args=(0.05,), daemon=True).start()
         self.base = f'http://127.0.0.1:{self.srv.server_port}'
         self.dir = tempfile.TemporaryDirectory()
 
