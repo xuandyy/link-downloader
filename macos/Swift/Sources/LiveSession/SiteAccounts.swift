@@ -210,14 +210,10 @@ public actor SiteAccounts {
         operations[site] = nil
         checked[site] = nil
         revoke(site)
-        guard protection == .available else {
-            if (vault as? PassphraseVault)?.hasSession == true {
-                revocations.mark(site, persist: false)
-                return .clearUnrecorded
-            }
-            return .unavailable
-        }
-        revocations.mark(site, persist: true)
+        if let local = vault as? PassphraseVault, !local.hasSession { return .unavailable }
+        revocations.mark(site)
+        guard protection == .available else { return .clearUnrecorded }
+        revocations.persist(site)
         do {
             try vault.clear(site: site.rawValue)
             try revocations.finish(site)

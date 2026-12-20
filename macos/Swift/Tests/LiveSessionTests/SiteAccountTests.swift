@@ -4,7 +4,8 @@ import XCTest
 @testable import LiveSession
 
 final class FixtureVault: CredentialVault, Sendable {
-    let protection = CredentialProtection.available
+    let available = OSAllocatedUnfairLock(initialState: true)
+    var protection: CredentialProtection { available.withLock { $0 ? .available : .unavailable } }
     let values = OSAllocatedUnfairLock(initialState: [String: Data]())
     let blocked = OSAllocatedUnfairLock(initialState: Set<String>())
 
@@ -151,5 +152,21 @@ extension SiteAccountTests {
         XCTAssertEqual(AccountSite.xiaohongshu.usable([key, aux], now: 5), [key])
         XCTAssertNil(AccountSite.xiaohongshu.usable([key, aux], now: 9))
         XCTAssertNil(AccountSite.xiaohongshu.usable([aux], now: 1))
+    }
+}
+
+extension SiteAccountTests {
+    func testLogoutRevokesBeforeCheckingStorageAvailability() async throws {
+        let db = FixtureVault()
+        let accounts = SiteAccounts(vault: db, verify: { _, _ in .unsupported })
+        _ = try await save(accounts, "old")
+        db.available.withLock { $0 = false }
+        let result = await accounts.logout(.bilibili)
+        XCTAssertEqual(result, .clearUnrecorded)
+        db.available.withLock { $0 = true }
+        let blocked = await accounts.authorization(.bilibili)
+        XCTAssertNil(blocked)
+        let retry = await accounts.logout(.bilibili)
+        XCTAssertEqual(retry, .signedOut)
     }
 }
