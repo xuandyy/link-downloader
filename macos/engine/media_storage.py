@@ -347,32 +347,45 @@ def publication(directory, target, fd, digest, summary):
 
 
 def reconcile(job, stopped):
-    """Inspect the registered candidate only. No rename, chmod, cleanup or retries."""
+    """Hold verified files open until the entire set has finished hashing."""
     intent = job['intent']
-    plan = intent.get('subtitlePlan')
-    try:
-        receipt = _verify(job, intent, stopped)
-    except (MediaError, OSError):
-        if not plan or stopped.is_set():
-            raise
-        # A missing video prevents history finalization, but the sidecars may
-        # still be identifiable. Keep the whole job available for inspection.
-        receipt = dict(status='failed', code='unknown_outcome')
-    if plan:
+    plan = intent.get('subtitlePlan', [])
+    with ExitStack() as handles:
+        def inspect(candidate):
+            try:
+                return handles.enter_context(_verify(job, candidate, stopped))
+            except (MediaError, OSError):
+                if not plan or stopped.is_set():
+                    raise
+                return None
+
+        def confirm(check, fallback):
+            try:
+                return check() if check else fallback
+            except (MediaError, OSError):
+                if not plan:
+                    raise
+                return fallback
+
+        video = inspect(intent)
+        tracks = [inspect(t['intent']) if 'intent' in t else None for t in plan]
+
+        # Hashing a later file gives the user time to move or edit an earlier
+        # one. Recheck every name against its pinned descriptor before reporting.
         results = []
-        for track in plan:
-            if 'intent' in track:
-                try:
-                    track = _verify(job, track['intent'], stopped)
-                except (MediaError, OSError):
-                    if stopped.is_set():
-                        raise MediaError('unknown_outcome') from None
-                    track = {key: value for key, value in track.items() if key != 'intent'}
-            results.append(track)
-        receipt['subtitleResults'] = results
-    return receipt
+        for track, check in zip(plan, tracks):
+            fallback = {key: value for key, value in track.items() if key != 'intent'}
+            results.append(confirm(check, fallback))
+        # A missing video blocks history, not sidecar inspection.
+        receipt = confirm(video, dict(status='failed', code='unknown_outcome'))
+        if stopped.is_set():
+            raise MediaError('unknown_outcome')
+        if results:
+            receipt['subtitleResults'] = results
+        return receipt
 
 
+@contextmanager
 def _verify(job, intent, stopped):
     from macos.engine.media_library import identity
     import base64
@@ -395,7 +408,8 @@ def _verify(job, intent, stopped):
                     or stat.S_IMODE(st.st_mode) not in (0o400, 0o600)
                     or not os.path.samestat(st, initial) or st.st_ctime_ns != initial.st_ctime_ns
                     or identity(fd) != intent['file'] or st.st_size != intent['size']
-                    or st.st_mtime_ns != intent['modified'] or not _same(path.parent, folder)):
+                    or st.st_mtime_ns != intent['modified']
+                    or not os.path.samestat(os.lstat(path.parent), os.fstat(folder))):
                 raise MediaError('unknown_outcome')
             return st
 
@@ -405,9 +419,13 @@ def _verify(job, intent, stopped):
             if stopped.is_set():
                 raise MediaError('unknown_outcome')
             digest.update(chunk)
-        st = check()
         if digest.hexdigest() != intent['digest'] or stopped.is_set():
             raise MediaError('unknown_outcome')
-        return dict(status='delivered', path=str(path), sha256=base64.b64encode(digest.digest()).decode(),
-                    identity=dict(device=st.st_dev, inode=st.st_ino, size=st.st_size,
-                                  modified=st.st_mtime_ns, changed=st.st_ctime_ns), **intent['summary'])
+
+        def confirm():
+            st = check()
+            return dict(status='delivered', path=str(path), sha256=base64.b64encode(digest.digest()).decode(),
+                        identity=dict(device=st.st_dev, inode=st.st_ino, size=st.st_size,
+                                      modified=st.st_mtime_ns, changed=st.st_ctime_ns), **intent['summary'])
+
+        yield confirm
