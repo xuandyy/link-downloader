@@ -41,6 +41,7 @@ class CheckTest(unittest.TestCase):
              'test_kill_client test_kill_engine test_resident_session '
              'test_cli_reader_stops test_multi_and_release test_single_file '
              'test_no_overwrite test_unsafe_destination test_merge '
+             'test_delivered_despite_empty_output_list test_unknown_when_published_path_unreadable '
              'test_invalid_frames_cannot_confirm_shutdown test_ambiguous_optional_shutdown_fields '
              'test_write_timeout_requires_stalled_bytes test_missing_tool '
              'test_control_during_merge test_failed_merge_keeps_streams test_cancel_merge '
@@ -60,6 +61,7 @@ class CheckTest(unittest.TestCase):
              'StorageTest.test_same_inode_edit_before_confirmation test_validation_only_inherits_read_access '
              'test_cleanup_last_replacement test_replacement_before_cleanup '
              'test_first_publication test_directory_changed_after_commit '
+             'test_numbered_path_too_long_before_publication '
              'test_cross_device_failure test_change_after_cleanup_is_unknown '
              'test_transfer_rejects_occupied_target test_unrelated_root '
              'test_interrupted_cleanup_root_reopens'),
@@ -72,6 +74,8 @@ class CheckTest(unittest.TestCase):
             ('media_fragments',
              'FragmentTest.test_byte_ranges_share_one_entity test_dash_gaps_are_charged_only_to_the_affected_track '
              'test_remux test_missing_middle test_missing_last '
+             'test_hls_gap_uses_segment_duration test_hls_gap_requires_unambiguous_duration '
+             'test_hls_gap_does_not_mask_truncated_video '
              'test_retry_fills_gap test_limited test_too_many_missing '
              'test_missing_initialization test_first_after_initialization '
              'test_success_preserves_external_segments '
@@ -82,6 +86,7 @@ class CheckTest(unittest.TestCase):
              'test_time_range_requires_each_track_after_accounting_for_gaps '
              'test_cancellation_reaps_blocked_decoder test_input_integrity_and_offset '
              'test_changed_during_validation test_duration_header_cannot_hide_missing_audio '
+             'test_short_video_gap_does_not_extend_tail_tolerance test_held_frame_is_not_a_second_missing_segment '
              'test_readable_header_with_truncated_tail'),
             ('media_lifecycle',
              'MediaLifecycleTest.test_shutdown_during_cold_probe test_eof_during_cold_probe '
@@ -133,7 +138,7 @@ class CheckTest(unittest.TestCase):
     def test_mac_discovers_new_modules_without_upstream_suites(self):
         result = self.check('', 'mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Mac 通过 123', result.stdout)
+        self.assertIn('Mac 通过 131', result.stdout)
         self.assertIn('test_extra', result.stdout)
         self.assertNotIn('test_consistency', result.stdout)
         self.assertNotIn('Go test', result.stdout)
@@ -234,6 +239,23 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn('CLITest.test_single_file', result.stdout)
 
+    def test_missing_delivery_and_gap_regressions(self):
+        missing = (
+            ('cli', 'CLITest.test_delivered_despite_empty_output_list'),
+            ('storage', 'StorageTest.test_numbered_path_too_long_before_publication'),
+            ('fragments', 'FragmentTest.test_hls_gap_uses_segment_duration'),
+            ('fragments', 'FragmentTest.test_hls_gap_does_not_mask_truncated_video'),
+            ('validation', 'MediaValidationTest.test_short_video_gap_does_not_extend_tail_tolerance'),
+        )
+        for module, case in missing:
+            path = self.root / f'macos/test_media_{module}.py'
+            name = case.split('.')[1]
+            path.write_text(path.read_text().replace(name, name + '_renamed'))
+        result = self.check('', 'mac')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        for _, case in missing:
+            self.assertIn(case, result.stdout)
+
     def test_missing_resident_session_evidence(self):
         path = self.root / 'macos/test_media_cli.py'
         path.write_text(path.read_text().replace('test_resident_session', 'test_other'))
@@ -250,7 +272,7 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(any('app_update' in line for line in self.calls()))
         result = self.check('', 'full')
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('Mac 通过 123', result.stdout)
+        self.assertIn('Mac 通过 131', result.stdout)
         for name in ('bootstrap', 'check', 'media_engine', 'media_tools', 'runner', 'anonymous', 'media_cli',
                      'media_storage', 'media_transfer', 'media_selection', 'media_fragments', 'media_concurrency',
                      'media_validation', 'media_lifecycle', 'media_network', 'window_protocol', 'extra'):
