@@ -221,7 +221,7 @@ class Storage:
             self.check(target, dst.fileno())
             return digest
 
-    def publish(self, path, name, validate):
+    def publish(self, path, name, validate, prepare=None):
         if self.attempted:
             raise MediaError('unknown_outcome')
         if not name or name in ('.', '..') or Path(name).name != name:
@@ -236,6 +236,8 @@ class Storage:
                 # descriptor for the independent publication copy.
                 with os.fdopen(self.open(candidate), 'rb') as reader:
                     validate(reader.fileno())
+                if prepare:
+                    os.fsync(fd)
                 with _freeze(self.work):
                     stem, ext = os.path.splitext(name)
                     for n in range(1, 10001):
@@ -249,6 +251,8 @@ class Storage:
                             pass
                         else:
                             continue
+                        if prepare:
+                            prepare(target, fd, expected)
                         self.check(candidate, fd)
                         self.check(path)
                         if not _same(self.destination, self.dest):
@@ -260,6 +264,9 @@ class Storage:
                         self.attempted = True
                         del self.files[candidate.name]
                         os.fchmod(fd, 0o600)
+                        if prepare:
+                            os.fsync(fd)
+                            os.fsync(self.dest)
                         if (not _same(self.destination, self.dest)
                                 or not os.path.samestat(os.stat(target, dir_fd=self.dest,
                                                               follow_symlinks=False), os.fstat(fd))):
@@ -320,3 +327,53 @@ class Storage:
 
     def close(self):
         self.resources.close()
+
+
+def publication(directory, target, fd, digest, summary):
+    """Evidence applicable both before and after the exclusive rename."""
+    from macos.engine.media_library import identity
+    st = os.fstat(fd)
+    return dict(name=target, directory=identity(directory), file=identity(fd), size=st.st_size,
+                modified=st.st_mtime_ns, digest=digest.hex(), summary=summary)
+
+
+def reconcile(job, stopped):
+    """Inspect the registered candidate only. No rename, chmod, cleanup or retries."""
+    from macos.engine.media_library import identity
+    import base64
+    intent = job['intent']
+    name = intent['name']
+    path = Path(job['directory']) / name
+    if Path(name).name != name or name in ('', '.', '..'):
+        raise MediaError('unknown_outcome')
+    with ExitStack() as stack:
+        folder = os.open(job['directory'], _DIRECTORY)
+        stack.callback(os.close, folder)
+        if identity(folder) != intent['directory'] or intent['directory'] != job['owner']:
+            raise MediaError('unknown_outcome')
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        stack.callback(os.close, fd)
+        initial = os.fstat(fd)
+
+        def check():
+            st = os.lstat(path)
+            if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid()
+                    or stat.S_IMODE(st.st_mode) not in (0o400, 0o600)
+                    or not os.path.samestat(st, initial) or st.st_ctime_ns != initial.st_ctime_ns
+                    or identity(fd) != intent['file'] or st.st_size != intent['size']
+                    or st.st_mtime_ns != intent['modified'] or not _same(path.parent, folder)):
+                raise MediaError('unknown_outcome')
+            return st
+
+        check()
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, 1024 * 1024):
+            if stopped.is_set():
+                raise MediaError('unknown_outcome')
+            digest.update(chunk)
+        st = check()
+        if digest.hexdigest() != intent['digest'] or stopped.is_set():
+            raise MediaError('unknown_outcome')
+        return dict(status='delivered', path=str(path), sha256=base64.b64encode(digest.digest()).decode(),
+                    identity=dict(device=st.st_dev, inode=st.st_ino, size=st.st_size,
+                                  modified=st.st_mtime_ns, changed=st.st_ctime_ns), **intent['summary'])

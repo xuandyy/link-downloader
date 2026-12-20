@@ -306,3 +306,136 @@ os.fstat = other_volume
         self.assertGreater(old['version'], active['version'])
         self.assertFalse(list(self.dest.iterdir()))
         self.stop(again)
+
+    def test_only_first_page_loaded_and_no_raw_share_data(self):
+        from contextlib import closing
+        from macos.engine.media_library import Library
+        from macos.engine.media_jobs import Jobs
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        secret = 'PrivateSecret123'
+        url = 'https://media.invalid/clip?token=' + secret
+        video = SimpleNamespace(url=url, title='token=' + secret, info=dict(
+            url=url, id=secret, format_id='v', http_headers={'Authorization': secret}))
+        option = SimpleNamespace(kind='video', format='v', streams=[('v', 0)], size=0,
+                                 variant='', label='Cookie: ' + secret)
+        with closing(Library(self.library)) as library:
+            jobs = Jobs(library)
+            for i in range(25):
+                params = dict(self.directory(), operationId=str(uuid4()))
+                jobs.accept(video, option, params, 'example', uuid4().hex)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        page = self.call(p, 'jobs')['result']
+        self.assertEqual(len(page['items']), 20)
+        self.assertIn('next', page)
+        self.stop(p)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        first = self.call(p, 'jobs')['result']
+        self.assertEqual(first, page)
+        second = self.call(p, 'jobs', cursor=page['next'])['result']
+        self.assertEqual(len({job['jobId'] for job in first['items'] + second['items']}), 25)
+        self.stop(p)
+        for path in self.library.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(secret.encode(), path.read_bytes())
+
+    def test_exclusive_rename_crash_window(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        for stage in ('before', 'renamed', 'changed', 'moved', 'replaced', 'after_commit'):
+            with self.subTest(stage=stage):
+                self.library = self.home / stage
+                self.dest = self.home / ('out-' + stage)
+                self.dest.mkdir()
+                (self.dest / 'video.mp4').write_bytes(b'original')
+                p = self.engine(injection=f"""
+from macos.engine import media_storage, media_jobs
+rename = media_storage._exclusive
+finish = media_jobs.Jobs.finish
+def crash(*args):
+    if '{stage}' == 'before':
+        os._exit(78)
+    rename(*args)
+    if '{stage}' != 'after_commit':
+        os._exit(78)
+def lost(*args, **kwargs):
+    finish(*args, **kwargs)
+    os._exit(78)
+media_storage._exclusive = crash
+media_jobs.Jobs.finish = lost
+""")
+                self.call(p, 'openLibrary')
+                accepted, _ = self.submit(p, sample, 'clip.mp4', basename='video')
+                self.assertEqual(p.wait(timeout=10), 78)
+                target = self.dest / 'video (2).mp4'
+                self.assertEqual(target.exists(), stage != 'before')
+                if stage == 'changed':
+                    target.chmod(0o600)
+                    target.write_bytes(b'x' * target.stat().st_size)
+                if stage in ('replaced', 'moved'):
+                    old = target.rename(self.dest / 'moved.mp4')
+                    if stage == 'replaced':
+                        target.write_bytes(old.read_bytes())
+                again = self.engine()
+                self.call(again, 'openLibrary')
+                items = self.call(again, 'jobs')['result']['items']
+                if stage == 'after_commit':
+                    self.assertFalse(items)
+                else:
+                    job, = items
+                    self.assertEqual(job['status'], 'unknown')
+                    self.assertEqual(job['jobId'], accepted['jobId'])
+                    ref = dict(jobId=job['jobId'], version=job['version'])
+                    self.assertIn('error', self.call(again, 'retry', **ref, fromStart=True))
+                    task = self.call(again, 'reconcile', **ref)['result']
+                    event = self.finish(again, task['taskId'])[-1]
+                    if stage == 'renamed':
+                        self.assertEqual(event['status'], 'delivered')
+                        self.assertEqual(event['path'], str(target))
+                    else:
+                        self.assertEqual(event['code'], 'unknown_outcome')
+                    self.assertIn('error', self.call(again, 'reconcile', **ref))
+                self.stop(again)
+                self.assertEqual((self.dest / 'video.mp4').read_bytes(), b'original')
+                with sqlite3.connect(self.library / 'library.sqlite') as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM history').fetchone()[0],
+                                     int(stage in ('renamed', 'after_commit')))
+
+    def test_pause_active_and_queued_then_cancel(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        active, params = self.submit(p, sample)
+        self.assertTrue(sample.started.wait(4))
+        others = []
+        for i in range(3):
+            params['operationId'] = str(i + 3) * 32
+            others.append(self.call(p, 'download', **params)['result'])
+        queued = others.pop()
+        for job in (queued, active):
+            self.assertTrue(self.call(p, 'pause', **job)['result']['accepted'])
+            self.assertIn('error', self.call(p, 'pause', **job))
+        sample.release.set()
+        for job in (queued, active):
+            paused = self.finish(p, job['taskId'])[-1]
+            self.assertEqual(paused['status'], 'paused')
+            self.assertIn('error', self.call(p, 'cancel', **job))
+        for job in others:
+            self.assertEqual(self.finish(p, job['taskId'])[-1]['status'], 'delivered')
+        self.stop(p)
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        jobs = self.call(p, 'jobs')['result']['items']
+        self.assertEqual(len(jobs), 2)
+        for job in jobs:
+            self.assertEqual(job['status'], 'paused')
+            result = self.call(p, 'cancel', **job)['result']
+            self.assertEqual(result['job']['status'], 'cancelled')
+        self.assertFalse(self.call(p, 'jobs')['result']['items'])
+        self.assertFalse(list((self.library / '.vd-media').iterdir()))
+        self.assertEqual(len(list(self.dest.iterdir())), 2)
+        self.stop(p)
