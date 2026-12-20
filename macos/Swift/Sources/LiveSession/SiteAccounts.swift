@@ -1,7 +1,7 @@
 import Foundation
 
 public enum AccountStatus: Sendable {
-    case signedOut, pending, valid, expired, unavailable, clearFailed
+    case signedOut, pending, valid, expired, unavailable, clearFailed, clearUnrecorded
 }
 
 public enum AccountChange: Sendable {
@@ -117,7 +117,7 @@ public actor SiteAccounts {
 
     public func status(_ site: AccountSite) -> AccountStatus {
         guard protection == .available else { return .unavailable }
-        guard !revocations.contains(site) else { return .clearFailed }
+        if let failure = revocations.failure(site) { return failure }
         do {
             guard let login = try read(site) else { return .signedOut }
             guard live(login) != nil else { return .expired }
@@ -126,7 +126,7 @@ public actor SiteAccounts {
     }
 
     func authorization(_ site: AccountSite) -> AccountAuthorization? {
-        guard protection == .available, !revocations.contains(site), checked[site] != .expired,
+        guard protection == .available, revocations.failure(site) == nil, checked[site] != .expired,
               let login = try? read(site), let cookies = live(login) else { return nil }
         let version = versions[site] ?? UUID()
         versions[site] = version
@@ -134,7 +134,7 @@ public actor SiteAccounts {
     }
 
     func begin(_ site: AccountSite) -> AccountOperation? {
-        guard protection == .available, !revocations.contains(site) else { return nil }
+        guard protection == .available, revocations.failure(site) == nil else { return nil }
         pendingImport?.cookies[site] = nil
         let operation = AccountOperation(site: site)
         operations[site] = operation
@@ -210,12 +210,18 @@ public actor SiteAccounts {
         operations[site] = nil
         checked[site] = nil
         revoke(site)
-        guard protection == .available else { return .unavailable }
-        revocations.mark(site)
+        guard protection == .available else {
+            if (vault as? PassphraseVault)?.hasSession == true {
+                revocations.mark(site, persist: false)
+                return .clearUnrecorded
+            }
+            return .unavailable
+        }
+        revocations.mark(site, persist: true)
         do {
             try vault.clear(site: site.rawValue)
             try revocations.finish(site)
             return .signedOut
-        } catch { return .clearFailed }
+        } catch { return revocations.failure(site) ?? .clearUnrecorded }
     }
 }

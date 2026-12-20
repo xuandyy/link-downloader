@@ -41,6 +41,8 @@ final class PassphraseVault: CredentialVault {
 
     init(directory: URL?) { file = VaultFile(directory: directory) }
 
+    var hasSession: Bool { session.withLock { $0 != nil } }
+
     var protection: CredentialProtection { lockState == .unlocked ? .available : .unavailable }
 
     var lockState: VaultLockState {
