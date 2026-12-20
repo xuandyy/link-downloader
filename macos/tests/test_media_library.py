@@ -21,7 +21,7 @@ class LibraryTest(unittest.TestCase):
         self.dest.mkdir()
         self.runtime = ROOT
 
-    def engine(self, library=True, injection=None):
+    def engine(self, library=True, injection=None, *, channel=None):
         args = [self.runtime / '.venv-macos/bin/python', '-I', '-B',
                 self.runtime / 'macos/engine/media_engine.py']
         if injection:
@@ -35,7 +35,9 @@ media_engine.main()
             args[-1] = script
         if library:
             args.extend(['--library', self.library, '--allow-loopback-samples'])
-        p = self.enterContext(subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        if channel is not None:
+            args.append('--private-channel')
+        p = self.enterContext(subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=channel,
             env=dict(HOME=str(self.home), TMPDIR=str(self.home), PATH='', VD_MEDIA_LOOPBACK_ONLY='1'),
             bufsize=0))
         self.addCleanup(p.kill)
@@ -134,8 +136,8 @@ media_engine.main()
                 library.settings(dict(version=1, naming='title'))
             self.assertEqual(list(self.library.iterdir()), [])
 
-    def parse(self, p, url):
-        self.assertIn('result', self.call(p, 'parse', url=url))
+    def parse(self, p, url, **options):
+        self.assertIn('result', self.call(p, 'parse', url=url, **options))
         items = []
         while True:
             event = self.read(p)
@@ -474,6 +476,8 @@ Jobs.intent = no_space
         item, = self.call(p, 'jobs')['result']['items']
         ref = dict(jobId=item['jobId'], version=item['version'])
         self.assertEqual(self.call(p, 'continue', **ref)['error']['code'], 'restart_required')
+        self.assertEqual(self.call(p, 'continue', **ref, accessRevision='unexpected',
+                                   fromStart=True)['error']['code'], 'access_denied')
         self.assertEqual(self.call(p, 'continue', **ref, url=sample.url('other.mp4'),
                                    fromStart=True)['error']['code'], 'selection_changed')
         next_job = self.call(p, 'continue', **ref, fromStart=True)['result']
@@ -1130,3 +1134,170 @@ media_workspace.snapshot = once
             with self.assertRaisesRegex(TimeoutError, 'Inspection has not stopped'):
                 jobs.stop_checks(join=join_at_exact_deadline)
             self.assertEqual(joins, [3.0, 0.0])
+
+    def test_member_resume_rechecks_grant_and_retains_checkpoint_after_denial(self):
+        import socket
+        from uuid import uuid4
+        from macos.engine.media_selection import fingerprint
+        from macos.tests.resume_samples import ResumeSamples
+
+        def open_session():
+            parent, child = socket.socketpair()
+            self.enterContext(parent)
+            parent.settimeout(5)
+            with child:
+                p = self.engine(channel=child)
+            self.assertIn('result', self.call(p, 'openLibrary'))
+            return p, parent
+
+        def send(**fields):
+            channel.sendall(json.dumps(fields).encode() + b'\n')
+            self.assertEqual(channel.recv(1), b'\1')
+
+        def install(account):
+            revision = str(uuid4())
+            send(site='loopback', revision=revision, identity=account,
+                 cookies=[dict(name='fixture', value='syntheticMember', domain='127.0.0.1',
+                               path='/', hostOnly=True, secure=False)])
+            return revision
+
+        sample = self.enterContext(ResumeSamples(parallel=False, seconds=2))
+        sample.member = 'fixture=syntheticMember'
+        first, channel = open_session()
+        identity = str(uuid4())
+        original = install(identity)
+        item = self.parse(first, sample.url, accessRevision=original)
+        accepted = self.call(first, 'download', **self.directory(), resultId=item['resultId'],
+                             formatId=item['formats'][0]['formatId'], operationId=str(uuid4()), subtitles=True)['result']
+        deadline = time.monotonic() + 8
+        while self.read(first, deadline=deadline).get('downloaded', 0) < 256 * 1024:
+            pass
+        self.assertTrue(self.call(first, 'pause', **accepted)['result']['accepted'])
+        paused = self.finish(first, accepted['taskId'])[-1]
+        self.assertEqual(paused['status'], 'paused')
+        self.stop(first)
+        part, = self.library.rglob('*.part')
+        before = part.read_bytes()
+        self.assertTrue(before)
+        path = self.library / 'library.sqlite'
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (1,))
+            record = json.loads(db.execute('SELECT data FROM jobs').fetchone()[0])
+        self.assertNotEqual(record['sourceKey'], fingerprint(sample.url), 'old anonymous engine would accept')
+        self.assertTrue(record['checkpoint']['regions'])
+        self.assertNotIn(b'syntheticMember', path.read_bytes())
+        self.assertNotIn(original.encode(), path.read_bytes())
+        marker = len(sample.requests)
+        second, channel = open_session()
+        row, = self.call(second, 'jobs')['result']['items']
+        self.assertEqual(row['accessSite'], 'loopback')
+        self.assertNotIn(identity, json.dumps(row))
+        self.assertTrue(row['subtitles'])
+        ref = dict(jobId=row['jobId'], version=row['version'])
+        self.assertEqual(self.call(second, 'continue', **ref)['error']['code'], 'access_expired')
+        switched = install(str(uuid4()))
+        self.assertEqual(self.call(second, 'continue', **ref, accessRevision=switched)['error']['code'],
+                         'access_expired')
+        current = install(identity)
+        self.assertIn('error', self.call(second, 'continue', **ref, accessRevision=original))
+        send(revoke='loopback')
+        self.assertIn('error', self.call(second, 'continue', **ref, accessRevision=current))
+        self.assertEqual(len(sample.requests), marker)
+        self.assertEqual(part.read_bytes(), before)
+        sample.member = 'denied'
+        denied = self.call(second, 'continue', **ref, accessRevision=install(identity))['result']
+        event = self.finish(second, denied['taskId'])[-1]
+        self.assertEqual(event['code'], 'access_denied')
+        self.assertEqual(part.read_bytes(), before)
+        self.assertFalse(list(self.dest.iterdir()))
+        self.stop(second)
+        sample.member = 'fixture=syntheticMember'
+        third, channel = open_session()
+        ref.update(version=event['version'], accessRevision=install(identity))
+        reply = self.call(third, 'retry', **ref)
+        self.assertIn('result', reply, reply.get('error'))
+        task = reply['result']
+        self.assertEqual(task['jobId'], row['jobId'])
+        self.assertIn('error', self.call(third, 'retry', **ref))
+        event = self.finish(third, task['taskId'])[-1]
+        self.assertEqual(event['status'], 'delivered', event.get('code'))
+        self.assertEqual(Path(event['path']).read_bytes(), sample.payload)
+        self.assertTrue(event['subtitles'])
+        self.assertFalse(any(r['method'] == 'GET' and not r.get('ifRange') for r in sample.requests[marker:]))
+        self.assertFalse(list((self.library / '.vd-media').iterdir()))
+        self.stop(third)
+        self.assertNotIn(b'syntheticMember', path.read_bytes())
+
+    def test_member_resume_pins_grant_and_work_without_persisting_signed_links(self):
+        from queue import Queue
+        from threading import Event
+        from types import SimpleNamespace
+        from uuid import uuid4
+        from macos.engine.media_access import AccessStore
+        from macos.engine.media_jobs import Jobs
+        from macos.engine.media_library import Library, MediaError
+
+        store = AccessStore()
+        identity, revision = str(uuid4()), str(uuid4())
+        page = 'https://www.bilibili.com/video/BV0123456789?p=2'
+        signed = page + '&signature=private-signature-fixture'
+        cookie = dict(name='SESSDATA', value='private-cookie-fixture', domain='bilibili.com',
+                      hostOnly=False, secure=True, path='/')
+        store.install('bilibili', revision, [cookie], identity)
+        access = store.lookup(page, revision)
+        video = SimpleNamespace(url=signed, title='fixture', access=access,
+                                info=dict(url=signed, id='work', format_id='v', width=1080, episode_number=2))
+        option = SimpleNamespace(kind='video', format='v', streams=[('v', 0)], size=0, variant='', label='1080p')
+        with closing(Library(self.library)) as library:
+            jobs = Jobs(library)
+            params = dict(self.directory(), operationId=str(uuid4()))
+            with self.assertRaisesRegex(MediaError, 'access_denied'):
+                jobs.accept(video, option, params, cookie['value'], uuid4().hex)
+            job = jobs.accept(video, option, params, 'fixture', uuid4().hex)
+            jobs.finish(job, dict(status='paused'))
+            row, = jobs.page({})['items']
+            self.assertEqual(row['accessSite'], 'bilibili')
+            self.assertNotIn(identity, json.dumps(row))
+            self.assertEqual(job['page'], page)
+            with closing(sqlite3.connect(self.home / 'backup.sqlite')) as backup:
+                library.db.backup(backup)
+            for source in (library.path, self.home / 'backup.sqlite'):
+                data = source.read_bytes()
+                for forbidden in (b'private-cookie-fixture', b'private-signature-fixture', revision.encode()):
+                    self.assertTrue(forbidden not in data)
+            started, release, events = Event(), Event(), Queue()
+
+            def parse(url, network):
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError
+                network.access.check()
+                yield None, video, {'v': option}
+
+            core = SimpleNamespace(access=store, parse=parse)
+            ref = dict(jobId=job['jobId'], version=row['version'], accessRevision=revision)
+            with self.assertRaisesRegex(MediaError, 'selection_changed'):
+                jobs.resume(core, dict(ref, url=page[:-1] + '3'), 'continue', events.put)
+            self.assertFalse(started.is_set())
+            response = jobs.resume(core, ref, 'continue', events.put)
+            try:
+                self.assertTrue(started.wait(3))
+                with self.assertRaisesRegex(MediaError, 'stale_version'):
+                    jobs.resume(core, ref, 'continue', events.put)
+                replacement = str(uuid4())
+                store.install('bilibili', replacement, [cookie], identity)
+            finally:
+                release.set()
+            expired = events.get(timeout=5)
+            self.assertEqual(expired['taskId'], response['taskId'])
+            self.assertEqual(expired['code'], 'access_expired')
+            video.access = store.lookup(page, replacement)
+            for field, value in [('id', 'other'), ('episode_number', 3), ('width', 720)]:
+                old = video.info[field]
+                video.info[field] = value
+                ref.update(version=expired['version'], accessRevision=replacement)
+                jobs.resume(core, ref, 'retry', events.put)
+                expired = events.get(timeout=5)
+                self.assertEqual(expired['code'], 'selection_changed')
+                video.info[field] = old
+            jobs.stop_checks()
