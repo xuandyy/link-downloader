@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -508,21 +509,70 @@ func TestDecryptWhileDownloading(t *testing.T) {
 	checkFile(t, path, plain)
 }
 
+// 通过和真实回环测试相同的 HTTP 处理器走探测和 Range，避免真实套接字影响虚拟时钟。
+type rateLimitTransport struct{ server *testServer }
+
+func (rt rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	rt.server.ServeHTTP(w, req)
+	return w.Result(), nil
+}
+
 func TestRateLimit(t *testing.T) {
-	ts := &testServer{data: randomData(t, 4<<20)}
-	srv := httptest.NewServer(ts)
-	defer srv.Close()
-	path := filepath.Join(t.TempDir(), "a.pandl")
-	start := time.Now()
-	if _, err := run(t, Options{Path: path, Conns: 4, MinSplit: 256 << 10, Limiter: NewRateLimiter(2 << 20)}, staticSource(srv.URL, -1), State{}); err != nil {
-		t.Fatal(err)
+	// 两组均为 2 秒的流量。固定四段，每次最多读取 125 毫秒的配额。
+	// MinSplit 只管分段，不能限制最后一次 Read 的大小。
+	for _, tc := range []struct {
+		name      string
+		size, buf int
+	}{
+		{"bounded_reads", 4 << 20, 256 << 10},
+		{"default_buffer", 16 << 20, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := &testServer{data: randomData(t, tc.size)}
+			path := filepath.Join(t.TempDir(), "a.pandl")
+			synctest.Test(t, func(t *testing.T) {
+				limiter := NewRateLimiter(int64(tc.size) / 2)
+				opts := Options{
+					Path: path, Client: &http.Client{Transport: rateLimitTransport{ts}},
+					Conns: 4, MinSplit: int64(tc.size) / 4, BufSize: tc.buf, Limiter: limiter,
+				}
+				start := time.Now()
+				if _, err := run(t, opts, staticSource("http://127.0.0.1/sample", -1), State{}); err != nil {
+					t.Fatal(err)
+				}
+				elapsed := time.Since(start)
+				checkFile(t, path, ts.data)
+				if n := len(ts.takeStarts()); n != 5 {
+					t.Fatalf("应有一次探测和四个分段请求，实际 %d 次", n)
+				}
+				// 最多攒 0.25 秒额度，四段末次读取合计最多欠 0.5 秒。
+				if elapsed < 1200*time.Millisecond || elapsed > 4*time.Second {
+					t.Fatalf("限速不准确：用时 %v", elapsed)
+				}
+				// 末次读取虽不等待，仍须计入共享限速器。虚拟时钟没有网络或磁盘耗时。
+				debt := limiter.Take(0)
+				t.Logf("虚拟等待 %v，末段欠账 %v", elapsed, debt)
+				if debt > 500*time.Millisecond || elapsed+debt != 2*time.Second {
+					t.Fatalf("累计限速不准确：已等 %v，仍需等 %v", elapsed, debt)
+				}
+			})
+		})
 	}
-	el := time.Since(start)
-	checkFile(t, path, ts.data)
-	// 4MB / 2MB/s = 2 秒，减去突发额度（0.25 秒）和最后 4 条连接欠的账（各 256KB，共 0.5 秒）
-	if el < 1200*time.Millisecond || el > 4*time.Second {
-		t.Fatalf("限速不准确：用时 %v", el)
-	}
+}
+
+// 后续请求可以补回先前少等的时间，单独检查第一次消耗，防止累计值掩盖提前放行。
+func TestRateLimitFirstWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		limiter := NewRateLimiter(2 << 20)
+		start := time.Now()
+		if err := limiter.WaitN(t.Context(), 256<<10); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed != 125*time.Millisecond {
+			t.Fatalf("首次限速等待 %v，期望 125ms", elapsed)
+		}
+	})
 }
 
 func TestEmptyFile(t *testing.T) {
