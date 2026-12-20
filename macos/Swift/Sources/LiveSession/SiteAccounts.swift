@@ -149,7 +149,8 @@ public actor SiteAccounts {
         let site = operation.site
         guard operations[site] == operation else { return .stale }
         defer { cancel(operation) }
-        guard let candidate = site.usable(cookies, now: Date().timeIntervalSince1970) else { return .invalid }
+        guard let candidate = site.usable(cookies, now: Date().timeIntervalSince1970),
+              SessionGrants.fits(site, candidate) else { return .invalid }
         let result = await verify(site, candidate)
         guard operations[site] == operation, !Task.isCancelled else { return .stale }
         guard let live = site.usable(candidate, now: Date().timeIntervalSince1970) else { return .invalid }
@@ -185,7 +186,7 @@ public actor SiteAccounts {
             login.expired = true
             revoke(site)
             checked[site] = .expired
-            try? save(login)
+            do { try save(login) } catch { return blockUnsavedLogin(site) }
         case .offline: checked[site] = .unavailable
         case .unsupported: checked[site] = .pending
         case .valid(let identity):
@@ -195,14 +196,20 @@ public actor SiteAccounts {
                     revoke(site)
                 }
                 login.identity = identity
-                do { try save(login) } catch {
-                    checked[site] = .expired
-                    return .unavailable
-                }
+                do { try save(login) } catch { return blockUnsavedLogin(site) }
             }
             checked[site] = .valid
         }
         return status(site)
+    }
+
+    // A rejected or switched account must not regain the previous job association on unlock.
+    private func blockUnsavedLogin(_ site: AccountSite) -> AccountStatus {
+        revoke(site)
+        revocations.mark(site)
+        guard protection == .available else { return .clearUnrecorded }
+        revocations.persist(site)
+        return revocations.failure(site) ?? .clearUnrecorded
     }
 
     public func logout(_ site: AccountSite) -> AccountStatus {

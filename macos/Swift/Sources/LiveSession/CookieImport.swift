@@ -30,9 +30,12 @@ struct CookieImport {
         let now = Date().timeIntervalSince1970
         var expiry: [AccountSite: Date] = [:]
         for (site, group) in groups {
-            let live = site.usable(group, now: now)
+            guard let live = site.usable(group, now: now), SessionGrants.fits(site, live) else {
+                groups[site] = nil
+                continue
+            }
             groups[site] = live
-            let deadline = live?.filter { $0.name == site.requiredCookie }.compactMap(\.expires).min()
+            let deadline = live.filter { $0.name == site.requiredCookie }.compactMap(\.expires).min()
             expiry[site] = deadline.map(Date.init(timeIntervalSince1970:))
         }
         guard !groups.isEmpty else { throw CookieImportError.noUsableAccounts }
