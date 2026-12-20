@@ -19,9 +19,18 @@ class LibraryTest(unittest.TestCase):
         self.dest.mkdir()
         self.runtime = ROOT
 
-    def engine(self, library=True):
+    def engine(self, library=True, injection=None):
         args = [self.runtime / '.venv-macos/bin/python', '-I', '-B',
                 self.runtime / 'macos/engine/media_engine.py']
+        if injection:
+            script = self.home / 'injected.py'
+            script.write_text(f"""import os, sys
+sys.path.insert(0, {str(self.runtime)!r})
+from macos.engine import media_engine
+{injection}
+media_engine.main()
+""")
+            args[-1] = script
         if library:
             args.extend(['--library', self.library, '--allow-loopback-samples'])
         p = self.enterContext(subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -199,3 +208,25 @@ class LibraryTest(unittest.TestCase):
                 library.settings(dict(params, version=1, naming='title'))
             self.assertEqual(library.settings(), dict(version=1, naming='quality'))
         self.assertFalse(list(self.dest.iterdir()))
+
+    def test_cross_device_at_admission(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        p = self.engine(injection=f"""
+original = os.fstat
+def other_volume(fd):
+    st = original(fd)
+    if st.st_ino == {self.dest.stat().st_ino}:
+        return os.stat_result((*st[:2], st.st_dev + 1, *st[3:]))
+    return st
+os.fstat = other_volume
+""")
+        self.call(p, 'openLibrary')
+        item = self.parse(p, sample.url('clip.mp4'))
+        params = self.directory()
+        params['directoryDevice'] = str(self.dest.stat().st_dev + 1)
+        reply = self.call(p, 'download', **params, resultId=item['resultId'],
+                          formatId=item['formats'][0]['formatId'], operationId='8' * 32)
+        self.assertEqual(reply['error']['code'], 'cross_device')
+        self.assertFalse(list(self.dest.iterdir()))
+        self.stop(p)
