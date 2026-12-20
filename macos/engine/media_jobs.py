@@ -12,7 +12,7 @@ from macos.engine.media_selection import fingerprint, selection, visible
 
 def public(job):
     return {key: value for key, value in job.items() if key in {
-        'jobId', 'taskId', 'version', 'status', 'title', 'label', 'basename', 'directory',
+        'jobId', 'taskId', 'version', 'status', 'title', 'label', 'basename', 'directory', 'accessSite',
         'directoryDevice', 'directoryInode', 'code', 'detail', 'path', 'identity', 'sha256',
         'missingFragments', 'missingSeconds', 'deliveredAt', 'size', 'subtitles', 'subtitleResults'}}
 
@@ -35,6 +35,17 @@ def fetch(db, params, *, attempt=False):
         if not attempt or params.get('taskId') == job['taskId']:
             return job
     raise MediaError('stale_version')
+
+
+def restore_checkpoint(job):
+    # A new grant can fail during extraction, before a single byte is copied.
+    # Keep the last verified input until a new checkpoint supersedes it.
+    saved = job.pop('priorCheckpoint', None)
+    if saved and job.get('unused'):
+        previous = job['unused'].pop()
+        if 'workspace' in job:
+            job['unused'].append(job['workspace'])
+        job.update(workspace=previous, checkpoint=saved)
 
 
 class Stop(threading.Event):
@@ -71,6 +82,8 @@ class Jobs:
                     job.update(status='failed', code='inspect_required')
                 else:
                     job.update(status='paused')
+                if not job.get('intent'):
+                    restore_checkpoint(job)
                 job['version'] += 1
                 save(db, job)
 
@@ -83,6 +96,10 @@ class Jobs:
                    title=visible(video.title, '媒体'), label=visible(option.label, option.kind),
                    basename=name, directory=params['directory'], directoryDevice=params['directoryDevice'],
                    directoryInode=params['directoryInode'], owner=owner, **selection(video, option, self.library.samples))
+        access = getattr(video, 'access', None)
+        if access is not None:
+            access.guard(job['title'], job['label'], name, job['page'])
+            job.update(accessSite=access.site, accessIdentity=access.identity)
         if params.get('subtitles') and option.kind == 'video':
             job['subtitles'] = True
         if type(option.size) is int and 0 < option.size < 2**63:
@@ -139,6 +156,11 @@ class Jobs:
                 job['workspace'] = ref['workspace']
                 if 'checkpoint' in ref:
                     job['checkpoint'] = ref['checkpoint']
+            if (preserve and not job.get('intent') and
+                    (event['status'] == 'paused' or event.get('code') in ('access_expired', 'access_denied'))):
+                restore_checkpoint(job)
+            else:
+                job.pop('priorCheckpoint', None)
             if job.get('intent') and event['status'] != 'delivered':
                 event.update(status='failed', code='unknown_outcome', detail='unknown')
             job.update(status=event['status'], version=ref['version'] + 1)
@@ -154,6 +176,7 @@ class Jobs:
                 if job.get('code') == 'unknown_outcome':
                     job.pop('code')
                     job.pop('detail', None)
+                job.pop('accessSite', None)
                 job['deliveredAt'] = time.time()
                 job = public(job)
                 db.execute('INSERT INTO history(id) VALUES (?)', (job['jobId'],))
@@ -252,7 +275,7 @@ class Jobs:
 
     def resume(self, core, params, method, update):
         from macos.engine.media_engine import resolve
-        from macos.engine.media_selection import source
+        from macos.engine.media_selection import source, source_key
 
         with self.library.transaction() as db:
             job = fetch(db, params)
@@ -269,10 +292,24 @@ class Jobs:
                     job[key] = params[key]
             elif destination(job, self.library.root) != job['owner']:
                 raise MediaError('unsafe_destination')
+            # Resolve and pin the specific live grant before accepting this attempt.
+            # The worker must never look up a newer login after this transaction.
+            access = None
+            if 'accessSite' in job or 'accessIdentity' in job:
+                revision = params.get('accessRevision')
+                if not isinstance(revision, str):
+                    raise MediaError('access_expired')
+                if not isinstance(job.get('accessSite'), str) or not isinstance(job.get('accessIdentity'), str):
+                    raise MediaError('access_denied')
+                access = core.access.for_identity(job['accessSite'], job['accessIdentity'])
+                if access.revision.lower() != revision.lower():
+                    raise MediaError('access_denied')
+            elif 'accessRevision' in params:
+                raise MediaError('access_denied')
             page = resolve(params['url']) if 'url' in params else job.get('page')
             if not page:
                 raise MediaError('source_required')
-            if fingerprint(source(page, self.library.samples) or page) != job['sourceKey']:
+            if source_key(source(page, self.library.samples) or page, access) != job['sourceKey']:
                 raise MediaError('selection_changed')
             fresh = params.get('fromStart', False)
             if job.get('needsConsent') or job.get('started'):
@@ -283,6 +320,8 @@ class Jobs:
                 job.setdefault('unused', []).append(previous)
             checkpoint = job.pop('checkpoint', None) if not fresh else None
             job.pop('checkpoint', None)
+            if access and previous and checkpoint:
+                job['priorCheckpoint'] = checkpoint
             job.pop('detail', None)
             job.pop('code', None)
             job.update(status='active', taskId=uuid4().hex, version=job['version'] + 1,
@@ -295,7 +334,7 @@ class Jobs:
             try:
                 try:
                     from macos.engine.media_requests import Network
-                    network = Network()
+                    network = Network(access=access)
                     if checkpoint and not checkpoint.get('local'):
                         network.probe_hash = checkpoint['requestHash']
                     choices = []

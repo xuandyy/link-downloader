@@ -62,6 +62,14 @@ def source(url, samples):
     return None
 
 
+def source_key(url, access):
+    # A v1 anonymous engine compares this field with a plain hex digest before
+    # going online. A tagged key cannot match even when the user supplies a URL.
+    if access is None:
+        return fingerprint(url)
+    return 'account:' + fingerprint([access.site, access.identity, url])
+
+
 def selection(video, option, samples):
     info = video.info
     def fields(data, names):
@@ -80,5 +88,5 @@ def selection(video, option, samples):
         # the same ordinal. No stable public work ID can stand in for its URL.
         if not page or samples and urlsplit(page).hostname == '127.0.0.1':
             tracks[-1].extend(fields(selected[0], 'url manifest_url fragments'))
-    return dict(page=page, sourceKey=fingerprint(page or video.url),
+    return dict(page=page, sourceKey=source_key(page or video.url, getattr(video, 'access', None)),
                 selection=fingerprint([work, option.kind, option.variant, option.format, tracks]))

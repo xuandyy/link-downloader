@@ -45,6 +45,10 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path != '/sample.mp4':
             self.send_error(404)
             return
+        if sample.member and self.headers.get('Cookie') != sample.member:
+            sample.requests.append(dict(method=self.command, status=403))
+            self.send_error(403)
+            return
         total = len(sample.payload)
         lo, hi = 0, total
         tag = sample.tag
@@ -100,6 +104,7 @@ class ResumeSamples:
         self.seconds = seconds
         self.trace = trace
         self.gate_bytes = gate_bytes
+        self.member = None
         self.requests = []
         self.payload = _movie()
         self.tag = '"' + hashlib.sha256(self.payload).hexdigest() + '"'
