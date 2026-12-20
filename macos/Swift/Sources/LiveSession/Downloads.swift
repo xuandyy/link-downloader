@@ -324,7 +324,12 @@ extension WindowSession {
             case "merging", "processing", "verifying": task.status = .processing
             default: task.status = progress >= 1 || post != nil ? .processing : .downloading
             }
-            if [.pausing, .cancelling].contains(tasks[i].status) { task.status = tasks[i].status }
+            if [.pausing, .cancelling].contains(tasks[i].status) {
+                if let key = cancellations.first(where: { $0.value.0 == task.id })?.key {
+                    cancellations[key] = (task.id, task.status)
+                }
+                task.status = tasks[i].status
+            }
             tasks[i] = task
         case let .delivered(taskID, path), let .deliveredWithGaps(taskID, path, _, _):
             guard let i = index(taskID) else { return }
@@ -410,6 +415,7 @@ extension WindowSession {
             }
         }
         switch code {
+        case "invalid_task": return "任务状态已发生变化，请查看最新进度后再操作。"
         case "inspect_required": return "上次传输中断，请先核对保存位置和暂存材料。"
         case "invalid_name": return "文件名不可用，请缩短名称并移除路径或特殊字符。"
         case "library_busy": return "另一个实例正在使用资料库，请先退出它，再重启引擎。"

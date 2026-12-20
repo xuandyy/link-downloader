@@ -178,3 +178,38 @@ extension WindowSessionTests {
         XCTAssertTrue(s.ready)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testRejectedPausePreservesNewerProcessingProgress() async throws {
+        let s = try await session("""
+        if method == 'openLibrary':
+            send(id=id, result=dict(version=1, naming='quality'))
+        elif method == 'download':
+            send(id=id, result=dict(jobId='j', taskId='t', version=1))
+            send(event='task', jobId='j', taskId='t', version=1, status='progress', stage='queued', progress=0)
+        elif method == 'pause':
+            send(event='task', jobId='j', taskId='t', version=1, status='progress', stage='verifying',
+                 progress=1, post=.25)
+            send(id=id, error=dict(code='invalid_task'))
+        elif method == 'cancel':
+            assert p == dict(jobId='j', taskId='t', version=1)
+            send(id=id, result=dict(accepted=True))
+            send(event='task', jobId='j', taskId='t', version=2, status='cancelled')
+        """, persistent: true)
+        s.input = "http://127.0.0.1/A"
+        s.parse()
+        try await waitFor { !s.parsing }
+        s.download(try XCTUnwrap(s.cards.first))
+        try await waitFor { s.tasks.first?.stage == "queued" }
+        s.pause(try XCTUnwrap(s.tasks.first))
+        try await waitFor { s.tasks.first?.status != .pausing }
+        let processing = try XCTUnwrap(s.tasks.first)
+        XCTAssertEqual(processing.status, .processing)
+        XCTAssertFalse(processing.canPause)
+        XCTAssertEqual(processing.post, 0.25)
+        XCTAssertTrue(processing.canCancel)
+        s.cancel(processing)
+        try await waitFor { s.tasks.first?.status == .cancelled }
+    }
+}
