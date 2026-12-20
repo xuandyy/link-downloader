@@ -9,7 +9,7 @@ final class WindowSessionTests: XCTestCase {
     // Only the remote end is scripted to reproduce event order and faults.
     @MainActor
     func session(_ commands: String = "", persistent: Bool = false,
-                 startupFailure: Bool = false, capability: Bool = true) async throws -> WindowSession {
+                 startupFailure: Bool = false, capability: Bool = true, scriptedJobs: Bool = false) async throws -> WindowSession {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: folder.appendingPathComponent("macos/engine"), withIntermediateDirectories: true)
@@ -28,6 +28,8 @@ final class WindowSessionTests: XCTestCase {
             if method == 'hello':
                 send(id=id, result=dict(major=1, capabilities=['jobsV1'] if \(capability && persistent ? "True" : "False") else [],
                                      credentials=False))
+            elif method == 'jobs' and \(scriptedJobs ? "False" : "True"):
+                send(id=id, result=dict(items=[]))
             elif method == 'shutdown':
                 for task in active:
                     send(event='task', taskId=task, status='failed', code='interrupted')

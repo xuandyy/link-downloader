@@ -220,8 +220,9 @@ extension WindowSession {
             notice = "未能提交，请重新解析后再试。"
             return nil
         }
-        let task = DownloadTask(cardID: card.id, title: card.item.title, formatID: card.formatID,
+        var task = DownloadTask(cardID: card.id, title: card.item.title, formatID: card.formatID,
                                 label: format.label, directory: folder, directoryIdentity: identity)
+        task.basename = customName ?? (includesQuality ? format.basenameQuality : format.basenameTitle)
         tasks.insert(task, at: 0)
         requestIDToTask[id] = task.id
         reportDownload(task)
@@ -231,12 +232,22 @@ extension WindowSession {
     func receiveDownload(_ data: Data) {
         guard let event = try? JSONDecoder().decode(DownloadEvent.self, from: data) else { return }
         let details = try? JSONDecoder().decode(Metrics.self, from: data)
+        if library != nil, let attempt = try? JSONDecoder().decode(JobAttempt.self, from: data),
+           let i = index(attempt.taskId) {
+            guard tasks[i].jobID == attempt.jobId, tasks[i].version <= attempt.version else { return }
+            tasks[i].version = attempt.version
+        }
         switch event {
         case let .accepted(id, taskID):
             guard let key = requestIDToTask.removeValue(forKey: id),
                   let i = tasks.firstIndex(where: { $0.id == key }) else { return }
             batch?.resolve(id, rejection: nil)
             engineTasks[taskID] = key
+            if library != nil, let attempt = try? JSONDecoder().decode(JobAttempt.Reply.self, from: data).result {
+                tasks[i].jobID = attempt.jobId
+                tasks[i].version = attempt.version
+                tasks[i].attemptID = taskID
+            }
             tasks[i].status = .accepted
         case let .rejected(id, code):
             rejected(id, code)
@@ -318,7 +329,7 @@ extension WindowSession {
         task.status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
         task.message = (rejected ? "未受理。" : "") + advice(code, detail: detail)
         // A failure may arrive after the original selection was cleared or expired.
-        task.canRetry = task.status == .failed && code != "interrupted" && code != "invalid_selection"
+        task.canRetry = task.jobID == nil && task.status == .failed && code != "interrupted" && code != "invalid_selection"
             && cards.contains { $0.id == task.cardID && !$0.expired }
         if code == "invalid_selection", let index = cards.firstIndex(where: { $0.id == task.cardID }) {
             expire(index)
@@ -338,6 +349,7 @@ extension WindowSession {
             }
         }
         switch code {
+        case "inspect_required": return "上次传输中断，请先核对保存位置和暂存材料。"
         case "invalid_name": return "文件名不可用，请缩短名称并移除路径或特殊字符。"
         case "library_busy": return "另一个实例正在使用资料库，请先退出它，再重启引擎。"
         case "library_newer": return "资料库版本较新，请使用新版应用打开。"

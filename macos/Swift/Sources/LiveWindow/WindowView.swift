@@ -85,6 +85,10 @@ struct WindowView: View {
             ScrollView {
                 LazyVStack(spacing: 12) {
                     if navigation.downloads {
+                        if !session.jobsError.isEmpty {
+                            Text(session.jobsError)
+                            Button("重新加载", action: session.refreshJobs)
+                        }
                         ForEach(session.tasks) { task in
                             TaskRow(task: task, session: session, showTitle: true).cardSurface()
                                 .overlay {
@@ -93,6 +97,11 @@ struct WindowView: View {
                                             .allowsHitTesting(false)
                                     }
                                 }
+                        }
+                        if session.loadingJobs {
+                            ProgressView("正在读取任务…")
+                        } else if session.hasMoreJobs {
+                            Button("加载更多任务", action: session.loadMoreJobs).buttonStyle(DownloadButtonStyle())
                         }
                     } else {
                         ForEach(session.cards) { card in
@@ -105,7 +114,7 @@ struct WindowView: View {
                 .frame(maxWidth: .infinity)
             }
             .overlay {
-                if navigation.downloads && session.tasks.isEmpty {
+                if navigation.downloads && session.tasks.isEmpty && session.jobsError.isEmpty && !session.loadingJobs && session.ready {
                     VStack(spacing: 14) {
                         Image(systemName: "arrow.down.to.line").font(.system(size: 28))
                         Text("还没有下载任务")
@@ -137,7 +146,7 @@ struct WindowView: View {
             navigationButton(false)
             navigationButton(true)
             if !session.tasks.isEmpty {
-                Text("本次下载").font(.callout).foregroundColor(.hint)
+                Text("最近任务").font(.callout).foregroundColor(.hint)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 10).padding(.top, 22).padding(.bottom, 4)
                 ScrollView {
@@ -214,7 +223,7 @@ struct WindowView: View {
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(downloads ? "查看本次下载 ⌘J" : "前往输入框 ⌘L")
+        .help(downloads ? "查看下载任务 ⌘J" : "前往输入框 ⌘L")
     }
 
     private func submit() {

@@ -33,8 +33,8 @@ extension WindowSessionTests {
             store.write_text(json.dumps(p))
             send(id=id, result=p)
         elif method == 'download':
-            send(id=id, result=dict(taskId=tid))
-            send(event='task', taskId=tid, status='cancelled')
+            send(id=id, result=dict(taskId=tid, jobId='j'+tid, version=1))
+            send(event='task', taskId=tid, status='cancelled', jobId='j'+tid, version=2)
         """, persistent: true)
         let initial = s.directory
         let folder = initial.deletingLastPathComponent().appendingPathComponent("中文", isDirectory: true)
@@ -98,8 +98,8 @@ extension WindowSessionTests {
             send(id=id, result=dict(version=2, naming='title'))
         elif method == 'download':
             assert p.get('basename') == ('作品' if p['resultId'].endswith('-0') else None)
-            send(id=id, result=dict(taskId=tid))
-            send(event='task', taskId=tid, status='cancelled')
+            send(id=id, result=dict(taskId=tid, jobId='j'+tid, version=1))
+            send(event='task', taskId=tid, status='cancelled', jobId='j'+tid, version=2)
         """, persistent: true)
         s.input = "http://127.0.0.1/A"
         s.parse()

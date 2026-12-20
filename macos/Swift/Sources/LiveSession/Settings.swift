@@ -61,5 +61,9 @@ extension WindowSession {
         refreshingSettings = false
         notice = settingsMessage
         ready = true
+        if opening {
+            tasks.removeAll { $0.jobID != nil && $0.path == nil }
+            refreshJobs()
+        }
     }
 }

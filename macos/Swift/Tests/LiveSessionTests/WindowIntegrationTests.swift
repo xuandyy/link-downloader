@@ -469,3 +469,34 @@ extension WindowIntegrationTests {
         XCTAssertEqual(next.tasks.first?.directory.path, folder.path)
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testInterruptedJobSurvivesClearAndReopenWithoutReplay() async throws {
+        let s = try await launch(persistent: true)
+        s.useQualityInName(false)
+        try await waitFor { !s.savingSettings }
+        let card = try await parse("slow.mp4", in: s)
+        XCTAssertEqual(s.basename(card), card.format?.basenameTitle)
+        s.rename(card, to: "自定标题")
+        let edited = try XCTUnwrap(s.cards.first)
+        s.download(edited)
+        s.download(edited)
+        s.clear()
+        try await waitFor { (s.tasks.first?.downloaded ?? 0) > 0 }
+        XCTAssertEqual(s.tasks.count, 1)
+        let job = try XCTUnwrap(s.tasks.first?.jobID)
+        let pid = try XCTUnwrap(Int32(String(contentsOf: work.appendingPathComponent("engine/engine.pid"),
+                                             encoding: .utf8)))
+        guard pid > 1, kill(pid, SIGKILL) == 0 else { return XCTFail("Cannot stop fixture engine") }
+        try await waitFor { s.disconnected }
+        let reopened = try await connect(persistent: true)
+        try await waitFor { !reopened.loadingJobs }
+        XCTAssertEqual(reopened.tasks.map(\.jobID), [job])
+        XCTAssertEqual(reopened.tasks.first?.status, .failed)
+        XCTAssertEqual(reopened.tasks.first?.basename, "自定标题")
+        XCTAssertFalse(reopened.includesQuality)
+        XCTAssertEqual(reopened.activeCount, 0)
+        XCTAssertTrue(reopened.cards.isEmpty)
+    }
+}
