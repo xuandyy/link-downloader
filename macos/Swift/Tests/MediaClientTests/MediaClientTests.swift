@@ -64,6 +64,26 @@ extension MediaClientTests {
         return folder
     }
 
+    func testColdLaunchCanFinishAfterOrdinaryCommandDeadline() throws {
+        // On a newly moved app the first import of native modules took 11.43 s.
+        let folder = try fixture("""
+        import time
+        input()
+        time.sleep(11)
+        print('{"id":17,"result":{"major":1,"capabilities":[]}}', flush=True)
+        input()
+        print('{"id":23,"result":true}')
+        """)
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.close()
+        var ids = [Int]()
+        try MediaClient(root: folder).run(input: pipe.fileHandleForReading) { line in
+            let reply = try JSONSerialization.jsonObject(with: line) as! NSDictionary
+            ids.append(reply["id"] as! Int)
+        }
+        XCTAssertEqual(ids, [17, 23])
+    }
+
     func testRejectsWrongAcknowledgement() throws {
         for ack in [#"{"id":999,"result":true}"#, #"{"id":23,"result":1}"#] {
             let folder = try fixture("""

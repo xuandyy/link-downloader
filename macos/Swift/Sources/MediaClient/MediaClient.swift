@@ -48,7 +48,9 @@ public struct MediaClient {
         let fd = writer.fileDescriptor
         guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw ClientError.disconnected }
         var pending = Data()
-        var deadline = ContinuousClock.now + .seconds(10)
+        // A relocated interpreter may take longer on its first native imports.
+        // Only the initial hello gets this allowance. Keep command deadlines below.
+        var deadline = ContinuousClock.now + .seconds(30)
 
         func pollOnce() throws {
             // Python validates each raw frame, including ambiguous field types.
