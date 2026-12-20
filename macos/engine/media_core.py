@@ -83,11 +83,12 @@ class MediaCore:
             raise MediaError('unsafe_environment')
 
         from app import core, config
-        from macos.engine import media_requests
+        from macos.engine import media_requests, media_subtitles
         from macos.engine.media_access import AccessStore
         self.access = AccessStore(loopback_only=loopback_only)
         media_requests.Network.loopback_only = loopback_only
         media_requests.install(core.yt())
+        media_subtitles.install()
         core.folder_cookies = lambda: []
         core.browser_mode_cookies = _disabled
         core.site_logged_in = core.site_cookies_fresh = lambda *a, **kw: False
