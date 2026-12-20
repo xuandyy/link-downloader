@@ -162,12 +162,18 @@ class Jobs:
                 db.execute('UPDATE jobs SET data=NULL WHERE id=?', (job['jobId'],))
         event.update(jobId=job['jobId'], version=job['version'])
 
-    def intent(self, ref, intent):
+    def intent(self, ref, intent, *, subtitle_index=None):
         with self.library.transaction() as db:
             job = fetch(db, ref, attempt=True)
             if job['status'] != 'active' or intent['directory'] != job['owner']:
                 raise MediaError('unsafe_destination')
-            job.update(intent=intent)
+            if subtitle_index is None:
+                job.update(intent=intent)
+            else:
+                # Preserve the video proof. Each sidecar has its own exclusive
+                # rename and may need inspection after an interrupted save.
+                job['intent']['subtitlePlan'][subtitle_index].update(
+                    status='unknown', code='unknown_outcome', intent=intent)
             db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(job), job['jobId']))
 
     def reconcile(self, params, update):
@@ -396,7 +402,10 @@ class Jobs:
                 with self.library.transaction() as db:
                     job = fetch(db, ref, attempt=True)
                 try:
-                    event.update(reconcile(job, threading.Event()))
+                    verified = reconcile(job, threading.Event())
+                    if verified['status'] != 'delivered':
+                        event = dict(taskId=ref['taskId'])
+                    event.update(verified)
                 except (OSError, MediaError, KeyError):
                     event = dict(taskId=ref['taskId'], status='failed', code='unknown_outcome')
             self.finish(ref, event)

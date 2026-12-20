@@ -233,6 +233,9 @@ class _OwnedFiles(TaskFiles):
 
             def prepare(target, fd, expected):
                 intent = publication(self.storage.dest, target, fd, expected, media_fragments.summary(task))
+                if subtitles:
+                    intent['subtitlePlan'] = [dict(label, status='failed', code='interrupted') if data else label
+                                              for label, data in subtitles]
                 # After validation has entered saving, exit drains this
                 # critical section. No pause may strand an unused intent.
                 task.jobs.intent(task.job, intent)
@@ -243,7 +246,8 @@ class _OwnedFiles(TaskFiles):
             self.storage.confirm()
             self.cleanup()
             if subtitles:
-                task.subtitle_results = [media_subtitles.deliver(task, result, *track) for track in subtitles]
+                task.subtitle_files = [media_subtitles.deliver(task, result, index, *track)
+                                       for index, track in enumerate(subtitles)]
         except MediaError as exc:
             self.detail = failure_detail(exc)
             self.failure = exc.code
@@ -530,14 +534,14 @@ class Downloads:
                 receipt = storage.receipt()
             except MediaError:
                 task.files.failure = 'unknown_outcome'
+        if hasattr(task, 'subtitle_files'):
+            event['subtitleResults'] = [media_subtitles.receipt(*entry) for entry in task.subtitle_files]
         if task.files.failure == 'unknown_outcome':
             event.update(status='failed', code='unknown_outcome')
         elif storage.attempted:
             # A failed upstream output scan or late cancellation cannot
             # undo an exclusive publication verified against its receipt.
             event.update(receipt, **media_fragments.summary(task))
-            if hasattr(task, 'subtitle_results'):
-                event['subtitleResults'] = task.subtitle_results
             if task.files.failure:
                 event.update(code=task.files.failure)
         elif task.jobs and task.status == core.PAUSED:

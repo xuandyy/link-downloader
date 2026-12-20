@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlencode, urljoin
 from macos.engine import media_requests
 from macos.engine.media_core import MediaError
 from macos.engine.media_library import identity
-from macos.engine.media_storage import Storage
+from macos.engine.media_storage import Storage, publication
 
 _LIMIT = 4 * 1024 * 1024
 _TIME = r'(?:[0-9]{1,3}:)?[0-5][0-9]:[0-5][0-9][.,][0-9]{3}'
@@ -178,9 +178,11 @@ def prepare(task):
         return [(dict(status='failed', code='invalid_subtitle'), None)]
 
 
-def deliver(task, video, label, data):
+def deliver(task, video, index, label, data):
+    # Keep each published handle alive alongside the video's until the last
+    # sidecar writer stops. A subsequent save can race a move of the first.
     if data is None:
-        return label
+        return label, None
     storage = None
     try:
         storage = Storage(video.parent, task.jobs.library.root)
@@ -195,13 +197,27 @@ def deliver(task, video, label, data):
             if os.pread(fd, len(data) + 1, 0) != data:
                 raise MediaError('content_changed')
 
-        storage.publish(path, name, validate)
-        return dict(label, **storage.receipt())
+        def record(target, fd, digest):
+            intent = publication(storage.dest, target, fd, digest, label)
+            task.jobs.intent(task.job, intent, subtitle_index=index)
+
+        storage.publish(path, name, validate, record)
+        return label, storage
     except Exception:
         if storage and storage.attempted:
-            return dict(label, status='unknown', code='unknown_outcome')
-        return dict(label, status='failed', code='save_failed')
+            return dict(label, status='unknown', code='unknown_outcome'), None
+        return dict(label, status='failed', code='save_failed'), None
     finally:
         if storage:
-            storage.cleanup()
-            storage.close()
+            task.files.storage.resources.callback(storage.close)
+            if not storage.cleanup():
+                task.files.failure = 'ownership_changed'
+
+
+def receipt(label, storage):
+    if storage is None:
+        return label
+    try:
+        return dict(label, **storage.receipt())
+    except MediaError:
+        return dict(label, status='unknown', code='unknown_outcome')
