@@ -500,3 +500,28 @@ extension WindowIntegrationTests {
         XCTAssertTrue(reopened.cards.isEmpty)
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testRealCustomNameIsNumberedWithoutReplacingEarlierCopy() async throws {
+        let s = try await launch(persistent: true)
+        let card = try await parse("clip.mp4", in: s)
+        XCTAssertEqual(s.basename(card), card.format?.basenameQuality)
+        s.rename(card, to: "自定义文件名")
+        let edited = try XCTUnwrap(s.cards.first)
+        s.download(edited)
+        try await waitFor { s.activeCount == 0 }
+        let original = URL(fileURLWithPath: try XCTUnwrap(s.tasks.first?.path))
+        XCTAssertEqual(original.lastPathComponent, "自定义文件名.mp4")
+        let data = try Data(contentsOf: original)
+        s.download(edited)
+        XCTAssertNotNil(s.duplicate)
+        s.anotherCopy()
+        try await waitFor { s.activeCount == 0 }
+        let copy = URL(fileURLWithPath: try XCTUnwrap(s.tasks.first?.path))
+        XCTAssertNotEqual(copy, original)
+        XCTAssertNotEqual(s.tasks.first?.jobID, s.tasks.last?.jobID)
+        XCTAssertEqual(try Data(contentsOf: original), data)
+        XCTAssertEqual(try Data(contentsOf: copy), data)
+    }
+}
