@@ -756,3 +756,37 @@ media_fragments._read = hold
         records = self.call(again, 'history')['result']['items']
         self.assertEqual([r.get('missingFragments') for r in records], [None, 1])
         self.stop(again)
+
+    def test_changed_entity_preserves_previous_material_until_consent(self):
+        from macos.tests.resume_samples import ResumeSamples
+        with ResumeSamples(parallel=False, seconds=2) as sample:
+            p = self.engine()
+            self.call(p, 'openLibrary')
+            item = self.parse(p, sample.url)
+            accepted = self.call(p, 'download', **self.directory(), resultId=item['resultId'],
+                                 formatId=item['formats'][0]['formatId'], operationId='9' * 32)['result']
+            while self.read(p).get('downloaded', 0) < 256 * 1024:
+                pass
+            self.call(p, 'pause', **accepted)
+            paused = self.finish(p, accepted['taskId'])[-1]
+            self.assertEqual(paused['status'], 'paused')
+            part, = self.library.rglob('*.part')
+            before = part.read_bytes()
+            self.assertTrue(before)
+            sample.tag = '"replacement"'
+            ref = dict(jobId=accepted['jobId'], version=paused['version'])
+            next_job = self.call(p, 'continue', **ref)['result']
+            failure = self.finish(p, next_job['taskId'])[-1]
+            self.assertEqual(failure['code'], 'restart_required')
+            self.assertTrue(part.exists(), 'a changed entity must not erase prior progress')
+            self.assertEqual(part.read_bytes(), before)
+            self.assertFalse(list(self.dest.iterdir()))
+            self.stop(p)
+            p = self.engine()
+            self.call(p, 'openLibrary')
+            ref['version'] = failure['version']
+            self.assertEqual(self.call(p, 'retry', **ref)['error']['code'], 'restart_required')
+            self.assertTrue(part.exists())
+            self.assertTrue(self.call(p, 'cancel', **ref)['result']['accepted'])
+            self.assertFalse(part.exists())
+            self.stop(p)

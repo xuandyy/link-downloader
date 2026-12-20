@@ -109,7 +109,10 @@ class Jobs:
     def finish(self, ref, event):
         from macos.engine.media_workspace import discard
         unused = ref.get('unused', [])
-        preserve = event['status'] == 'failed' and not ref.get('workspace')
+        # Even an empty *new* workspace can be checkpointed after HEAD/Range
+        # rejection. It never supersedes earlier bytes without a new proof.
+        supersedes = event['status'] == 'paused' and bool(ref.get('checkpoint'))
+        preserve = event['status'] not in ('delivered', 'cancelled') and not supersedes
         retained = [m for m in unused if preserve or not discard(self.library.root, m)]
         if retained and not preserve:
             event.setdefault('code', 'ownership_changed')
