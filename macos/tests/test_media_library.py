@@ -584,3 +584,15 @@ Jobs.finish = fault
         self.assertEqual(history['jobId'], accepted['jobId'])
         self.assertEqual(len(list(self.dest.iterdir())), 1)
         self.stop(p)
+
+    def test_destination_alias_cannot_enter_library(self):
+        from macos.engine.media_library import Library, MediaError
+        with closing(Library(self.library)) as library:
+            alias = self.home / 'library'
+            if not alias.exists():
+                alias.symlink_to(self.library)
+            st = alias.stat()
+            params = dict(directory=str(alias) + '/', directoryDevice=str(st.st_dev),
+                          directoryInode=str(st.st_ino), version=1, naming='quality')
+            with self.assertRaisesRegex(MediaError, 'unsafe_destination'):
+                library.settings(params)

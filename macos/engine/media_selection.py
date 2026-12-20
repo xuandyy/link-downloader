@@ -46,7 +46,8 @@ def source(url, samples):
     # Reconstruct only known public IDs. A loopback fixture must be explicitly
     # enabled at launch and never retains query parameters or arbitrary paths.
     parts = urlsplit(url)
-    if (samples and parts.hostname == '127.0.0.1' and parts.port and not parts.query and not parts.fragment
+    if (samples and parts.hostname == '127.0.0.1' and parts.username is None
+            and parts.port and not parts.query and not parts.fragment
             and re.fullmatch(r'/[a-zA-Z0-9_-]{1,32}\.(mp4|mpd|m3u8|html)', parts.path)):
         return url
     if parts.hostname in ('www.bilibili.com', 'bilibili.com'):

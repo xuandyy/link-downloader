@@ -34,12 +34,14 @@ def destination(params, root):
     if not isinstance(path, str) or not os.path.isabs(path):
         raise MediaError('unsafe_destination')
     try:
-        fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        folder = Path(path)
+        fd = os.open(folder, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         try:
             st = os.fstat(fd)
             if (params.get('directoryDevice') != str(st.st_dev) or params.get('directoryInode') != str(st.st_ino)
                     or not os.access(path, os.W_OK | os.X_OK)
-                    or Path(path).resolve().is_relative_to(root)):
+                    or not os.path.samestat(os.lstat(folder), st)
+                    or any(part.samefile(root) for part in (folder, *folder.resolve().parents))):
                 raise MediaError('unsafe_destination')
             if st.st_dev != root.stat().st_dev:
                 raise MediaError('cross_device')
