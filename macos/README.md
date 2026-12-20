@@ -2,7 +2,7 @@
 
 ## 当前交接
 
-**[Phase 3 任务、恢复与设置](specs/03-tasks.md#验收记录)已验收并合入个人 `codex/macos`。** 应用基于 `36ad1e4`，集成代码为 `1cf47e7`，后续 `92b4018` 仅更新 Go 测试。上游仍为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项子任务。
+**[Phase 3 任务、恢复与设置](specs/03-tasks.md#验收记录)已验收并合入个人 `codex/macos`。** Finder 本机版保持 `36ad1e4`，阶段集成代码为 `1cf47e7`。后续源码已完成[测试提速与覆盖复核](#测试提速与覆盖复核)。上游仍为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项子任务。
 
 - **现在能用**　匿名解析、选格式、设置默认目录与文件名、下载、暂停、继续、取消和重试。关窗继续，退出保存，重开后手动恢复。从历史打开或定位实际成品，清记录保留文件。
 - **还有限制**　可核实的直链能补缺口，其他来源可能要补链或确认重新下载。暂不支持跨卷交付。小红书样本未解析成功。登录、字幕和网盘仍属后续阶段，详见 [M2 路线图](ROADMAP.md#走到-m2)。
@@ -139,6 +139,14 @@ macos/Swift/.build/debug/media-cli </dev/null
 单帧最多 1 MiB。引擎拒绝重复键、非有限浮点数、超深嵌套与孤立代理字符，合并同一任务的进度，待发队列最多 256 条，单帧写入限 3 秒。受理上限返回 `busy`。跨卷返回 `cross_device`，空间不足返回 `insufficient_space`。遇到 `ownership_changed` 或 `unknown_outcome` 先核对现场。详见[错误提示](Swift/Sources/LiveSession/Downloads.swift)、[文件边界 B1–B3](specs/01-file-safety-draft.md#已确认的文件安全边界)和[缺片及解码决定 D2、D6](specs/01-file-safety-draft.md#已确认的媒体交付决定)。
 
 ## 当前验证基线
+
+### 测试提速与覆盖复核
+
+2026-12-20，Phase 3 后的工程维护。`92b4018` 稳定了 [Go 限速测试](UPSTREAM.md#go-限速测试)，`d1047e6` 缩短了 [Python 测试服务器关闭等待](UPSTREAM.md#python-测试服务器关闭轮询)。`26aaa73` 为 Swift 客户端和 Python 引擎加入可控时钟等测试接口。此次只补测试和检查登记，未重建或替换日用应用。
+
+- **覆盖。** `6aedb8b` 保留虚拟时钟边界测试，补回真实管道堵写、退出应答后进程滞留和诊断隔离检查。解析超时漏发结束事件会立即失败。续传原测试在进度丢失、稀疏文件仅存 448 KiB 时仍能通过。现在先等已下载量超过 768 KiB，再核对已存区间、重启后的补传请求和成品。
+- **完整回归。** `6aedb8b` 执行 `GOMAXPROCS=4 nice -n 10 ./macos/check full`，442.42 秒通过。Swift 105 项、Mac Python 248 项、上游 Python 674 项、Go vet 和 15 个包通过。仅跳过 7 项 Windows 专属测试。较[阶段验收复跑](#phase-3-验收与集成)少约 130 秒，其中上游核心离线套件从 145.49 秒降至 72.63 秒。两轮运行条件有差异，耗时仅供参考。
+- **复核与增量。** agy 只读审查超时，由独立 Codex 审查者复核。`08d6c2d` 按意见让续传测试等待进度的所有读取共用 5 秒期限。复测 `./macos/check test_media_library test_bundle_runtime`，36 项通过，47.07 秒。注入漏报、虚报、重复进度和丢失解析结束事件均能检出。本机记录在 `build/macos/timing-coverage-G7VPZOTn/`。如需回退这轮测试修复，按授权依次撤销 `08d6c2d`、`6aedb8b`，原覆盖缺口会重现，应用和任务数据不受影响。
 
 ### Phase 3 验收与集成
 
