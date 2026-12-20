@@ -44,6 +44,9 @@ struct TaskRow: View {
     let task: DownloadTask
     let session: WindowSession
     let showTitle: Bool
+    @State private var source = ""
+    @State private var confirmingRestart = false
+    @State private var retryDirectory: URL?
 
     private var fraction: Double? {
         task.status.fraction(progress: task.progress, post: task.post)
@@ -124,12 +127,34 @@ struct TaskRow: View {
                 ProgressView(value: fraction)
                     .tint(task.status == .processing ? Color.info : .brand)
             }
+            if task.canResume && task.needsSource {
+                TextField("粘贴原作品链接或分享文本", text: $source).textFieldStyle(.roundedBorder)
+            }
             if !task.message.isEmpty {
                 Text(task.message).fixedSize(horizontal: false, vertical: true)
                     .foregroundColor(task.status.color)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .alert("从头下载这份文件？", isPresented: $confirmingRestart) {
+            Button("返回", role: .cancel) { retryDirectory = nil }
+            Button("从头下载") {
+                session.resume(task, directory: retryDirectory, source: source, fromStart: true)
+                retryDirectory = nil
+            }
+        } message: {
+            let size = task.size.map { "预计 " + ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) + "。" }
+            Text("已有进度无法安全复用，重新获取会消耗整份文件的流量。" + (size ?? ""))
+        }
+    }
+
+    private func resume(in directory: URL?) {
+        if task.needsRestart {
+            retryDirectory = directory
+            confirmingRestart = true
+        } else {
+            session.resume(task, directory: directory, source: source)
+        }
     }
 
     @ViewBuilder
@@ -142,6 +167,14 @@ struct TaskRow: View {
                     .disabled(!session.ready)
             }
         } else if task.canCancel {
+            if task.canResume {
+                HStack {
+                    Button("换目录…") { chooseFolder(retry: true) { resume(in: $0) } }
+                    Button(task.needsRestart ? "从头下载…" : task.status == .paused ? "继续" : "重试") {
+                        resume(in: nil)
+                    }.buttonStyle(DownloadButtonStyle())
+                }.disabled(!session.ready || (task.needsSource && source.isEmpty))
+            }
             if task.canPause {
                 Button("暂停") { session.pause(task) }
             }

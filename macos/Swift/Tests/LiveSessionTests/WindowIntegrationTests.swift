@@ -577,3 +577,38 @@ extension WindowIntegrationTests {
         XCTAssertEqual(next.activeCount, 0)
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testPausedReopenAndExplicitRestartKeepOneJobAndNewAttempt() async throws {
+        let s = try await launch(persistent: true)
+        let slow = try await parse("slow.mp4", in: s)
+        s.download(slow)
+        try await waitFor { (s.tasks.first?.downloaded ?? 0) > 0 }
+        s.pause(try XCTUnwrap(s.tasks.first))
+        try await waitFor { s.tasks.first?.status == .paused }
+        await withCheckedContinuation { done in s.shutdown { done.resume() } }
+        let next = try await connect(persistent: true)
+        try await waitFor { !next.loadingJobs }
+        let paused = try XCTUnwrap(next.tasks.first)
+        next.resume(paused)
+        try await waitFor { next.tasks.first?.needsRestart == true }
+        let stopped = try XCTUnwrap(next.tasks.first)
+        XCTAssertEqual(next.activeCount, 0)
+        XCTAssertEqual(stopped.jobID, paused.jobID)
+        let newFolder = work.appendingPathComponent("重取", isDirectory: true)
+        try FileManager.default.createDirectory(at: newFolder, withIntermediateDirectories: false)
+        try control.fileHandleForWriting.write(contentsOf: Data("release\n".utf8))
+        next.resume(stopped, directory: newFolder, fromStart: true)
+        next.resume(stopped, directory: newFolder, fromStart: true)
+        try await waitFor { next.activeCount == 0 }
+        let done = try XCTUnwrap(next.tasks.first)
+        XCTAssertEqual(done.status, .delivered, done.message)
+        XCTAssertEqual(next.tasks.count, 1)
+        XCTAssertEqual(done.jobID, paused.jobID)
+        XCTAssertNotEqual(done.attemptID, paused.attemptID)
+        let file = URL(fileURLWithPath: try XCTUnwrap(done.path))
+        XCTAssertEqual(file.deletingLastPathComponent().path, newFolder.path)
+        XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: samples.appendingPathComponent("slow.mp4")))
+    }
+}
