@@ -36,3 +36,29 @@ extension WindowSessionTests {
         XCTAssertNil(saving.post)
     }
 }
+
+extension WindowSessionTests {
+    @MainActor
+    func testFailureAdviceWhitelistsDetailsWithoutOverridingUnknownOutcome() async throws {
+        let s = try await session("""
+        send(id=id, result=dict(taskId=tid))
+        detail = ['transfer', 'decode', 'duration', 'changed', 'unknown', '/secret', 'duration'][number-1]
+        code = 'unknown_outcome' if number == 7 else 'invalid_media'
+        send(event='task', taskId=tid, status='failed', code=code, detail=detail)
+        """)
+        for (index, reason) in ["传输", "解码", "时长", "变化", "未知", "未通过核验", "未知"].enumerated() {
+            s.input = "http://127.0.0.1/\(index)"
+            s.parse()
+            try await waitFor { !s.parsing }
+            s.download(try XCTUnwrap(s.cards.first))
+            try await waitFor { s.activeCount == 0 }
+            let task = try XCTUnwrap(s.tasks.first)
+            XCTAssertTrue(task.message.contains(reason))
+            XCTAssertFalse(task.message.contains("/secret"))
+            if reason == "未知" {
+                XCTAssertEqual(task.status, .unknown)
+                XCTAssertFalse(task.canRetry)
+            }
+        }
+    }
+}
