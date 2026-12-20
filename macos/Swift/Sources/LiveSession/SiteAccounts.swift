@@ -41,12 +41,15 @@ public actor SiteAccounts {
     private var operations: [AccountSite: AccountOperation] = [:]
     private var versions: [AccountSite: UUID] = [:]
     private var checked: [AccountSite: AccountStatus] = [:]
+    var pendingImport: CookieImport?
 
-    public init() {
-        vault = SystemCredentialVault()
-        revocations = AccountRevocations(directory: nil)
-        verify = { _, _ in .unsupported }
-        didRevoke = { _, _ in }
+    public init() { self.init(directory: nil, verify: { _, _ in .unsupported }) }
+    public init(directory: URL) { self.init(directory: directory, verify: { _, _ in .unsupported }) }
+
+    init(directory: URL? = nil, verify: @escaping AccountVerifier,
+         didRevoke: @escaping AccountRevoker = { _, _ in }) {
+        self.init(vault: PassphraseVault(directory: directory), revocationDirectory: directory,
+                  verify: verify, didRevoke: didRevoke)
     }
 
     init(vault: any CredentialVault, revocationDirectory: URL? = nil, verify: @escaping AccountVerifier,
@@ -58,6 +61,35 @@ public actor SiteAccounts {
     }
 
     public var protection: CredentialProtection { vault.protection }
+
+    public var lockState: VaultLockState {
+        (vault as? PassphraseVault)?.lockState ?? (protection == .available ? .unlocked : .unavailable)
+    }
+
+    public func create(passphrase: String, confirmation: String) throws {
+        guard let local = vault as? PassphraseVault else { throw VaultAccessError.unavailable }
+        try local.create(passphrase: passphrase, confirmation: confirmation)
+    }
+
+    public func unlock(passphrase: String) throws {
+        guard let local = vault as? PassphraseVault else { throw VaultAccessError.unavailable }
+        try local.unlock(passphrase: passphrase)
+    }
+
+    public func lock() {
+        pendingImport = nil
+        operations.removeAll()
+        checked.removeAll()
+        for site in AccountSite.allCases { revoke(site) }
+        (vault as? PassphraseVault)?.lock()
+    }
+
+    public func reset() throws {
+        guard let local = vault as? PassphraseVault else { throw VaultAccessError.unavailable }
+        lock()
+        try local.reset()
+        for site in AccountSite.allCases { try revocations.finish(site) }
+    }
 
     private func read(_ site: AccountSite) throws -> StoredLogin? {
         guard let data = try vault.read(site: site.rawValue) else { return nil }
@@ -103,6 +135,7 @@ public actor SiteAccounts {
 
     func begin(_ site: AccountSite) -> AccountOperation? {
         guard protection == .available, !revocations.contains(site) else { return nil }
+        pendingImport?.cookies[site] = nil
         let operation = AccountOperation(site: site)
         operations[site] = operation
         return operation
@@ -173,10 +206,11 @@ public actor SiteAccounts {
     }
 
     public func logout(_ site: AccountSite) -> AccountStatus {
-        guard protection == .available else { return .unavailable }
+        pendingImport?.cookies[site] = nil
         operations[site] = nil
         checked[site] = nil
         revoke(site)
+        guard protection == .available else { return .unavailable }
         revocations.mark(site)
         do {
             try vault.clear(site: site.rawValue)

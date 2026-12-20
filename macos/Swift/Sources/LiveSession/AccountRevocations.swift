@@ -10,8 +10,7 @@ struct AccountRevocations {
     func contains(_ site: AccountSite) -> Bool {
         if pending.contains(site) { return true }
         guard let directory else { return false }
-        let fd = open(directory.path, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC)
-        guard fd >= 0 else { return true }
+        guard let fd = try? VaultFile(directory: directory).openDirectory(create: false) else { return true }
         defer { close(fd) }
         var info = stat()
         return fstatat(fd, marker(site), &info, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT
@@ -20,16 +19,14 @@ struct AccountRevocations {
     mutating func mark(_ site: AccountSite) {
         pending.insert(site)
         guard let directory else { return }
-        let fd = open(directory.path, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC)
-        guard fd >= 0 else { return }
+        guard let fd = try? VaultFile(directory: directory).openDirectory(create: false) else { return }
         defer { close(fd) }
         _ = mkdirat(fd, marker(site), 0o700)
     }
 
     mutating func finish(_ site: AccountSite) throws {
         if let directory {
-            let fd = open(directory.path, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC)
-            guard fd >= 0 else { throw CredentialVaultError.clearFailed }
+            guard let fd = try VaultFile(directory: directory).openDirectory(create: false) else { throw CredentialVaultError.clearFailed }
             defer { close(fd) }
             guard unlinkat(fd, marker(site), AT_REMOVEDIR) == 0 || errno == ENOENT else {
                 throw CredentialVaultError.clearFailed

@@ -35,6 +35,17 @@ class _Handler(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == '/member.html':
+            member = self.headers.get('Cookie', '').startswith('fixture=syntheticGrant_')
+            name, clip, quality = ('Member', 'other', 180) if member else ('Public', 'clip', 90)
+            data = (f'<title>{name}</title><video controls><source src="/{clip}.mp4" '
+                    f'type="video/mp4" label="{quality}p"></video>').encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == '/range.mp4' and self.headers.get('Range') == 'bytes=0-0':
             self.samples.blocked.set()
             self.samples.release.wait(15)

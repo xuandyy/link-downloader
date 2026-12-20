@@ -1,119 +1,144 @@
-import os
-import Security
+import Foundation
 import XCTest
 @testable import LiveSession
 
 final class CredentialVaultTests: XCTestCase {
-    func testUnverifiedBuildRejectsEveryOperation() {
-        let vault: any CredentialVault = SystemCredentialVault()
-        XCTAssertEqual(vault.protection, .unavailable)
-        XCTAssertThrowsError(try vault.read(site: "fixture.invalid")) {
-            XCTAssertEqual($0 as? CredentialVaultError, .unverifiedIdentity)
-        }
-        XCTAssertThrowsError(try vault.save(Data([1]), site: "fixture.invalid")) {
-            XCTAssertEqual($0 as? CredentialVaultError, .unverifiedIdentity)
-        }
-        XCTAssertThrowsError(try vault.clear(site: "fixture.invalid")) {
-            XCTAssertEqual($0 as? CredentialVaultError, .unverifiedIdentity)
-        }
-    }
-}
+    let root = URL.temporaryDirectory.resolvingSymlinksInPath().appending(component: UUID().uuidString)
+    var directory: URL { root.appending(component: "accounts") }
+    var file: URL { directory.appending(component: "sessions.vault") }
+    let phrase = "  虚构口令，仅限测试，不使用真实资料  "
+    let value = Data("synthetic-credential-fixture".utf8)
 
-
-private struct FixtureItems: CredentialItems {
-    let values = OSAllocatedUnfairLock(initialState: [String: Data]())
-    var readError: OSStatus?
-    var writeError: OSStatus?
-
-    func read(site: String) -> (OSStatus, Data?) {
-        if let readError { return (readError, nil) }
-        return values.withLock {
-            guard let data = $0[site] else { return (errSecItemNotFound, nil) }
-            return (errSecSuccess, data)
-        }
+    override func setUpWithError() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     }
 
-    func add(_ data: Data, site: String) -> OSStatus {
-        if let writeError { return writeError }
-        return values.withLock {
-            guard $0[site] == nil else { return errSecDuplicateItem }
-            $0[site] = data
-            return errSecSuccess
-        }
+    override func tearDownWithError() throws {
+        try FileManager.default.removeItem(at: root)
     }
 
-    func update(_ data: Data, site: String) -> OSStatus {
-        if let writeError { return writeError }
-        return values.withLock {
-            guard $0[site] != nil else { return errSecItemNotFound }
-            $0[site] = data
-            return errSecSuccess
+    func testCreateRequiresConfirmationAndDoesNotWritePlaintext() throws {
+        let vault = PassphraseVault(directory: directory)
+        XCTAssertEqual(vault.lockState, .empty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        for short in ["", "短口令", String(repeating: " ", count: 15)] {
+            XCTAssertThrowsError(try vault.create(passphrase: short, confirmation: short)) {
+                XCTAssertEqual($0 as? VaultAccessError, .invalidPassphrase)
+            }
         }
+        XCTAssertThrowsError(try vault.create(passphrase: phrase, confirmation: phrase + " ")) {
+            XCTAssertEqual($0 as? VaultAccessError, .confirmationMismatch)
+        }
+        try vault.create(passphrase: phrase, confirmation: phrase)
+        XCTAssertEqual(vault.lockState, .unlocked)
+        XCTAssertNil(try vault.read(site: "a"))
+        try vault.save(value, site: "a")
+        try vault.save(Data([2]), site: "b")
+        let bytes = try Data(contentsOf: file)
+        XCTAssertNil(bytes.range(of: value))
+        XCTAssertNil(bytes.range(of: Data(value.base64EncodedString().utf8)))
+        XCTAssertNil(bytes.range(of: Data(phrase.utf8)))
+        let reopened = PassphraseVault(directory: directory)
+        XCTAssertEqual(reopened.lockState, .locked)
+        XCTAssertThrowsError(try reopened.read(site: "a"))
+        XCTAssertThrowsError(try reopened.create(passphrase: phrase, confirmation: phrase))
+        XCTAssertThrowsError(try reopened.unlock(passphrase: phrase.trimmingCharacters(in: .whitespaces))) {
+            XCTAssertEqual($0 as? VaultAccessError, .wrongPassphraseOrDamaged)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        try reopened.unlock(passphrase: phrase)
+        XCTAssertEqual(try reopened.read(site: "a"), value)
+        try reopened.clear(site: "a")
+        try reopened.clear(site: "a")
+        XCTAssertNil(try reopened.read(site: "a"))
+        XCTAssertEqual(try reopened.read(site: "b"), Data([2]))
+        reopened.lock()
+        XCTAssertThrowsError(try reopened.clear(site: "b"))
     }
 
-    func delete(site: String) -> OSStatus {
-        if let writeError { return writeError }
-        return values.withLock { $0.removeValue(forKey: site) == nil ? errSecItemNotFound : errSecSuccess }
+    func testTamperAndStaleWriterNeverReplaceFile() throws {
+        let first = PassphraseVault(directory: directory)
+        try first.create(passphrase: phrase, confirmation: phrase)
+        try first.save(value, site: "a")
+        let second = PassphraseVault(directory: directory)
+        try second.unlock(passphrase: phrase)
+        try second.save(Data([3]), site: "a")
+        let good = try Data(contentsOf: file)
+        XCTAssertThrowsError(try first.save(Data([1]), site: "b"))
+        XCTAssertEqual(try Data(contentsOf: file), good)
+        var damaged = good
+        damaged[damaged.count - 1] ^= 1
+        try damaged.write(to: file)
+        XCTAssertThrowsError(try second.read(site: "a"))
+        XCTAssertThrowsError(try second.save(Data(), site: "a"))
+        XCTAssertThrowsError(try second.clear(site: "a"))
+        let reopened = PassphraseVault(directory: directory)
+        XCTAssertThrowsError(try reopened.unlock(passphrase: phrase))
+        XCTAssertEqual(try Data(contentsOf: file), damaged)
+        try good.write(to: file)
+        try reopened.unlock(passphrase: phrase)
+        XCTAssertEqual(try reopened.read(site: "a"), Data([3]))
+        try reopened.reset()
+        XCTAssertEqual(reopened.lockState, .empty)
+        XCTAssertThrowsError(try reopened.unlock(passphrase: phrase))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 }
 
 extension CredentialVaultTests {
-    func testReopenUpdateAndIdempotentClearAreScopedToSite() throws {
-        let items = FixtureItems()
-        let first = SystemCredentialVault(items: items)
-        XCTAssertEqual(first.protection, .available)
-        XCTAssertNil(try first.read(site: "a"))
-        try first.save(Data([1]), site: "a")
-        try first.save(Data([2]), site: "b")
-        let second = SystemCredentialVault(items: items)
-        XCTAssertEqual(try second.read(site: "a"), Data([1]))
-        try second.save(Data([3]), site: "a")
-        XCTAssertEqual(try second.read(site: "a"), Data([3]))
-        try second.clear(site: "a")
-        try second.clear(site: "a")
-        XCTAssertNil(try first.read(site: "a"))
-        XCTAssertEqual(try first.read(site: "b"), Data([2]))
+    func testLinkSubstitutionAndWriteContentionPreservePreviousValue() throws {
+        let vault = PassphraseVault(directory: directory)
+        try vault.create(passphrase: phrase, confirmation: phrase)
+        try vault.save(value, site: "a")
+        let original = try Data(contentsOf: file)
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertThrowsError(try vault.save(Data(), site: "a"))
+        XCTAssertThrowsError(try vault.clear(site: "a"))
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        XCTAssertEqual(try vault.read(site: "a"), value)
+        let fm = FileManager.default
+        let other = root.appending(component: "other")
+        try fm.linkItem(at: file, to: other)
+        XCTAssertThrowsError(try vault.save(Data(), site: "a"))
+        XCTAssertThrowsError(try vault.reset())
+        try fm.removeItem(at: file)
+        try fm.createSymbolicLink(at: file, withDestinationURL: other)
+        XCTAssertThrowsError(try vault.unlock(passphrase: phrase))
+        XCTAssertThrowsError(try vault.reset())
+        XCTAssertEqual(try Data(contentsOf: other), original)
+        try fm.removeItem(at: file)
+        try fm.moveItem(at: other, to: file)
+        try fm.moveItem(at: directory, to: other)
+        try fm.createSymbolicLink(at: directory, withDestinationURL: other)
+        XCTAssertThrowsError(try vault.unlock(passphrase: phrase))
+        XCTAssertThrowsError(try vault.reset())
+        XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
-    func testReadFailuresBlockReplacementAndDeletionUntilAccessReturns() throws {
-        var items = FixtureItems()
-        let original = SystemCredentialVault(items: items)
-        try original.save(Data([1]), site: "a")
-        let failures: [(OSStatus, CredentialVaultError)] = [
-            (errSecUserCanceled, .denied), (errSecAuthFailed, .denied),
-            (errSecDatabaseLocked, .locked), (errSecInteractionNotAllowed, .interactionRequired),
-            (errSecInteractionRequired, .interactionRequired), (errSecMissingEntitlement, .unverifiedIdentity),
-            (errSecDecode, .readFailed), (errSecSuccess, .readFailed)
-        ]
-        for (status, error) in failures {
-            items.readError = status
-            let blocked = SystemCredentialVault(items: items)
-            XCTAssertThrowsError(try blocked.read(site: "a")) { XCTAssertEqual($0 as? CredentialVaultError, error) }
-            XCTAssertThrowsError(try blocked.save(Data([2]), site: "a")) {
-                XCTAssertEqual($0 as? CredentialVaultError, error)
-            }
-            XCTAssertThrowsError(try blocked.clear(site: "a")) { XCTAssertEqual($0 as? CredentialVaultError, error) }
-            XCTAssertEqual(try original.read(site: "a"), Data([1]))
-        }
-    }
-
-    func testFailedMutationsPreservePreviousValue() throws {
-        var items = FixtureItems()
-        let original = SystemCredentialVault(items: items)
-        try original.save(Data([1]), site: "a")
-        for status in [errSecAuthFailed, errSecIO] {
-            items.writeError = status
-            let blocked = SystemCredentialVault(items: items)
-            for site in ["a", "b"] {
-                XCTAssertThrowsError(try blocked.save(Data([2]), site: site)) {
-                    XCTAssertEqual($0 as? CredentialVaultError, status == errSecIO ? .writeFailed : .denied)
-                }
-            }
-            XCTAssertThrowsError(try blocked.clear(site: "a")) {
-                XCTAssertEqual($0 as? CredentialVaultError, status == errSecIO ? .clearFailed : .denied)
-            }
-            XCTAssertEqual(try original.read(site: "a"), Data([1]))
-            XCTAssertNil(try original.read(site: "b"))
-        }
+    func testLockAndResetRevokeInFlightOperationsAndCurrentAuthorization() async throws {
+        let accounts = SiteAccounts(directory: directory)
+        let unavailable = await accounts.begin(.bilibili)
+        XCTAssertNil(unavailable)
+        try await accounts.create(passphrase: phrase, confirmation: phrase)
+        let operation = await accounts.begin(.bilibili)
+        let saved = await accounts.complete(try XCTUnwrap(operation), cookies: [fixtureCookie("first")])
+        XCTAssertEqual(saved, .saved)
+        let delayed = await accounts.begin(.bilibili)
+        await accounts.lock()
+        let afterLock = await accounts.authorization(.bilibili)
+        XCTAssertNil(afterLock)
+        try await accounts.unlock(passphrase: phrase)
+        let stale = await accounts.complete(try XCTUnwrap(delayed), cookies: [fixtureCookie("second")])
+        XCTAssertEqual(stale, .stale)
+        let restored = await accounts.authorization(.bilibili)
+        XCTAssertEqual(restored?.cookies.first?.value, "first")
+        try await accounts.reset()
+        let erased = await accounts.authorization(.bilibili)
+        XCTAssertNil(erased)
+        let state = await accounts.lockState
+        XCTAssertEqual(state, .empty)
     }
 }
