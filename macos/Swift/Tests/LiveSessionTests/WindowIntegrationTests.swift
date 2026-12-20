@@ -23,7 +23,8 @@ final class WindowIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func launch(withPeer: Bool = false, persistent: Bool = false, failSave: Bool = false) async throws -> WindowSession {
+    func launch(withPeer: Bool = false, persistent: Bool = false, failSave: Bool = false,
+                strongSample: Bool = false) async throws -> WindowSession {
         let fm = FileManager.default
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         let home = work
@@ -32,6 +33,39 @@ final class WindowIntegrationTests: XCTestCase {
         server.executableURL = root.appendingPathComponent(".venv-macos/bin/python")
         server.arguments = ["-I", "-B", root.appendingPathComponent("macos/tests/window_samples.py").path, work.path]
         if withPeer { server.arguments?.append("--peer") }
+        if strongSample {
+            let script = """
+            import json, sys
+            from pathlib import Path
+            sys.path.insert(0, sys.argv[1])
+            from macos.tests.test_media_network import controlled_root
+            from macos.tests.resume_samples import ResumeSamples
+            work = Path(sys.argv[2])
+            (work / 'settings').write_text('{}')
+            controlled_root(work / 'engine', work / 'settings')
+            with ResumeSamples(seconds=5) as sample:
+                (work / 'source').write_bytes(sample.payload)
+                (work / 'port.tmp').write_text(sample.url.split(':')[-1].split('/')[0])
+                (work / 'port.tmp').rename(work / 'port')
+                for cmd in sys.stdin:
+                    if cmd.strip() == 'restart':
+                        # The first writer has exited. The fixture reads the recorded
+                        # intervals only to compute an independent expected request set.
+                        import sqlite3
+                        db = sqlite3.connect((work / 'library/library.sqlite').as_uri() + '?mode=ro', uri=True)
+                        row, = db.execute("SELECT data FROM jobs WHERE status='paused'").fetchone()
+                        db.close()
+                        regions = json.loads(row)['checkpoint']['regions']
+                        (work / 'saved').write_text(json.dumps([[lo, end] for lo, end, _ in regions]))
+                        sample.requests.clear()
+                        sample.seconds = .2
+                        (work / 'restarting').touch()
+                    else:
+                        (work / 'trace.tmp').write_text(json.dumps(sample.requests))
+                        (work / 'trace.tmp').rename(work / 'trace')
+            """
+            server.arguments = ["-I", "-B", "-c", script, root.path, work.path]
+        }
         server.standardInput = control
         server.environment = ["HOME": work.path, "TMPDIR": work.path, "NO_PROXY": "*"]
         try server.run()
@@ -698,5 +732,56 @@ extension WindowIntegrationTests {
         next.refreshHistory()
         try await waitFor { !next.historyBusy }
         XCTAssertEqual(next.history.map(\.jobID), [task.jobID])
+    }
+}
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testStrongEntityRelaunchFetchesOnlyVerifiedGaps() async throws {
+        let s = try await launch(persistent: true, strongSample: true)
+        let card = try await parse("sample.mp4", in: s)
+        s.download(card)
+        try await waitFor { (s.tasks.first?.downloaded ?? 0) >= 262144 }
+        let active = try XCTUnwrap(s.tasks.first)
+        s.pause(active)
+        try await waitFor { s.activeCount == 0 }
+        XCTAssertEqual(s.tasks.first?.status, .paused)
+        await withCheckedContinuation { done in s.shutdown { done.resume() } }
+        try control.fileHandleForWriting.write(contentsOf: Data("restart\n".utf8))
+        try await waitFor { FileManager.default.fileExists(atPath: work.appendingPathComponent("restarting").path) }
+        let next = try await connect(persistent: true)
+        try await waitFor { !next.loadingJobs }
+        let stopped = try XCTUnwrap(next.tasks.first)
+        XCTAssertEqual(stopped.jobID, active.jobID)
+        next.resume(stopped)
+        try await waitFor { next.activeCount == 0 }
+        let result = try XCTUnwrap(next.tasks.first)
+        XCTAssertEqual(result.status, .delivered, result.message)
+        XCTAssertNotEqual(result.attemptID, active.attemptID)
+        let file = URL(fileURLWithPath: try XCTUnwrap(result.path))
+        let original = try Data(contentsOf: work.appendingPathComponent("source"))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        try control.fileHandleForWriting.write(contentsOf: Data("trace\n".utf8))
+        let trace = work.appendingPathComponent("trace")
+        try await waitFor { FileManager.default.fileExists(atPath: trace.path) }
+        struct Request: Decodable {
+            let method: String
+            let status, start, end, sent: Int
+            let ifRange: Bool?
+        }
+        let records = try JSONDecoder().decode([Request].self, from: Data(contentsOf: trace))
+        let resumed = records.filter { $0.method == "GET" && $0.ifRange != nil }
+        XCTAssertFalse(resumed.isEmpty)
+        XCTAssertTrue(resumed.allSatisfy { $0.status == 206 && $0.ifRange == true && $0.sent == $0.end - $0.start })
+        XCTAssertLessThanOrEqual(resumed.reduce(0) { $0 + $1.sent }, original.count - 262144)
+        XCTAssertFalse(records.contains { $0.method == "GET" && $0.sent == original.count })
+        let saved = try JSONDecoder().decode([[Int]].self, from: Data(contentsOf: work.appendingPathComponent("saved")))
+        let coverage = (saved + resumed.map { [$0.start, $0.end] }).sorted { $0[0] < $1[0] }
+        var offset = 0
+        for range in coverage {
+            XCTAssertEqual(range[0], offset, "Resumed ranges must neither overlap nor skip verified bytes")
+            offset = range[1]
+        }
+        XCTAssertEqual(offset, original.count)
     }
 }
