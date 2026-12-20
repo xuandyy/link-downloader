@@ -16,7 +16,7 @@ from macos.engine import media_fragments, media_transfer
 from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
-from macos.engine.media_storage import Storage
+from macos.engine.media_storage import Storage, publication
 from macos.engine.media_validation import failure_detail, validate_media
 
 
@@ -173,7 +173,14 @@ class _OwnedFiles(TaskFiles):
                 source = self.storage.folder / (uuid4().hex + path.suffix)
                 self.mux(task, [path], source, ['-map', '0:a:0'] if tracks == ('audio',)
                          else ['-map', '0:v:0', '-map', '0:a:0?'])
-            result = self.storage.publish(source, task.basename + path.suffix if task.basename else path.name, validate)
+            def prepare(target, fd, expected):
+                intent = publication(self.storage.dest, target, fd, expected, media_fragments.summary(task))
+                task.jobs.intent(task.job, intent)
+                if task._stop:
+                    raise MediaError('unknown_outcome')
+
+            name = task.basename + path.suffix if task.basename else path.name
+            result = self.storage.publish(source, name, validate, prepare if task.jobs else None)
             task.filepath = task._expected_name = str(result)
             self.storage.confirm()
             self.cleanup()

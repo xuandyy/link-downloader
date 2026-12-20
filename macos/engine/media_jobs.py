@@ -2,6 +2,7 @@
 import json
 import re
 import time
+import threading
 from uuid import uuid4
 
 from macos.engine.media_core import MediaError
@@ -38,6 +39,8 @@ def fetch(db, params, *, attempt=False):
 class Jobs:
     def __init__(self, library):
         self.library = library
+        self.checks = {}
+        self.lock = threading.Lock()
         with library.transaction() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS jobs (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, operation TEXT UNIQUE,
@@ -102,6 +105,8 @@ class Jobs:
     def finish(self, ref, event):
         with self.library.transaction() as db:
             job = fetch(db, ref, attempt=True)
+            if job.get('intent') and event['status'] != 'delivered':
+                event.update(status='failed', code='unknown_outcome', detail='unknown')
             job.update(status=event['status'], version=ref['version'] + 1)
             for key in ('code', 'detail', 'path', 'identity', 'sha256', 'missingFragments', 'missingSeconds'):
                 if key in event:
@@ -109,8 +114,59 @@ class Jobs:
             if event.get('code') == 'unknown_outcome':
                 job['status'] = 'unknown'
             if job['status'] == 'delivered':
+                if job.get('code') == 'unknown_outcome':
+                    job.pop('code')
+                    job.pop('detail', None)
                 job['deliveredAt'] = time.time()
                 job = public(job)
                 db.execute('INSERT INTO history(id) VALUES (?)', (job['jobId'],))
             save(db, job)
         event.update(jobId=job['jobId'], version=job['version'])
+
+    def intent(self, ref, intent):
+        with self.library.transaction() as db:
+            job = fetch(db, ref, attempt=True)
+            if job['status'] != 'active' or intent['directory'] != job['owner']:
+                raise MediaError('unsafe_destination')
+            job.update(intent=intent)
+            db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(job), job['jobId']))
+
+    def reconcile(self, params, update):
+        from macos.engine.media_storage import reconcile
+        with self.library.transaction() as db:
+            job = fetch(db, params)
+            if job['status'] != 'unknown' or not job.get('intent'):
+                raise MediaError('invalid_task')
+            job.update(version=job['version'] + 1, taskId=uuid4().hex, status='active')
+            save(db, job)
+        stop = threading.Event()
+        ref = dict(taskId=job['taskId'], jobId=job['jobId'], version=job['version'])
+
+        def inspect():
+            try:
+                try:
+                    event = dict(reconcile(job, stop), taskId=job['taskId'])
+                except Exception:
+                    event = dict(status='failed', code='unknown_outcome', taskId=job['taskId'])
+                try:
+                    self.finish(job, event)
+                except MediaError:
+                    event = dict(ref, status='failed', code='unknown_outcome', version=job['version'] + 1)
+                update(event)
+            finally:
+                with self.lock:
+                    self.checks.pop(job['taskId'], None)
+
+        thread = threading.Thread(target=inspect, daemon=True)
+        with self.lock:
+            self.checks[job['taskId']] = (ref, thread, stop)
+        thread.start()
+        return ref
+
+    def stop_checks(self):
+        with self.lock:
+            active = list(self.checks.values())
+        for _, _, stop in active:
+            stop.set()
+        for _, thread, _ in active:
+            thread.join()

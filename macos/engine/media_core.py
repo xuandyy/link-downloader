@@ -120,6 +120,8 @@ class MediaCore:
         self.downloads.cancel(task_id)
 
     def stop_downloads(self):
+        if self.jobs:
+            self.jobs.stop_checks()
         if self.downloads is not None:
             downloads, self.downloads = self.downloads, None
             downloads.close()

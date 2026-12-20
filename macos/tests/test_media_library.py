@@ -341,3 +341,65 @@ os.fstat = other_volume
         for path in self.library.rglob('*'):
             if path.is_file():
                 self.assertNotIn(secret.encode(), path.read_bytes())
+
+    def test_exclusive_rename_crash_window(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        for stage in ('before', 'renamed', 'changed', 'moved', 'replaced', 'after_commit'):
+            with self.subTest(stage=stage):
+                self.library = self.home / stage
+                self.dest = self.home / ('out-' + stage)
+                self.dest.mkdir()
+                (self.dest / 'video.mp4').write_bytes(b'original')
+                p = self.engine(injection=f"""
+from macos.engine import media_storage, media_jobs
+rename = media_storage._exclusive
+finish = media_jobs.Jobs.finish
+def crash(*args):
+    if '{stage}' == 'before':
+        os._exit(78)
+    rename(*args)
+    if '{stage}' != 'after_commit':
+        os._exit(78)
+def lost(*args, **kwargs):
+    finish(*args, **kwargs)
+    os._exit(78)
+media_storage._exclusive = crash
+media_jobs.Jobs.finish = lost
+""")
+                self.call(p, 'openLibrary')
+                accepted, _ = self.submit(p, sample, 'clip.mp4', basename='video')
+                self.assertEqual(p.wait(timeout=10), 78)
+                target = self.dest / 'video (2).mp4'
+                self.assertEqual(target.exists(), stage != 'before')
+                if stage == 'changed':
+                    target.chmod(0o600)
+                    target.write_bytes(b'x' * target.stat().st_size)
+                if stage in ('replaced', 'moved'):
+                    old = target.rename(self.dest / 'moved.mp4')
+                    if stage == 'replaced':
+                        target.write_bytes(old.read_bytes())
+                again = self.engine()
+                self.call(again, 'openLibrary')
+                items = self.call(again, 'jobs')['result']['items']
+                if stage == 'after_commit':
+                    self.assertFalse(items)
+                else:
+                    job, = items
+                    self.assertEqual(job['status'], 'unknown')
+                    self.assertEqual(job['jobId'], accepted['jobId'])
+                    ref = dict(jobId=job['jobId'], version=job['version'])
+                    self.assertIn('error', self.call(again, 'retry', **ref, fromStart=True))
+                    task = self.call(again, 'reconcile', **ref)['result']
+                    event = self.finish(again, task['taskId'])[-1]
+                    if stage == 'renamed':
+                        self.assertEqual(event['status'], 'delivered')
+                        self.assertEqual(event['path'], str(target))
+                    else:
+                        self.assertEqual(event['code'], 'unknown_outcome')
+                    self.assertIn('error', self.call(again, 'reconcile', **ref))
+                self.stop(again)
+                self.assertEqual((self.dest / 'video.mp4').read_bytes(), b'original')
+                with sqlite3.connect(self.library / 'library.sqlite') as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM history').fetchone()[0],
+                                     int(stage in ('renamed', 'after_commit')))
