@@ -92,8 +92,10 @@ def install(current):
             return direct(task, fd, filename, info, saved)
         except (MediaError, RequestError, OSError) as exc:
             if saved is not None and not task._stop:
-                task.files.failure = 'restart_required'
-                raise MediaError('restart_required') from None
+                # A successful HEAD does not prove that the range itself is authorized.
+                code = task.network.failure
+                task.files.failure = code if code in ('access_expired', 'access_denied') else 'restart_required'
+                raise MediaError(task.files.failure) from None
             # Preserve the existing protocol code across upstream error handling.
             if isinstance(exc, MediaError) and (detail := failure_detail(exc)):
                 task.files.failure = task.files.failure or task.network.failure or 'download_failed'

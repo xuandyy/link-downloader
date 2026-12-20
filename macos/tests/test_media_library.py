@@ -1141,12 +1141,12 @@ media_workspace.snapshot = once
         from macos.engine.media_selection import fingerprint
         from macos.tests.resume_samples import ResumeSamples
 
-        def open_session():
+        def open_session(injection=None):
             parent, child = socket.socketpair()
             self.enterContext(parent)
             parent.settimeout(5)
             with child:
-                p = self.engine(channel=child)
+                p = self.engine(channel=child, injection=injection)
             self.assertIn('result', self.call(p, 'openLibrary'))
             return p, parent
 
@@ -1213,19 +1213,49 @@ media_workspace.snapshot = once
         self.stop(second)
         sample.member = 'fixture=syntheticMember'
         third, channel = open_session()
+        for status, code in ((401, 'access_expired'), (403, 'access_denied')):
+            sample.range_error = status
+            mark = len(sample.requests)
+            ref.update(version=event['version'], accessRevision=install(identity))
+            retry = self.call(third, 'retry', **ref)['result']
+            event = self.finish(third, retry['taskId'])[-1]
+            self.assertTrue(any(r['method'] == 'HEAD' and r['status'] == 200 for r in sample.requests[mark:]))
+            self.assertIn(dict(method='GET', status=status, ifRange=True), sample.requests[mark:])
+            self.assertEqual(event['code'], code)
+            self.assertEqual(part.read_bytes(), before)
+        self.stop(third)
+        sample.range_error = None
+        limited, channel = open_session('''
+from macos.engine.media_core import MediaCore
+parse = MediaCore.parse
+def downgrade(self, *args):
+    for item, video, choices in parse(self, *args):
+        for fmt in video.info.get('formats') or [video.info]:
+            fmt['height'] = 90
+        yield item, video, choices
+MediaCore.parse = downgrade
+''')
         ref.update(version=event['version'], accessRevision=install(identity))
-        reply = self.call(third, 'retry', **ref)
+        retry = self.call(limited, 'retry', **ref)['result']
+        event = self.finish(limited, retry['taskId'])[-1]
+        self.assertEqual(event['code'], 'selection_changed')
+        self.assertEqual(part.read_bytes(), before)
+        self.assertFalse(list(self.dest.iterdir()))
+        self.stop(limited)
+        final, channel = open_session()
+        ref.update(version=event['version'], accessRevision=install(identity))
+        reply = self.call(final, 'retry', **ref)
         self.assertIn('result', reply, reply.get('error'))
         task = reply['result']
         self.assertEqual(task['jobId'], row['jobId'])
-        self.assertIn('error', self.call(third, 'retry', **ref))
-        event = self.finish(third, task['taskId'])[-1]
+        self.assertIn('error', self.call(final, 'retry', **ref))
+        event = self.finish(final, task['taskId'])[-1]
         self.assertEqual(event['status'], 'delivered', event.get('code'))
         self.assertEqual(Path(event['path']).read_bytes(), sample.payload)
         self.assertTrue(event['subtitles'])
         self.assertFalse(any(r['method'] == 'GET' and not r.get('ifRange') for r in sample.requests[marker:]))
         self.assertFalse(list((self.library / '.vd-media').iterdir()))
-        self.stop(third)
+        self.stop(final)
         self.assertNotIn(b'syntheticMember', path.read_bytes())
 
     def test_member_resume_pins_grant_and_work_without_persisting_signed_links(self):

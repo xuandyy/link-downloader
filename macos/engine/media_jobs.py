@@ -157,7 +157,7 @@ class Jobs:
                 if 'checkpoint' in ref:
                     job['checkpoint'] = ref['checkpoint']
             if (preserve and not job.get('intent') and
-                    (event['status'] == 'paused' or event.get('code') in ('access_expired', 'access_denied'))):
+                    (event['status'] == 'paused' or event.get('code') in ('access_expired', 'access_denied', 'selection_changed'))):
                 restore_checkpoint(job)
             else:
                 job.pop('priorCheckpoint', None)
