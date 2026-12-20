@@ -211,7 +211,7 @@ def frames(commands, replies, events):
 PARSE_TIMEOUT = 90
 
 
-def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer):
+def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer, access_revision=None):
     from macos.engine.media_core import MediaError
     # A timed-out extractor can return after the next request. Never let
     # its old items consume a result slot or reach the new session.
@@ -233,7 +233,8 @@ def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer)
     timer = timer_factory(PARSE_TIMEOUT, finish, args=('timeout',))
     timer.start()
     try:
-        for item, video, formats in core.parse(url):
+        items = core.parse(url) if access_revision is None else core.parse(url, access_revision=access_revision)
+        for item, video, formats in items:
             with lock:
                 if finished:
                     return
@@ -269,13 +270,11 @@ class Covers:
             self.workers += 1
 
     def run(self):
-        from macos.engine.media_requests import fetch_cover
         while True:
             rid, result_id = self.jobs.get()
             data = None
             try:
-                url = self.core.cover_url(result_id)
-                image = fetch_cover(url) if supported(url) else None
+                image = self.core.fetch_cover(result_id)
                 if image and len(image) <= 512 * 1024:
                     data = base64.b64encode(image).decode('ascii')
             except Exception:
@@ -421,6 +420,8 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
             url = params.get('url')
             if not supported(url):
                 error = 'unsupported_url'
+            elif 'accessRevision' in params and not isinstance(params['accessRevision'], str):
+                error = 'invalid_request'
             elif not slots.acquire(blocking=False):
                 error = 'busy'
             elif not events.begin_parse(rid):
@@ -428,7 +429,8 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 error = 'busy'
             else:
                 reply['result'] = {'accepted': True}
-                parser = threading.Thread(target=parse_items, args=(core, url, rid, events, slots), daemon=True)
+                parser = threading.Thread(target=parse_items, args=(core, url, rid, events, slots),
+                                          kwargs={'access_revision': params.get('accessRevision')}, daemon=True)
                 parser.start()
         else:
             error = 'unknown_method'

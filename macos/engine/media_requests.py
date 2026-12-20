@@ -1,4 +1,4 @@
-"""Keep nested media, manifests and redirect hops on the anonymous HTTP path."""
+"""Keep nested media, manifests and redirect hops on the same HTTP policy."""
 from ipaddress import ip_address
 import re
 import socket
@@ -46,12 +46,26 @@ class Network:
     loopback_only = False
     probe_hash = None
 
-    def __init__(self):
+    def __init__(self, *, access=None):
+        self.access = access
         self.failure = None
         try:
             self.settings = None if self.loopback_only else system_settings()
         except Exception:
             self.settings = None
+
+    def authorize(self, request):
+        # Never inherit extractor headers or a prior hop's cookies. Only add
+        # grants after Requests has normalized the actual destination.
+        request.headers.pop('Cookie', None)
+        if self.access:
+            request.headers.pop('Host', None)
+            try:
+                return self.access.authorize(request)
+            except MediaError as exc:
+                self.failure = exc.code
+                raise
+        return False
 
     def proxies(self, url):
         parts = urlsplit(url)
@@ -103,7 +117,7 @@ def install(runtime):
     from yt_dlp.networking._requests import RequestsRH
     from yt_dlp.networking.exceptions import RequestError, TransportError
 
-    class AnonymousRH(RequestsRH):
+    class ScopedRH(RequestsRH):
         def _send(self, request):
             # GenericIE normally GETs the full resource for its content type.
             # During re-extraction of a saved direct entity use headers only.
@@ -149,10 +163,13 @@ def install(runtime):
                 if response.status_code in (502, 503, 504):
                     self.network.failure = 'proxy_failed' if kwargs.get('proxies') else 'network_failed'
                 elif response.status_code in (401, 403):
-                    self.network.failure = 'site_restricted'
+                    if self.network.access and 'Cookie' in response.request.headers:
+                        self.network.failure = 'access_expired' if response.status_code == 401 else 'access_denied'
+                    else:
+                        self.network.failure = 'site_restricted'
                 # Only accept temporary playback cookies set by this origin in
                 # this extractor session. Never import persisted credentials.
-                if response.cookies:
+                if response.cookies and self.network.access is None:
                     jar = sessions.setdefault(origin(response.url), RequestsCookieJar())
                     jar.update(response.cookies)
 
@@ -164,14 +181,17 @@ def install(runtime):
                     raise RequestError('Anonymous HTTP required')
                 # The extractor can also serialize cookies into format metadata
                 # and replay them in a later download session.
-                request.headers.pop('Cookie', None)
-                if jar := sessions.get(origin(request.url)):
-                    request.prepare_cookies(jar.copy())
                 try:
                     options['proxies'] = self.network.proxies(request.url)
                 except Exception:
                     self.network.failure = 'proxy_unsupported'
                     raise RequestError('Unsupported proxy configuration') from None
+                try:
+                    self.network.authorize(request)
+                except MediaError:
+                    raise RequestError('Session expired') from None
+                if self.network.access is None and (jar := sessions.get(origin(request.url))):
+                    request.prepare_cookies(jar.copy())
                 try:
                     return send(request, **options)
                 except RequestException as exc:
@@ -179,22 +199,31 @@ def install(runtime):
                     if exc.request is None or exc.request is request:
                         self.network.failure = 'proxy_failed' if options['proxies'] else 'network_failed'
                     raise
+                finally:
+                    # No response history or exception delivered to yt-dlp
+                    # should retain the credential-bearing request header.
+                    if self.network.access:
+                        request.headers.pop('Cookie', None)
 
             session.send = checked
             return session
 
-    class AnonymousDL(runtime.YoutubeDL):
+    class ScopedDL(runtime.YoutubeDL):
         def build_request_director(self, handlers, preferences=None):
             # Do not silently fall back to a transport without per-hop checks.
-            director = super().build_request_director([AnonymousRH])
-            director.handlers[AnonymousRH.RH_KEY].network = self.params['mac_network']
+            director = super().build_request_director([ScopedRH])
+            director.handlers[ScopedRH.RH_KEY].network = self.params['mac_network']
             return director
 
-    runtime.YoutubeDL = AnonymousDL
+    runtime.YoutubeDL = ScopedDL
 
 
-def fetch_cover(url):
+def fetch_cover(url, access=None):
     """Run only on an artwork worker. Return bounded bytes for UI decoding."""
+    return fetch_bytes(url, Network(access=access), 512 * 1024, ('image/jpeg', 'image/png', 'image/webp', 'image/gif'))
+
+
+def fetch_bytes(url, network, limit, mimes=None):
     import requests
 
     class ArtworkSession(requests.Session):
@@ -203,9 +232,7 @@ def fetch_cover(url):
         def resolve_redirects(self, *args, **kwargs):
             return iter(())
 
-    network = Network()
     deadline = time.monotonic() + 6
-    limit = 512 * 1024
     try:
         with ArtworkSession() as session:
             session.trust_env = False
@@ -217,14 +244,15 @@ def fetch_cover(url):
                 request = session.prepare_request(requests.Request('GET', url))
                 if not public_http(request.url) or 'Authorization' in request.headers:
                     return None
-                with session.send(request, proxies=network.proxies(request.url), timeout=3,
+                proxies = network.proxies(request.url)
+                network.authorize(request)
+                with session.send(request, proxies=proxies, timeout=3,
                                   stream=True, allow_redirects=False) as response:
                     if response.is_redirect:
                         url = urljoin(request.url, response.headers['Location'])
                         continue
                     mime = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
-                    if (response.status_code != 200 or mime not in
-                            ('image/jpeg', 'image/png', 'image/webp', 'image/gif')
+                    if (response.status_code != 200 or (mimes and mime not in mimes)
                             or response.headers.get('Content-Encoding', 'identity') != 'identity'
                             or parse_content_length(response.headers.get('Content-Length', '0')) > limit):
                         return None
@@ -232,7 +260,10 @@ def fetch_cover(url):
                     while len(image) <= limit and time.monotonic() < deadline:
                         chunk = response.raw.read1(min(65536, limit + 1 - len(image)))
                         if not chunk:
-                            return bytes(image) or None
+                            data = bytes(image)
+                            if network.access:
+                                network.access.guard(data)
+                            return data or None
                         image.extend(chunk)
                     return None
     except Exception:
