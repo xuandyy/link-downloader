@@ -172,8 +172,18 @@ public final class WindowSession: ObservableObject {
         shutdownIssue = nil
         engine.run(root: root, library: library, allowLoopbackSamples: allowLoopbackSamples) { [weak self] line in
             guard let self, self.connection === engine else { return }
-            if let line { self.receive(line) }
-            else { self.stopped() }
+            if let line {
+                self.receive(line)
+            } else {
+                // Losing the engine also dismisses the login sheet. Invalidate
+                // its preview and outstanding checks before allowing a restart.
+                self.ready = false
+                Task {
+                    await self.accounts.cancelPendingLogins()
+                    guard self.connection === engine else { return }
+                    self.stopped()
+                }
+            }
         }
     }
 

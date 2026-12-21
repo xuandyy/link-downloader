@@ -195,7 +195,7 @@ struct AccountsView: View {
             panel.allowsMultipleSelection = false
             panel.canChooseDirectories = false
             panel.resolvesAliases = false
-            guard await panel.begin() == .OK, let file = panel.url else { return }
+            guard await panel.begin() == .OK, session.ready, let file = panel.url else { return }
             do {
                 selected.removeAll()
                 preview = try await accounts.preview(file: file)

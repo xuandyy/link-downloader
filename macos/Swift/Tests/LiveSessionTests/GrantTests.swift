@@ -104,3 +104,31 @@ extension WindowIntegrationTests {
         XCTAssertTrue(recovered?.cookies == [earlier])
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testDisconnectRetiresImportPreviewAndInFlightLogin() async throws {
+        let session = try await launch(persistent: true)
+        let phrase = UUID().uuidString
+        try await session.accounts.create(passphrase: phrase, confirmation: phrase)
+        let fixture = work.appendingPathComponent("selected.txt")
+        try Data(".douyin.com\tTRUE\t/\tTRUE\t0\tsessionid\tfixture\n".utf8).write(to: fixture)
+        let preview = try await session.accounts.preview(file: fixture)
+        let pending = await session.accounts.begin(.x)
+        let pid = try XCTUnwrap(Int32(String(contentsOf: work.appendingPathComponent("engine/engine.pid"),
+                                             encoding: .utf8)))
+        guard pid > 1 else { throw CancellationError() }
+        XCTAssertEqual(kill(pid, SIGKILL), 0)
+        try await waitFor { session.disconnected }
+        let changes = await session.accounts.confirm(preview, sites: [.douyin])
+        XCTAssertEqual(changes[.douyin], .stale)
+        let late = fixtureCookie("late", name: "auth_token", domain: "x.com")
+        let result = await session.accounts.complete(try XCTUnwrap(pending), cookies: [late])
+        XCTAssertEqual(result, .stale)
+        session.start()
+        try await waitFor { session.ready }
+        await session.refreshAccounts()
+        XCTAssertEqual(session.accountStates[.douyin], .signedOut)
+        XCTAssertEqual(session.accountStates[.x], .signedOut)
+    }
+}
