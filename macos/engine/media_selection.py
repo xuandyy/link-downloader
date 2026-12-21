@@ -82,6 +82,45 @@ def bilibili_cid(info):
     return None
 
 
+def same_bilibili_stream(before, after, cid, fid):
+    """Match the original CDN resources, including every ordered backup."""
+    if not cid or not re.fullmatch('[1-9][0-9]*', cid) or not re.fullmatch('[0-9]+', fid):
+        return False
+    resource = re.compile(r'https://[a-z0-9-]+\.bilivideo\.com/upgcxcode/[0-9]{2}/[0-9]{2}/'
+                          rf'{cid}/{cid}-[0-9]+-{fid}\.m4s')
+
+    def key(url):
+        if not isinstance(url, str) or '#' in url:
+            return None
+        base, _, query = url.partition('?')
+        if not resource.fullmatch(base):
+            return None
+        # Compare the raw, ordered query. Never decode/re-encode or change
+        # the URL actually sent. Reject ambiguous names and duplicate keys.
+        fields = {}
+        for field in query.split('&'):
+            name, sep, value = field.partition('=')
+            if not sep or not re.fullmatch('[a-zA-Z0-9_-]+', name) or name in fields:
+                return None
+            fields[name] = value
+        if (not re.fullmatch('[0-9]{10}', fields.get('deadline', ''))
+                or not re.fullmatch('[0-9a-fA-F]{32}', fields.get('upsig', ''))):
+            return None
+        fields['deadline'] = fields['upsig'] = None
+        return base, list(fields.items())
+
+    def resources(track):
+        candidates = track.get('url_candidates', [])
+        if not isinstance(candidates, list):
+            return None
+        # Upstream benchmarks backups and may promote any one of them.
+        keys = [key(url) for url in [track.get('url'), *candidates]]
+        return keys if None not in keys else None
+
+    original = resources(before)
+    return original is not None and original == resources(after)
+
+
 def selection(video, option, samples):
     info = video.info
     def fields(data, names):

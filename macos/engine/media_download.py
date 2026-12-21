@@ -15,7 +15,7 @@ from macos.engine import media_fragments, media_subtitles, media_transfer
 from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
-from macos.engine.media_selection import bilibili_cid
+from macos.engine.media_selection import bilibili_cid, same_bilibili_stream
 from macos.engine.media_storage import Storage, publication
 from macos.engine.media_validation import failure_detail, validate_media
 
@@ -289,6 +289,14 @@ class _Manager(core.DownloadManager):
             return
         super()._download(task)
 
+    def _reparse(self, task, old, logger):
+        # Only before the first transfer. Checkpoint and in-transfer retries
+        # must still match exact URLs and pass the existing entity checks.
+        access = task.network.access
+        initial = bool(task.refresh_source and access and access.site == 'bilibili')
+        task.media_settings.mac_selection = old, task.option, initial
+        return super()._reparse(task, old, logger)
+
     def _build_opts(self, task, logger):
         options = super()._build_opts(task, logger)
         if task.jobs:
@@ -312,16 +320,16 @@ class _Manager(core.DownloadManager):
             del _current.task
 
 
-def _same_selection(old, new, option):
+def _same_selection(old, new, option, initial_bili=False):
     # A generic page ID can just be its basename. Compare both the source and
     # every selected track, including the exact resource (query included).
-    # If a signed URL changed, ask the user to confirm the refreshed choice.
     if not all(old.get(key) for key in ('extractor_key', 'webpage_url', 'id')):
         return False
     if any(old.get(key) != new.get(key) for key in (
             'extractor_key', 'webpage_url', 'id', 'title', 'uploader_id', 'duration')):
         return False
-    if bilibili_cid(old) != bilibili_cid(new):
+    cid = bilibili_cid(old)
+    if cid != bilibili_cid(new):
         return False
     if not option.streams or new.get('_type', 'video') != 'video' or new.get('is_live'):
         return False
@@ -332,9 +340,16 @@ def _same_selection(old, new, option):
     for fid, _ in option.streams:
         before, after = selected(old, fid), selected(new, fid)
         if not fid or not before.get('url') or any(before.get(key) != after.get(key) for key in (
-                'url', 'url_candidates', 'protocol', 'manifest_url', 'fragments', 'ext', 'filesize',
+                'protocol', 'manifest_url', 'fragments', 'ext', 'filesize',
                 'vcodec', 'acodec', 'width', 'height', 'fps', 'tbr', 'abr', 'language', 'audio_channels')):
             return False
+        if initial_bili and any(before.get(key) != after.get(key) for key in ('dynamic_range', 'quality')):
+            return False
+        if any(before.get(key) != after.get(key) for key in ('url', 'url_candidates')):
+            if (not initial_bili or old['extractor_key'] != 'BiliBili'
+                    or before.get('fragments') or before.get('manifest_url')
+                    or not same_bilibili_stream(before, after, cid, fid)):
+                return False
     return True
 
 
@@ -356,8 +371,8 @@ def _install_hooks():
         selection = opts.pop('mac_selection', None)
         info = extract(opts, *args, **kwargs)
         if selection is not None:
-            old, option = selection
-            if not _same_selection(old, info, option):
+            old, option, initial_bili = selection
+            if not _same_selection(old, info, option, initial_bili):
                 network = opts['mac_network']
                 network.failure = 'selection_changed' if network.access else 'invalid_selection'
                 raise MediaError(network.failure)
@@ -471,7 +486,8 @@ class Downloads:
         if network is not None and network.access is not access:
             raise MediaError('access_expired')
         task.network = task.media_settings.mac_network = network or Network(access=access)
-        task.media_settings.mac_selection = video.info, option
+        # Strict by default, even if upstream adds another extraction path.
+        task.media_settings.mac_selection = video.info, option, False
         with self.lock:
             if len(self.active) >= 32:
                 raise MediaError('busy')

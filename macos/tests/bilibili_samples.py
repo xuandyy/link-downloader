@@ -8,7 +8,7 @@ from macos.tests import offline_http
 from macos.tests.media_samples import FFMPEG
 
 
-def install(work):
+def install(work, *, expire_second=False):
     # A distinct A/V reference for the authorized selection. Checking the
     # published bytes also catches an accidental swap with the adjacent parts.
     high = work / 'high.mp4'
@@ -24,7 +24,13 @@ def install(work):
     def payload(data):
         return 200, {'Content-Type': 'application/json'}, json.dumps(dict(code=0, data=data)).encode()
 
+    # The authorized stream receives a fresh, synthetic expiry/signature
+    # pair on each extraction. Only the newest pair works at the CDN.
+    refresh = 0
+    high_path = '/upgcxcode/02/01/102/102-1-32.m4s'
+
     def respond(request):
+        nonlocal refresh
         url = urlsplit(request.url)
         query = parse_qs(url.query)
         header = request.headers.get('Cookie')
@@ -53,7 +59,10 @@ def install(work):
                 video = [dict(id=16, baseUrl=f'https://video.invalid/{low}.mp4', mimeType='video/mp4',
                               width=320, height=180, codecs='avc1.64000c')]
                 if cid == 102 and member and 'try_look' not in query:
-                    video.append(dict(id=32, baseUrl='https://video.invalid/high.mp4',
+                    refresh += 1
+                    url = ('https://upos-sz-mirrorali.bilivideo.com' + high_path +
+                           f'?deadline={2000000000 + refresh}&platform=pc&upsig={refresh:032x}')
+                    video.append(dict(id=32, baseUrl=url,
                                       mimeType='video/mp4', width=640, height=360, codecs='avc1.64001e'))
                 return payload(dict(dash=dict(video=video), timelength=3000 if cid == 103 else 2000))
             if url.path == '/x/player/wbi/v2' and member and query.get('bvid') == [bvid]:
@@ -67,9 +76,17 @@ def install(work):
                 body = json.dumps({'body': [{'from': .25, 'to': 1.75, 'content': '第二集'}]})
                 return 200, {'Content-Type': 'application/json'}, body.encode()
             return 503, {}, b''
-        if url.hostname == 'video.invalid' and url.path in ('/clip.mp4', '/other.mp4', '/high.mp4'):
-            path = high if url.path == '/high.mp4' else work / 'samples' / url.path[1:]
+        if url.hostname.endswith('.bilivideo.com') and url.path == high_path:
+            if expire_second and refresh == 2:
+                return 403, {}, b''
+            if refresh < 2 or query != dict(deadline=[str(2000000000 + refresh)], platform=['pc'],
+                                           upsig=[f'{refresh:032x}']):
+                return 403, {}, b''
+            return 200, {'Content-Type': 'video/mp4'}, high.read_bytes()
+        if url.hostname == 'video.invalid' and url.path in ('/clip.mp4', '/other.mp4'):
+            path = work / 'samples' / url.path[1:]
             return 200, {'Content-Type': 'video/mp4'}, path.read_bytes()
         return 404, {}, b''
 
     offline_http.install(respond)
+    return lambda: refresh
