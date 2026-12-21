@@ -9,6 +9,32 @@ from macos.engine.media_core import MediaError
 from macos.engine.media_proxy import bypass, system_settings
 
 
+def ambiguous_headers(headers):
+    # A Message can contain multiple values even if .get() exposes only one.
+    names = [key.lower() for key in headers]
+    return (any(names.count(key) > 1 for key in ('etag', 'content-range', 'content-length', 'content-encoding'))
+            or ('transfer-encoding' in names and 'content-length' in names))
+
+
+def strong_tag(headers):
+    tag = headers.get('ETag', '')
+    return tag if re.fullmatch(r'"[!#-~]*"', tag) else None
+
+
+def range_identity(response, start, end):
+    """Only combine ranges pinned to one resolved URL, strong tag and size."""
+    headers = response.headers
+    tag = strong_tag(headers)
+    if (response.status != 206 or not tag or ambiguous_headers(headers)
+            or headers.get('Content-Encoding', 'identity') != 'identity'):
+        raise MediaError('entity_changed')
+    value = headers.get('Content-Range', '')
+    match = re.fullmatch(rf'bytes {start}-{end - 1}/([1-9][0-9]{{0,18}})', value)
+    if not match or int(match[1]) < end:
+        raise MediaError('short_range')
+    return response.url, tag, int(match[1])
+
+
 def parse_content_length(value):
     if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
         raise ValueError('Invalid Content-Length')
@@ -85,9 +111,9 @@ class Network:
             if settings.get('SOCKSEnable', 0) != 0:
                 raise ValueError
             return {}
-        host, port = settings[key + 'Proxy'], settings[key + 'Port']
+        host, port = settings.get(key + 'Proxy'), settings.get(key + 'Port')
         if (settings[key + 'Enable'] != 1 or settings.get(key + 'User')
-                or type(port) is not int or not 1 <= port <= 65535):
+                or not isinstance(host, str) or type(port) is not int or not 1 <= port <= 65535):
             raise ValueError
         if ':' in host:
             if '%' in host or host.startswith('[') != host.endswith(']'):

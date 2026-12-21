@@ -9,6 +9,23 @@ from macos.tests import media_samples, test_media_cli
 
 
 class LengthTest(unittest.TestCase):
+    def test_range_refuses_ambiguous_entity(self):
+        from email.message import Message
+        from unittest.mock import MagicMock
+        from macos.engine.media_core import MediaError
+        from macos.engine.media_fragments import _read
+
+        fd = MagicMock()
+        fd.params = {'vd_cancel': lambda: False, 'mac_vod': MagicMock()}
+        response = fd.ydl.urlopen.return_value.__enter__.return_value
+        response.status, response.headers = 206, Message()
+        response.headers['Content-Range'] = 'bytes 0-2/6'
+        response.headers['ETag'] = '"first"'
+        response.headers['ETag'] = '"second"'
+        response.read.return_value = b'abc'
+        with self.assertRaisesRegex(MediaError, 'entity_changed'):
+            _read(fd, {}, dict(url='http://127.0.0.1/object.ts', byte_range=dict(start=0, end=3)), {})
+
     def test_malformed_length(self):
         from unittest.mock import MagicMock
         from macos.engine.media_core import MediaError

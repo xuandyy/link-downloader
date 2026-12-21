@@ -8,7 +8,7 @@ import time
 
 from app import fastdl, fragfix
 from macos.engine.media_core import MediaError
-from macos.engine.media_requests import download_length
+from macos.engine.media_requests import download_length, range_identity
 
 
 def options(task):
@@ -23,14 +23,12 @@ def duration(task):
 def summary(task):
     if hasattr(task, 'saved_summary'):
         return task.saved_summary
-    saved = task._frag.dump()
-    if not saved:
+    count, seconds, _ = task._frag.missing_summary(duration(task))
+    if not count:
         return {}
-    counts = Counter(stream for stream, _, _ in saved['missing'])
-    result = dict(missingFragments=max(counts.values()))
-    seconds = duration(task)
+    result = dict(missingFragments=count)
     if seconds:
-        result['missingSeconds'] = max(seconds * n / saved['total'][s] for s, n in counts.items())
+        result['missingSeconds'] = seconds
     return result
 
 
@@ -60,16 +58,11 @@ def _read(fd, info, fragment, entities):
                 if not data or (length is not None and len(data) != length) or fastdl.is_page(data):
                     raise MediaError('invalid_fragment')
                 if span:
-                    match = re.fullmatch(rf'bytes {start}-{end-1}/(\d+)', response.headers.get('Content-Range', ''))
-                    if not match or int(match[1]) < end or len(data) != end - start:
+                    if len(data) != end - start:
                         raise MediaError('short_range')
-                    # Initial concurrent requests can arrive in either order.
-                    # Pin their resolved representation before appending any
-                    # subsequent ranges. Never combine weak validators.
-                    tag = response.headers.get('ETag', '')
-                    identity = response.url, tag, int(match[1])
-                    if (not re.fullmatch(r'"[!#-~]*"', tag)
-                            or entities.setdefault(fragment['url'], identity) != identity):
+                    # Concurrent first ranges can arrive in either order.
+                    identity = range_identity(response, start, end)
+                    if entities.setdefault(fragment['url'], identity) != identity:
                         raise MediaError('entity_changed')
                 return data, headers
         except HTTPError as exc:

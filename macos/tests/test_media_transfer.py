@@ -21,7 +21,7 @@ class LengthTest(unittest.TestCase):
                 media_transfer.install(current)
                 fd.params = {}
                 current.task.files.failure = current.task.network.failure = None
-                current.task.files.open_part.return_value = tempfile.TemporaryFile()
+                current.task.files.open_part.return_value = self.enterContext(tempfile.TemporaryFile())
                 first, second = MagicMock(), MagicMock()
                 fd.ydl.urlopen.side_effect = [first, second]
                 first = first.__enter__.return_value

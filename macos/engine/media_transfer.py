@@ -8,7 +8,7 @@ import time
 
 from app import fastfd
 from macos.engine.media_core import MediaError
-from macos.engine.media_requests import download_length
+from macos.engine.media_requests import ambiguous_headers, download_length, range_identity, strong_tag
 from macos.engine.media_validation import failure_detail
 
 
@@ -18,13 +18,6 @@ _MAX_REGIONS = 256
 
 def _fingerprint(value):
     return hashlib.sha256(value.encode()).hexdigest()
-
-
-def _ambiguous(headers):
-    # A Message can contain multiple values even if .get() exposes only one.
-    names = [key.lower() for key in headers]
-    return (any(names.count(key) > 1 for key in ('etag', 'content-range', 'content-length', 'content-encoding'))
-            or ('transfer-encoding' in names and 'content-length' in names))
 
 
 def _verify_regions(handle, regions, *, complete):
@@ -138,11 +131,11 @@ def install(current):
         # via HEAD so neither it nor signed URLs need to survive application exit.
         with request('HEAD' if saved is not None else 'GET') as first:
             if (first.status != 200 or first.headers.get('Content-Encoding', 'identity') != 'identity'
-                    or 'Content-Range' in first.headers or _ambiguous(first.headers)):
+                    or 'Content-Range' in first.headers or ambiguous_headers(first.headers)):
                 raise MediaError('invalid_response')
             total = download_length(first.headers, task.network, 'invalid_response', default=0)
-            tag = first.headers.get('ETag', '')
-            resumable = total > 0 and re.fullmatch(r'"[!#-~]*"', tag)
+            tag = strong_tag(first.headers)
+            resumable = total > 0 and tag is not None
             entity = None
             if persistent and resumable:
                 entity = dict(name=name, total=total, requestHash=_fingerprint(info['url']),
@@ -193,12 +186,8 @@ def install(current):
                 lo, hi = bounds
                 check_owner()
                 with request(Range=f'bytes={lo}-{hi-1}', **{'If-Range': tag}) as response:
-                    h = response.headers
-                    length = download_length(h, task.network, 'entity_changed')
-                    if (response.status != 206 or response.url != first.url or _ambiguous(h)
-                            or h.get('ETag') != tag
-                            or h.get('Content-Encoding', 'identity') != 'identity'
-                            or h.get('Content-Range') != f'bytes {lo}-{hi-1}/{total}'
+                    length = download_length(response.headers, task.network, 'entity_changed')
+                    if (range_identity(response, lo, hi) != (first.url, tag, total)
                             or (length != hi - lo and (saved is not None or length is not None))):
                         raise MediaError('entity_changed')
                     receive(response, lo, hi)
