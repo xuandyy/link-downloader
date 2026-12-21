@@ -82,21 +82,22 @@ def bilibili_cid(info):
     return None
 
 
-def same_bilibili_stream(before, after, cid, fid):
-    """Match the original CDN resources, including every ordered backup."""
+def same_bilibili_stream(before, after, cid, fid, *, pin_common=False):
+    """Verify all routes, or pin the fresh first transfer to verified routes only."""
     if not cid or not re.fullmatch('[1-9][0-9]*', cid) or not re.fullmatch('[0-9]+', fid):
         return False
-    resource = re.compile(r'https://[a-z0-9-]+\.bilivideo\.com/upgcxcode/[0-9]{2}/[0-9]{2}/'
-                          rf'{cid}/{cid}-[0-9]+-{fid}\.m4s')
+    resource = re.compile(r'https://([a-z0-9-]+\.bilivideo\.com)(/upgcxcode/[0-9]{2}/[0-9]{2}/'
+                          rf'{cid}/{cid}(?:_da[0-9]+)?-[0-9]+-{fid}\.m4s)')
 
     def key(url):
         if not isinstance(url, str) or '#' in url:
             return None
         base, _, query = url.partition('?')
-        if not resource.fullmatch(base):
+        match = resource.fullmatch(base)
+        if not match:
             return None
-        # Compare the raw, ordered query. Never decode/re-encode or change
-        # the URL actually sent. Reject ambiguous names and duplicate keys.
+        # Bilibili reorders fields. Compare unambiguous raw name/value pairs
+        # without decoding, re-encoding or changing the URL actually sent.
         fields = {}
         for field in query.split('&'):
             name, sep, value = field.partition('=')
@@ -106,19 +107,39 @@ def same_bilibili_stream(before, after, cid, fid):
         if (not re.fullmatch('[0-9]{10}', fields.get('deadline', ''))
                 or not re.fullmatch('[0-9a-fA-F]{32}', fields.get('upsig', ''))):
             return None
-        fields['deadline'] = fields['upsig'] = None
-        return base, list(fields.items())
+        # CDN request metadata can rotate even when the file and tier do
+        # not change. Keep all other fields, including platform and account.
+        rotating = {'deadline', 'upsig', 'trid', 'qn_dyeid', 'oi', 'os', 'uparams', 'V', 'orderid'}
+        return match[2], match[1], tuple(sorted((k, None if k in rotating else v) for k, v in fields.items()))
 
     def resources(track):
         candidates = track.get('url_candidates', [])
         if not isinstance(candidates, list):
             return None
-        # Upstream benchmarks backups and may promote any one of them.
-        keys = [key(url) for url in [track.get('url'), *candidates]]
-        return keys if None not in keys else None
+        return [(key(url), url) for url in [track.get('url'), *candidates]]
 
-    original = resources(before)
-    return original is not None and original == resources(after)
+    original, fresh = resources(before), resources(after)
+    if not original or not fresh:
+        return False
+    first, current = original[0][0], fresh[0][0]
+    if not first or not current or first[0] != current[0]:
+        return False
+    path = first[0]
+    if (all(k and k[0] == path for k, _ in original)
+            and [k for k, _ in original] == [k for k, _ in fresh]):
+        return True
+    if not pin_common:
+        return False
+    # Upstream benchmarks every backup and may promote any of them. Remove
+    # all unverified routes before that step, without rewriting signed URLs.
+    known = {k for k, _ in original if k and k[0] == path}
+    usable = list(dict.fromkeys(url for k, url in fresh if k in known))
+    if not usable:
+        return False
+    after['url'] = usable[0]
+    if 'url_candidates' in after:
+        after['url_candidates'] = usable
+    return True
 
 
 def selection(video, option, samples):

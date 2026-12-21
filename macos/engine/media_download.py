@@ -327,6 +327,7 @@ class _Manager(core.DownloadManager):
 
 
 def _same_selection(old, new, option, initial_bili=False):
+    """Verify the selected tracks and restrict the new extraction before ranking."""
     # A generic page ID can just be its basename. Compare both the source and
     # every selected track, including the exact resource (query included).
     if not all(old.get(key) for key in ('extractor_key', 'webpage_url', 'id')):
@@ -352,11 +353,17 @@ def _same_selection(old, new, option, initial_bili=False):
         if old['extractor_key'] == 'BiliBili' and any(
                 before.get(key) != after.get(key) for key in ('dynamic_range', 'quality')):
             return False
-        if any(before.get(key) != after.get(key) for key in ('url', 'url_candidates')):
-            if (not initial_bili or old['extractor_key'] != 'BiliBili'
-                    or before.get('fragments') or before.get('manifest_url')
-                    or not same_bilibili_stream(before, after, cid, fid)):
-                return False
+        # Even an unchanged secondary track can have an unverified backup
+        # that upstream would otherwise benchmark and promote to primary.
+        changed = any(before.get(key) != after.get(key) for key in ('url', 'url_candidates'))
+        if initial_bili and old['extractor_key'] == 'BiliBili' and not changed:
+            # If backups cannot be verified, use only the identical primary.
+            if after.get('url_candidates') and not same_bilibili_stream(before, after, cid, fid, pin_common=True):
+                after.pop('url_candidates', None)
+        elif changed and (not initial_bili or old['extractor_key'] != 'BiliBili'
+                          or before.get('fragments') or before.get('manifest_url')
+                          or not same_bilibili_stream(before, after, cid, fid, pin_common=True)):
+            return False
     return True
 
 

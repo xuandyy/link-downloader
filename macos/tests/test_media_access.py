@@ -69,6 +69,81 @@ class AccessTest(unittest.TestCase):
         self.assertFalse(same_bilibili_stream(dict(url=old, url_candidates=[old, other]),
                                               dict(url=new, url_candidates=[new, other]), '102', '32'))
 
+    def test_bilibili_refresh_uses_only_verified_cdn_routes(self):
+        from types import SimpleNamespace
+        from macos.engine.media_download import _same_selection
+
+        def track(fid, node, revision):
+            path = f'/upgcxcode/02/01/102/102_da3-1-{fid}.m4s'
+            query = (f'?platform=pc&deadline={2000000000 + revision}&upsig={revision:032x}'
+                     f'&trid=t{revision}&qn_dyeid=q{revision}&oi={revision}&os=s{revision}&uparams=r{revision}'
+                     f'&V={revision}&orderid={revision}')
+            if revision == 2:
+                query = '?' + '&'.join(reversed(query[1:].split('&')))
+            def url(host):
+                return 'https://' + host + '.bilivideo.com' + path + query
+            urls = [url(node), url('upos-sz-mirrorali'), url('edge.mcdn')]
+            return dict(format_id=fid, url=urls[0], url_candidates=urls, protocol='https',
+                        quality=120 if fid == '30120' else None)
+
+        def work(node, revision):
+            return dict(extractor_key='BiliBili', webpage_url='https://www.bilibili.com/video/BV1111111111',
+                        id='BV1111111111', subtitles={'bili-cc': [dict(cid='102')]},
+                        formats=[track(fid, node, revision) for fid in ('30120', '30280')])
+
+        option = SimpleNamespace(streams=[('30120', 'video'), ('30280', 'audio')])
+        old, new = work('node1', 1), work('node2', 2)
+        self.assertFalse(_same_selection(old, new, option))  # Never on a transfer retry.
+        expected = [f['url_candidates'][1] for f in new['formats']]
+        self.assertTrue(_same_selection(old, new, option, initial_bili=True))
+        for fmt, url in zip(new['formats'], expected):
+            self.assertEqual(fmt['url'], url)
+            self.assertTrue(all(candidate == url for candidate in fmt.get('url_candidates', [])))
+        self.assertEqual(old, work('node1', 1))
+        mixed = work('node2', 2)
+        mixed['formats'][1] = copy.deepcopy(old['formats'][1])
+        wrong = mixed['formats'][1]['url'].replace('/102/102_', '/103/103_')
+        for item in (old, mixed):
+            item['formats'][1]['url_candidates'].append(wrong)
+        self.assertTrue(_same_selection(old, mixed, option, initial_bili=True))
+        self.assertEqual(mixed['formats'][1]['url_candidates'], old['formats'][1]['url_candidates'][:2])
+        old = work('node1', 1)
+        for field, value in [('quality', 80), ('fps', 30), ('vcodec', 'different')]:
+            changed = work('node2', 2)
+            changed['formats'][0][field] = value
+            self.assertFalse(_same_selection(old, changed, option, initial_bili=True))
+        for change in ('cid', 'audio', 'primary_path', 'unrelated', 'platform'):
+            with self.subTest(change=change):
+                changed = work('node2', 2)
+                audio = changed['formats'][1]
+                if change == 'cid':
+                    changed['subtitles']['bili-cc'][0]['cid'] = '103'
+                elif change == 'audio':
+                    audio['format_id'] = '30281'
+                elif change == 'primary_path':
+                    audio['url'] = audio['url'].replace('_da3', '_da4')
+                elif change == 'unrelated':
+                    audio['url_candidates'][1] = audio['url_candidates'][1].replace('mirrorali', 'other')
+                else:
+                    audio['url_candidates'][1] = audio['url_candidates'][1].replace('platform=pc', 'platform=app')
+                self.assertFalse(_same_selection(old, changed, option, initial_bili=True))
+
+    def test_bilibili_unchanged_direct_file_does_not_promote_backups(self):
+        from types import SimpleNamespace
+        from macos.engine.media_download import _same_selection
+        url = 'https://video.invalid/file.mp4'
+        option = SimpleNamespace(streams=[('16', 'video')])
+        old = dict(extractor_key='BiliBili', webpage_url='https://www.bilibili.com/video/BV1111111111',
+                   id='BV1111111111', subtitles={'bili-cc': [dict(cid='102')]},
+                   formats=[dict(format_id='16', url=url, url_candidates=[url, url + '?backup'])])
+        fresh = copy.deepcopy(old)
+        self.assertTrue(_same_selection(old, fresh, option, initial_bili=True))
+        self.assertEqual(fresh['formats'][0]['url'], url)
+        self.assertFalse(fresh['formats'][0].get('url_candidates'))
+        changed = copy.deepcopy(old)
+        changed['formats'][0]['url'] += '?changed'
+        self.assertFalse(_same_selection(old, changed, option, initial_bili=True))
+
     def test_bilibili_expiry_during_transfer_requires_confirmation(self):
         # Exercise upstream's second _reparse after a CDN 403. A third pair
         # would be usable, but only the pre-transfer refresh may rotate it.

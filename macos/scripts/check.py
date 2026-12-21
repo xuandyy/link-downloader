@@ -27,6 +27,7 @@ CORE = [*REQUIRED["core_offline"],
 MAC_REQUIRED = {
     "test_media_access": (
         "AccessTest.test_only_bilibili_stream_expiry_and_signature_may_rotate",
+        "AccessTest.test_bilibili_refresh_uses_only_verified_cdn_routes",
         "AccessTest.test_bilibili_expiry_during_transfer_requires_confirmation",
         "AccessTest.test_revocation_during_request_preparation",
         "AccessTest.test_short_lived_cookie_is_not_a_login",
