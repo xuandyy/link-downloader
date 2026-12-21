@@ -110,6 +110,23 @@ func fixtureCookie(_ value: String, name: String = "SESSDATA", domain: String = 
 }
 
 final class SiteAccountTests: XCTestCase {
+    func testInitialBilibiliLoginMatchesRecheck() throws {
+        let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let data = try Data(contentsOf: root.appendingPathComponent("macos/tests/bili_nav.json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        for item in cases {
+            let body = try JSONSerialization.data(withJSONObject: XCTUnwrap(item["body"]))
+            switch LoginService.bilibiliVerification(body) {
+            case .valid(let identity):
+                XCTAssertEqual(item["state"] as? String, "valid")
+                XCTAssertEqual(identity, item["identity"] as? String)
+            case .expired: XCTAssertEqual(item["state"] as? String, "expired")
+            case .offline: XCTAssertEqual(item["state"] as? String, "offline")
+            case .unsupported: XCTFail("Bilibili supports account verification")
+            }
+        }
+    }
+
     func testStatusAndIdentityAcrossRechecksAndRestart() async throws {
         let db = FixtureVault()
         let verification = OSAllocatedUnfairLock(initialState: AccountVerification.valid(identity: "one"))

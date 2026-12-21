@@ -10,7 +10,7 @@ from uuid import UUID
 from macos.engine.media_core import MediaError
 
 
-_SITES = {
+SITE_MAP = {
     'bilibili': 'bilibili.com',
     'douyin': 'douyin.com',
     'xiaohongshu': 'xiaohongshu.com',
@@ -21,7 +21,7 @@ _LOCAL = ('127.0.0.1', 'localhost')
 
 def _domains(site):
     from app.login_check import SITES
-    return _LOCAL if site == 'loopback' else SITES[_SITES[site]][1]
+    return _LOCAL if site == 'loopback' else SITES[SITE_MAP[site]][1]
 
 
 def _belongs(site, url):
@@ -29,7 +29,7 @@ def _belongs(site, url):
     from app.login_check import key_of
     if site == 'loopback':
         return urlsplit(url).hostname in _LOCAL
-    return key_of(url) == _SITES[site]
+    return key_of(url) == SITE_MAP[site]
 
 
 def _matches(host, domain):
@@ -96,7 +96,7 @@ class Access:
         # or an attachment. Refuse the response instead of persisting it.
         from app.login_check import SITES
         cookies = self.store.cookies(self)
-        login = SITES[_SITES[self.site]][2] if self.site != 'loopback' else ()
+        login = SITES[SITE_MAP[self.site]][2] if self.site != 'loopback' else ()
         secrets = [c.value.encode() for c in cookies if c.value and (c.name in login or len(c.value) >= 8)]
         for value in values:
             data = value if isinstance(value, bytes) else str(value).encode()
@@ -149,7 +149,7 @@ class AccessStore:
         self.seen = set()
 
     def install(self, site, revision, cookies, identity=None):
-        if (not isinstance(site, str) or site not in (*_SITES, 'loopback') or (site == 'loopback') != self.loopback_only
+        if (not isinstance(site, str) or site not in (*SITE_MAP, 'loopback') or (site == 'loopback') != self.loopback_only
                 or not _uuid(revision) or identity is not None and not _uuid(identity)
                 or not isinstance(cookies, list) or not 1 <= len(cookies) <= 256):
             raise MediaError('access_denied')
@@ -203,7 +203,7 @@ class AccessStore:
         if not valid:
             raise MediaError('access_expired')
         if site != 'loopback':
-            names = SITES[_SITES[site]][2]
+            names = SITES[SITE_MAP[site]][2]
             identities = {c.value for c in valid if c.name in names and c.value}
             if not identities:
                 raise MediaError('access_expired')

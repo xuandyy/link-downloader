@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import http.cookiejar
-from ipaddress import ip_address
 import json
 import math
 import os
@@ -26,17 +25,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from macos.engine import mac_browser  # noqa: E402
+from macos.engine.media_access import SITE_MAP  # noqa: E402
 from macos.engine.mac_browser import BrowserBusyError, BrowserError  # noqa: E402
 
 # mac_browser already isolates app.config before importing app.*.
 from app import bilibili, login_check, secure_store, site_login  # noqa: E402
 
-SITE_MAP = {
-    'bilibili': 'bilibili.com',
-    'douyin': 'douyin.com',
-    'xiaohongshu': 'xiaohongshu.com',
-    'x': 'x.com',
-}
 BROWSER_LOGIN_SITES = ('douyin', 'xiaohongshu', 'x')
 
 _COOKIE_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$")
@@ -267,7 +261,7 @@ def _meta_to_swift(meta, default_login_type='web'):
 
 
 def _disabled_io(*_args, **_kwargs):
-    raise OSError('Disk credential I/O disabled in mac_auth')
+    raise OSError('Credential I/O disabled in mac_auth')
 
 
 class _BiliMemoryStore:
@@ -284,6 +278,7 @@ class _BiliMemoryStore:
 
     def __enter__(self):
         self._saved_bili = {
+            '_session_with_cookies': bilibili._session_with_cookies,
             '_migrated': bilibili._migrated,
             'COOKIE_PATH': bilibili.COOKIE_PATH,
             'META_PATH': bilibili.META_PATH,
@@ -297,6 +292,8 @@ class _BiliMemoryStore:
         )
         self._saved_ss = {n: getattr(secure_store, n) for n in ss_names}
 
+        factory = bilibili._session_with_cookies
+        bilibili._session_with_cookies = lambda: _routed(factory())
         bilibili._migrated = True
         bilibili.COOKIE_PATH = self.COOKIE_KEY
         bilibili.META_PATH = self.META_KEY
@@ -351,40 +348,29 @@ class _BiliMemoryStore:
             setattr(bilibili, name, value)
 
 
-def _system_proxies(url='https://passport.bilibili.com/'):
-    """Read macOS HTTP/HTTPS proxy without touching Keychain."""
-    if os.environ.get('VD_MEDIA_LOOPBACK_ONLY') == '1' or os.environ.get('NO_PROXY') == '*':
-        return {}
-    try:
-        from macos.engine.media_proxy import bypass, system_settings
-        settings = system_settings()
-        parts = urlsplit(url)
-        if bypass(parts, settings):
-            return {}
-        if any(settings.get(flag, 0) != 0 for flag in ('ProxyAutoConfigEnable', 'ProxyAutoDiscoveryEnable')):
-            return {}
-        out = {}
-        for scheme, prefix in (('http', 'HTTP'), ('https', 'HTTPS')):
-            if settings.get(prefix + 'Enable') == 1 and not settings.get(prefix + 'User'):
-                host = settings.get(prefix + 'Proxy')
-                port = settings.get(prefix + 'Port')
-                if isinstance(host, str) and type(port) is int and 1 <= port <= 65535:
-                    if ':' in host:
-                        if '%' in host or host.startswith('[') != host.endswith(']'):
-                            continue
-                        host = f'[{ip_address(host.removeprefix("[").removesuffix("]"))}]'
-                    elif not re.fullmatch(r'[a-zA-Z0-9_-]+(?:[.][a-zA-Z0-9_-]+)*[.]?', host):
-                        continue
-                    out[scheme] = f'http://{host}:{port}'
-        return out
-    except Exception:
-        return {}
+def _routed(session):
+    """Both upstream clients dispatch get/post through request. Route by actual URL."""
+    if os.environ.get('VD_MEDIA_LOOPBACK_ONLY') == '1':
+        session.request = _disabled_io
+        return session
+    from macos.engine.media_requests import Network
+    network = Network()
+    session.trust_env = False
+    if hasattr(session, 'curl_options'):
+        # Network already applied the system exceptions for this destination.
+        from curl_cffi import CurlOpt
+        session.curl_options[CurlOpt.NOPROXY] = b''
+    request = session.request
 
+    def routed(method, url, **kwargs):
+        proxies = network.proxies(url)
+        # libcurl consults environment proxies unless direct mode is explicit.
+        kwargs['proxies'] = {'all': ''} if not proxies and hasattr(session, 'curl_options') else proxies
+        kwargs['allow_redirects'] = False
+        return request(method, url, **kwargs)
 
-def _apply_session_proxies(session):
-    proxies = _system_proxies()
-    if proxies and hasattr(session, 'proxies') and isinstance(session.proxies, dict):
-        session.proxies.update(proxies)
+    session.request = routed
+    return session
 
 
 def validate_qr_payload(url, key, mode):
@@ -509,7 +495,7 @@ def run_bili_qr(mode, stdin=None, stdout=None):
                 store = store_ctx.__enter__()
                 try:
                     login = bilibili.TvQrLogin() if mode == 'tv' else bilibili.QrLogin()
-                    _apply_session_proxies(login.session)
+                    _routed(login.session)
                     url = login.generate()
                     if not validate_qr_payload(url, login.key, mode):
                         login = None
@@ -558,7 +544,6 @@ def _check_bili_nav(timeout=10):
     if not bilibili.is_logged_in():
         return 'expired', None
     session = bilibili._session_with_cookies()
-    _apply_session_proxies(session)
     resp = session.get('https://api.bilibili.com/x/web-interface/nav', timeout=timeout)
     status_code = getattr(resp, 'status_code', 200)
     if status_code != 200:
@@ -568,14 +553,20 @@ def _check_bili_nav(timeout=10):
         return 'offline', None
     code = body.get('code')
     data = body.get('data') if isinstance(body.get('data'), dict) else {}
+    if type(code) is not int:
+        return 'offline', None
     if code == 0 and data.get('isLogin') is True:
-        label = (data.get('vip_label') or {}).get('text') or ''
+        mid = data.get('mid')
+        if type(mid) is not int or not 0 < mid < 2**63:
+            return 'offline', None
+        label = data.get('vip_label')
+        label = label.get('text') if isinstance(label, dict) else None
         vip = data.get('vipStatus') == 1
         return 'valid', {
-            'name': data.get('uname') or '',
-            'mid': data.get('mid'),
+            'name': data['uname'] if isinstance(data.get('uname'), str) else '',
+            'mid': mid,
             'vip': vip,
-            'vip_label': label or ('大会员' if vip else ''),
+            'vip_label': label if isinstance(label, str) and label else ('大会员' if vip else ''),
         }
     if code == -101 or (code == 0 and data.get('isLogin') is False):
         return 'expired', None
@@ -613,8 +604,6 @@ def run_bili_refresh(payload):
         except network_errors:
             refresh_status = 'failed'
 
-        nav_state = 'offline'
-        info = None
         try:
             nav_state, info = _check_bili_nav()
         except network_errors:
@@ -629,20 +618,13 @@ def run_bili_refresh(payload):
             except network_errors:
                 nav_state, info = 'offline', None
 
-        if nav_state == 'valid' and info is not None:
-            state = 'valid'
-        elif nav_state == 'expired':
-            state = 'expired'
-        else:
-            state = 'offline'
-
         out_cookies = normalize_cookies('bilibili', store.cookies)
         out_meta = _meta_to_swift(store.meta, default_login_type=default_type)
         return {
-            'state': state,
+            'state': nav_state,
             'refreshed': refresh_status == 'ok',
             'refreshStatus': refresh_status,
-            'identity': str(info['mid']) if (info and info.get('mid') is not None) else None,
+            'identity': str(info['mid']) if info else None,
             'name': (info.get('name') or None) if info else None,
             'vip': bool(info.get('vip')) if info else False,
             'vipLabel': (info.get('vip_label') or None) if info else None,

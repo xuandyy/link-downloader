@@ -14,7 +14,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import requests
 
@@ -380,6 +380,51 @@ class MacAuthTest(unittest.TestCase):
         self.assertEqual(by_name['bili_jct'], 'new_csrf_rotated')
         self.assertTrue(any(u.endswith('/confirm/refresh') for _, u, _, _ in calls))
         self._assert_zero_files_written()
+
+    def test_bili_recheck_matches_initial_login(self):
+        payload = {'cookies': [dict(name='SESSDATA', value='sample', domain='.bilibili.com')]}
+        cases = json.loads(Path(__file__).with_name('bili_nav.json').read_text())
+        for case in cases:
+            with self.subTest(body=case['body']), mock.patch.object(requests, 'Session') as session:
+                session.return_value.get.return_value = _FakeResponse(case['body'])
+                result = mac_auth.run_bili_refresh(payload)
+                self.assertEqual((result['state'], result['identity']), (case['state'], case.get('identity')))
+                self.assertFalse(result['refreshed'])
+        self._assert_zero_files_written()
+
+    def test_bili_refresh_proxy_matches_media_for_each_host(self):
+        from macos.engine import media_requests
+
+        payload = {'cookies': [dict(name=name, value='sample', domain='.bilibili.com')
+                               for name in ('SESSDATA', 'bili_jct')], 'meta': {'refreshToken': 'example'}}
+        settings = dict(HTTPSEnable=1, HTTPSProxy='proxy.invalid', HTTPSPort=8800,
+                        ExceptionsList=['api.bilibili.com'])
+        calls = []
+
+        def send(_session, request, **kwargs):
+            self.assertFalse(kwargs['allow_redirects'])
+            calls.append((urlsplit(request.url).hostname, kwargs.get('proxies')))
+            return _FakeResponse({'code': 0, 'data': {'refresh': False, 'isLogin': True, 'mid': 123}})
+
+        with mock.patch.object(requests.Session, 'send', return_value=_FakeResponse({})) as blocked, \
+                mock.patch('requests.sessions.get_environ_proxies', return_value={}):
+            self.assertEqual(mac_auth.run_bili_refresh(payload)['state'], 'offline')
+            blocked.assert_not_called()
+
+        with mock.patch.dict(os.environ, {'VD_MEDIA_LOOPBACK_ONLY': '0', 'NO_PROXY': ''}), \
+                mock.patch.object(media_requests, 'system_settings', return_value=settings), \
+                mock.patch.object(requests.Session, 'send', send):
+            result = mac_auth.run_bili_refresh(payload)
+            self.assertEqual(result['state'], 'valid')
+            self.assertEqual(calls, [('passport.bilibili.com', {'https': 'http://proxy.invalid:8800'}),
+                                     ('api.bilibili.com', {})])
+            calls.clear()
+            for unsupported in (dict(ProxyAutoConfigEnable=1), dict(SOCKSEnable=1), dict(HTTPSEnable=1)):
+                with self.subTest(settings=unsupported):
+                    settings.clear()
+                    settings.update(unsupported)
+                    self.assertEqual(mac_auth.run_bili_refresh(payload)['state'], 'offline')
+                    self.assertFalse(calls)
 
     def test_bili_refresh_distinguishes_offline_from_expired(self):
         future = int(time.time()) + 86400

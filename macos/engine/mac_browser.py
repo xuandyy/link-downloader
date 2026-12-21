@@ -38,6 +38,7 @@ def _ensure_app_isolated():
 
 _ensure_app_isolated()
 
+from macos.engine.media_access import SITE_MAP  # noqa: E402
 from app import site_login  # noqa: E402
 from app.browser import BrowserError, Cdp  # noqa: E402
 
@@ -50,13 +51,6 @@ KNOWN_BROWSERS = (
 NAMES = tuple(name for name, _ in KNOWN_BROWSERS)
 _OWNER = 'vd_browser.txt'
 NOT_FOUND = '没有找到 Chrome、Edge 或 Brave 浏览器'
-
-_SITE_KEY_ALIASES = {
-    'bilibili': 'bilibili.com',
-    'douyin': 'douyin.com',
-    'xiaohongshu': 'xiaohongshu.com',
-    'x': 'x.com',
-}
 
 
 class BrowserBusyError(BrowserError):
@@ -578,7 +572,8 @@ def read_cookies(profile_root, name='', *, retry_delay=1.5):
 
 
 def _resolve_site(site_key):
-    key = _SITE_KEY_ALIASES.get((site_key or '').strip().lower(), (site_key or '').strip().lower())
+    key = (site_key or '').strip().lower()
+    key = SITE_MAP.get(key, key)
     site = site_login._BY_KEY.get(key)
     if site is None:
         raise ValueError(f'unsupported site: {site_key!r}')

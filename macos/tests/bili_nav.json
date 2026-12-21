@@ -1,0 +1,15 @@
+[
+  {"body":{"code":0,"data":{"isLogin":true,"mid":123}},"state":"valid","identity":"123"},
+  {"body":{"code":0,"data":{"isLogin":false}},"state":"expired"},
+  {"body":{"code":-101,"data":{"isLogin":false}},"state":"expired"},
+  {"body":{"code":-101},"state":"expired"},
+  {"body":{"code":-101,"data":[]},"state":"expired"},
+  {"body":{"code":0,"data":{"isLogin":false,"mid":""}},"state":"expired"},
+  {"body":{"code":0,"data":{"isLogin":true,"mid":123,"uname":[],"vip_label":"unexpected"}},"state":"valid","identity":"123"},
+  {"body":{"code":-500,"data":{}},"state":"offline"},
+  {"body":{"code":0,"data":{"isLogin":true}},"state":"offline"},
+  {"body":{"code":0,"data":{"isLogin":true,"mid":0}},"state":"offline"},
+  {"body":{"code":0,"data":{"isLogin":true,"mid":true}},"state":"offline"},
+  {"body":{"code":false,"data":{"isLogin":true,"mid":123}},"state":"offline"},
+  {"body":{"code":0,"data":{"isLogin":1,"mid":123}},"state":"offline"}
+]

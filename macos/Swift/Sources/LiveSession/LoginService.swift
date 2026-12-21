@@ -69,17 +69,28 @@ enum LoginService {
         return LoginChallenge(key: key, payload: text)
     }
 
+    // The initial check stays read-only. Rechecks can renew credentials in mac_auth.
+    static func bilibiliVerification(_ data: Data) -> AccountVerification {
+        func integer(_ value: Any?) -> Int64? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            return Int64(number.stringValue)
+        }
+        guard let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let code = integer(reply["code"]) else { return .offline }
+        if code == -101 { return .expired }
+        guard code == 0, let info = reply["data"] as? [String: Any],
+              let login = info["isLogin"] as? NSNumber, CFGetTypeID(login) == CFBooleanGetTypeID() else { return .offline }
+        if !login.boolValue { return .expired }
+        guard let mid = integer(info["mid"]), mid > 0 else { return .offline }
+        return .valid(identity: String(mid))
+    }
+
     static func verify(_ site: AccountSite, _ cookies: [SessionCookie]) async -> AccountVerification {
         do {
             switch site {
             case .bilibili:
                 let data = try await get(URL(string: "https://api.bilibili.com/x/web-interface/nav")!, cookies: cookies)
-                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let info = json["data"] as? [String: Any] else { return .offline }
-                if json["code"] as? Int == -101 && info["isLogin"] as? Bool == false { return .expired }
-                guard json["code"] as? Int == 0, info["isLogin"] as? Bool == true,
-                      let mid = info["mid"] as? Int64, mid > 0 else { return .offline }
-                return .valid(identity: String(mid))
+                return bilibiliVerification(data)
             case .xiaohongshu:
                 let data = try await get(URL(string: "https://www.xiaohongshu.com/explore")!, cookies: cookies)
                 let html = String(decoding: data, as: UTF8.self)
