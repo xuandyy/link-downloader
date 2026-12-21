@@ -175,6 +175,8 @@ open -R "$app"
 
 按 [#86](https://github.com/xuandyy/link-downloader/issues/86) 的 T1–T3 和 [#93](https://github.com/xuandyy/link-downloader/issues/93) 的未验项选择范围。用 `./macos/check test_media_bili test_video_lists test_window_protocol` 检查来源、错误分类、游标确认、停止与协议。窗口用 `swift test -j 3 --package-path macos/Swift --disable-swift-testing --filter 'WindowIntegrationTests|WindowSessionTests'`。[列表联验](Swift/Tests/LiveSessionTests/BiliIntegrationTests.swift)复用受控 HTTP 和真实引擎，覆盖 300 选 10、跨源去重、同名、字幕、换号与短链迟到。[批次故障](Swift/Tests/LiveSessionTests/VideoBatchTests.swift)检查容量、停止和受理防重。
 
+[原作者列表测试](../tools/offline/boundaries.py#L70)可单跑 `.venv-macos/bin/python -B tools/test_core_offline.py BiliPageTest`。修改共享函数仍须全量。核对旧端单次读取、分页、明确拒绝即停及新端异常目录、失败步骤与脱敏提示。
+
 用[隔离副本](#独立应用联验)从 Finder 打开公开列表。核对首屏、滚动、停止、返回和跨页选择，再仅对可下载样本验证重解析、手选档、成品与历史。明确受限时停止该来源并单列缺口。指定分集、受控收藏夹和匿名实站列表分开记录，禁止用私人资料补验。
 
 ## Apple 移植案例

@@ -2,24 +2,24 @@
 
 ## 当前交接
 
-**2026-12-21 · B 站列表已实施，实站待验。** [#86](https://github.com/xuandyy/link-downloader/issues/86) 的产品版本为 [`5fdde26`](https://github.com/xuandyy/link-downloader/commit/5fdde26)，从 [#85](https://github.com/xuandyy/link-downloader/issues/85) 后的 `c3a4734` 接入。上游保持 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[集成授权](https://github.com/xuandyy/link-downloader/issues/86#issuecomment-7915151197)与[验收记录](https://github.com/xuandyy/link-downloader/issues/93#issuecomment-7915247886)分开核对。
+**2026-12-21 · B 站公开和本人收藏夹已可用，主页投稿仍受限。** [#86](https://github.com/xuandyy/link-downloader/issues/86) 的产品版本为 [`41dfded`](https://github.com/xuandyy/link-downloader/commit/41dfded)，在首轮 `8afcca9` 上复用原作者的单页与来源逻辑。上游保持 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[集成授权](https://github.com/xuandyy/link-downloader/issues/86#issuecomment-7915151197)与[后续补验](https://github.com/xuandyy/link-downloader/issues/93)分开核对。
 
 - **接手**　了解[维护者的目标与协作偏好](../AGENTS.md#先认识项目和维护者)和[临时签名条件](../AGENTS.md#长期开发条件)，跟读[一条下载路径](#架构与源码入口)。按[改动选测试](TESTING.md#按改动选择验证范围)，恢复或合入先查[哪些结果可以复用](TESTING.md#中断与集成)。
 - **查证**　先看[两批维护的结果与回退](#phase-4-后的两批维护)。#85 实站复测用匿名样本，未重测本人登录。电视扫码等亲验结论看[父单 #68 的完成记录](https://github.com/xuandyy/link-downloader/issues/68)和[原版 `6373d3c` 冻结验收](specs/04-login-subtitles.md#阶段验收与回退)，早期待验评论仅供追溯。[Phase 3](#phase-3-验收与集成) 与 M1 证据保留。
 
 ## 维护者下一步
 
-无需本人补验。个人日用版可直接从 Finder 打开仓库下的 `build/macos/链接解析下载器.app`，换工作树时按[构建方法](#构建独立应用)生成。只使用可信的本机临时签名副本。旧的验收包使用临时目录，登录和成品不会自动迁移。
+个人日用版可直接从 Finder 打开仓库下的 `build/macos/链接解析下载器.app`，换工作树时按[构建方法](#构建独立应用)生成。只使用可信的本机临时签名副本。旧的验收包使用临时目录，登录和成品不会自动迁移。
 
-**停在 #93。** 匿名实包访问公开主页和收藏夹时站点限制了请求。指定分集已实下载、解码和定位。公开列表选片到成品仍待验，私人入口仅用虚构账号验证。站点条件恢复后，下一次复验由领队按 [#87](https://github.com/xuandyy/link-downloader/issues/87)、[#88](https://github.com/xuandyy/link-downloader/issues/88) 和 [#93](https://github.com/xuandyy/link-downloader/issues/93) 补缺。下一批由维护者另行启动，不自动进入 [Phase 5](ROADMAP.md#后续批次与停止点)。未同步上游、未公开发布。X 待 M2 实站复验。
+**本批止于 #93。** [公开收藏夹实测](https://github.com/xuandyy/link-downloader/issues/87#issuecomment-7916240455)已从选择到下载、解码、同名保留和历史重开。维护者[亲验本人收藏夹](https://github.com/xuandyy/link-downloader/issues/92#issuecomment-7916361667)可打开目录并查看视频。匿名主页在账号检查步骤收到站点码 `-101`，本人登录后在投稿步骤收到 HTTP 412。保留 [#88](https://github.com/xuandyy/link-downloader/issues/88) 和 [#93](https://github.com/xuandyy/link-downloader/issues/93) 待验，领队待访问条件变化后补验。无需本人反复尝试。下一批由维护者另行启动，不自动进入 [Phase 5](ROADMAP.md#后续批次与停止点)。未同步上游、未公开发布。X 待 M2 实站复验。
 
 ## 使用 B 站列表
 
-1. 粘贴一条主页、收藏夹、合集或系列链接，点「解析」。本人收藏及稍后再看需要先在「网站账号」解锁并登录 B 站，勾选「使用登录」，再主动打开「我的 B 站收藏夹」。站点拒绝访问时停止读取，仍可单独粘贴视频或指定分集。
+1. 粘贴一条主页、收藏夹、合集或系列链接，点「解析」。本人收藏及稍后再看需要先在「网站账号」解锁并登录 B 站，勾选「使用登录」，再主动打开「我的 B 站收藏夹」，点击一个来源才显示视频。失败时可用提示中的步骤、HTTP 状态及站点码排查，无需提供账号、链接或截图。站点拒绝访问时停止读取，仍可单独粘贴视频或指定分集。
 2. 主页可点「查看其他来源」。在已读标题中搜索，全选、反选、全不选仅影响筛选结果。列表聚焦时用上下键定位，⌘↩ 切换勾选。停止读取或关闭面板保留勾选，点列表卡上的「选择视频」返回。换列表、清卡或重启会放弃原列表。
 3. 核对数量、推荐档、字幕和目录。默认确认后只下载本次选择，取消「解析后下载」可逐条选档。多分集不确定时请先核对卡片，其他分集粘贴带 `?p=` 的原链接。点「查看逐项结果」区分解析失败、待受理和已加入。达到容量后可释放已处理结果再继续。已加入的任务在「下载」管理，结果不明先核对下载和历史。
 
-[站点适配](engine/media_bili.py)复用原作者列表识别、投稿分页和来源转换。[引擎](engine/media_lists.py)保留短期游标，[窗口](Swift/Sources/LiveSession/VideoList.swift)保留选择。[批次](Swift/Sources/LiveSession/VideoBatch.swift)逐条交给原有解析与下载。未更改资料库格式。需回退时先退出并保留资料与成品，按[隔离流程](TESTING.md#独立应用联验)核对 `c3a4734` 的旧版，不让旧包直接接管现库。
+[站点适配](engine/media_bili.py)复用原作者列表识别、投稿分页和来源转换。[引擎](engine/media_lists.py)保留短期游标，[窗口](Swift/Sources/LiveSession/VideoList.swift)保留选择。[批次](Swift/Sources/LiveSession/VideoBatch.swift)逐条交给原有解析与下载。未更改资料库格式。需回退时先退出并保留资料与成品，按[隔离流程](TESTING.md#独立应用联验)核对 `8afcca9` 的首轮版本，不让旧包直接接管现库。
 
 ## 使用 Phase 4 独立应用
 

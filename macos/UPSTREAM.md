@@ -192,8 +192,8 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 按维护者决定先验单视频和登录，列表独立推进。2026-12-21 复核稳定版 `3347acc`，原作者 main 领先 8 个提交，比较结果未改变下列列表路径。未正式同步。
 
 - [Windows](../app/core/parser.py#L151) 与 [Android](../android/app/src/main/python/bridge_parse.py#L104) 都在常规解析前识别列表，复用 [bili_lists](../app/bili_lists.py)。[2.7.0](../发布说明/2.7.0.md) 加入主页、收藏夹、合集、系列和稍后再看，[2.9.0](../发布说明/2.9.0.md) 支持分批读取投稿和保留勾选。Mac 从 [#86](https://github.com/xuandyy/link-downloader/issues/86) 起在通用提取前接入[列表适配](engine/media_bili.py)。打包、实际调用和实站结果见 [#93](https://github.com/xuandyy/link-downloader/issues/93)。
-- 原作者只在投稿分页附加固定浏览器环境参数。收藏夹和稍后再看等另走列表查询。明确受限时投稿停止，只有第一页普通兼容性故障允许一次兼容请求，其他列表对暂时限流有有限退避。对照[投稿受限处理](https://github.com/MoyerZhang-Claude/link-downloader/commit/ef0fd39)和[双端离线断言](../tools/offline/boundaries.py#L188)。
-- Mac 复用上游识别、条目转换和投稿分页，窗口管理来源切换与停止。由受控请求层直接访问获准接口，环境参数限站点支持且本客户端能如实提供的值。遇到验证、权限拒绝或风控停止并保留进度。选中后才交现有媒体任务。实际私密收藏夹内容需另有对应授权。回退保留原单视频路径。
+- 原作者只在投稿分页附加固定浏览器环境参数。收藏夹和稍后再看等另走列表查询。明确受限时投稿停止，只有第一页普通兼容性故障允许一次兼容请求，其他列表对暂时限流有有限退避。对照[投稿受限处理](https://github.com/MoyerZhang-Claude/link-downloader/commit/ef0fd39)和[双端离线断言](../tools/offline/boundaries.py#L208)。
+- Mac 通过[共享函数](#b-站列表单页与来源)使用原作者的来源转换、单页读取和投稿逻辑，窗口管理来源切换与停止。请求标明应用名称、版本与平台。系统代理和本站临时授权仍由受控请求层处理，不伪造浏览器环境。遇到验证、权限拒绝或风控停止并保留进度。选中后才交现有媒体任务。实际私密收藏夹内容需另有对应授权。回退保留原单视频路径。
 
 ### 小红书短链复验
 
