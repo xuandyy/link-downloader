@@ -287,9 +287,12 @@ def _run_ps():
             timeout=10,
             check=False,
         )
-        return res.stdout or ''
     except (OSError, subprocess.SubprocessError):
-        return ''
+        raise BrowserError('暂时无法查询独立浏览器进程') from None
+    # A failed ps cannot confirm the profile is idle for reading or clearing.
+    if res.returncode or not res.stdout.strip():
+        raise BrowserError('暂时无法查询独立浏览器进程')
+    return res.stdout
 
 
 def _profile_processes_for_dir(pdir):

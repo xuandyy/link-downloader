@@ -161,6 +161,19 @@ class MacBrowserTest(unittest.TestCase):
             self.assertTrue(mac_browser.available('Edge'))
             self.assertFalse(mac_browser.available('Safari'))
 
+    def test_failed_process_probe_never_reports_browser_stopped(self):
+        root = self.tmp / 'browser'
+        for outcome in (OSError(), subprocess.TimeoutExpired('ps', 10),
+                        subprocess.CompletedProcess('ps', 1, '123 unrelated'),
+                        subprocess.CompletedProcess('ps', 0, '')):
+            with self.subTest(outcome=outcome), mock.patch.object(subprocess, 'run', side_effect=[outcome]):
+                with self.assertRaises(mac_browser.BrowserError):
+                    mac_auth.run_browser_status(root, 'Chrome')
+        with mock.patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess('ps', 0, '123 unrelated')):
+            status = mac_auth.run_browser_status(root, 'Chrome')
+        self.assertFalse(status['running'])
+        self.assertEqual(status['pids'], [])
+
     def test_process_matching_isolates_exact_profile_dir(self):
         profile_root = self.tmp / '.accounts' / 'browser'
         pdir = mac_browser.profile_dir(profile_root, 'Chrome')

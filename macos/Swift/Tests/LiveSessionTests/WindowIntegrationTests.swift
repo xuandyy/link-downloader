@@ -105,10 +105,10 @@ final class WindowIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func connect(persistent: Bool, held: Bool = false) async throws -> WindowSession {
+    func connect(persistent: Bool, held: Bool = false, auth: (any AuthTransport)? = nil) async throws -> WindowSession {
         let library = work.resolvingSymlinksInPath().appendingPathComponent("library")
         let session = WindowSession(root: work.appendingPathComponent("engine"), downloadsFolder: work,
-                                    library: persistent ? library : nil, allowLoopbackSamples: persistent)
+                                    library: persistent ? library : nil, allowLoopbackSamples: persistent, auth: auth)
         addTeardownBlock {
             await withCheckedContinuation { continuation in
                 Task { @MainActor in session.shutdown { continuation.resume() } }

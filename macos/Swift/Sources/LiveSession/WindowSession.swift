@@ -98,7 +98,7 @@ public final class WindowSession: ObservableObject {
     var cancellations: [Int: (UUID, DownloadStatus)] = [:]
     var engineTasks: [String: UUID] = [:]
     var pendingAttempts: [Int: DownloadTask] = [:]
-    var preparingAttempts = Set<UUID>()
+    var preparingAttempts = [UUID: Task<Void, Never>]()
     var historyRequest: (id: Int, action: HistoryAction)?
     @Published public internal(set) var history: [DownloadTask] = []
     @Published public internal(set) var historyBusy = false
@@ -119,11 +119,16 @@ public final class WindowSession: ObservableObject {
     @Published public internal(set) var savingSettings = false
     @Published public internal(set) var settingsMessage = ""
     var presentFile: (URL, Bool) -> Bool = WindowSession.showFile
-    var checkingFiles: [UUID: Task<Bool, Never>] = [:]
+    struct FileCheck: Hashable {
+        let task: UUID
+        let path: String
+    }
+    var checkingFiles: [FileCheck: Task<Bool, Never>] = [:]
     let grants: SessionGrants
     public let accounts: SiteAccounts
-    @Published public internal(set) var accountStates: [AccountSite: AccountStatus] = [:]
-    @Published public internal(set) var accountsUnlocked = false
+    @Published public private(set) var accountSnapshot = AccountSnapshot(lockState: .unavailable, sites: [:])
+    public var accountsUnlocked: Bool { accountSnapshot.lockState == .unlocked }
+    var accountStates: [AccountSite: AccountStatus] { accountSnapshot.sites.mapValues(\.status) }
     @Published public var useLogin = true
     @Published public private(set) var supportsGrants = false
     private var resolvingAccount: Task<Void, Never>?
@@ -296,6 +301,7 @@ public final class WindowSession: ObservableObject {
         batch?.disconnect()
         requestIDToTask.removeAll()
         pendingAttempts.removeAll()
+        for attempt in preparingAttempts.values { attempt.cancel() }
         preparingAttempts.removeAll()
         engineTasks.removeAll()
         cancellations.removeAll()
@@ -384,6 +390,7 @@ public final class WindowSession: ObservableObject {
         retained.removeAll()
         covers.removeAll()
         cards.removeAll()
+        batch?.hideSummary()
         invalidateRetries()
         duplicate = nil
         focusCard = nil
@@ -412,24 +419,11 @@ public final class WindowSession: ObservableObject {
         }
         parsing = true
         resolvingAccount = Task {
-            if !hasActiveWebLogin {
-                if await accounts.needsBrowserRefresh(site) {
-                    if await accounts.refreshBrowserSites(force: false) {
-                        await reloadAccountStatesOnly()
-                    }
-                } else if site == .bilibili, await accounts.needsBilibiliRefresh() {
-                    _ = await accounts.refreshBilibili(force: false)
-                    await reloadAccountStatesOnly()
-                }
-            }
-            guard !Task.isCancelled, ready else { return }
-            let grant = await accounts.authorization(site)
-            var installed = false
-            if let grant, !Task.isCancelled { installed = await grants.install(site.rawValue, grant) }
+            let grant = await prepareGrant(for: site)
             guard !Task.isCancelled, ready else { return }
             parsing = false
             guard !discarded else { return }
-            guard installed, let grant else {
+            guard let grant else {
                 notice = "本站登录暂不可用。请复查登录，或关闭使用登录后匿名解析。"
                 return
             }
@@ -437,14 +431,31 @@ public final class WindowSession: ObservableObject {
         }
     }
 
-    private func reloadAccountStatesOnly() async {
-        var states = [AccountSite: AccountStatus]()
-        let available = await accounts.lockState == .unlocked
-        if available {
-            for site in AccountSite.allCases { states[site] = await accounts.status(site) }
+    func prepareGrant(for site: AccountSite) async -> AccountAuthorization? {
+        guard let engine = connection, ready, !Task.isCancelled else { return nil }
+        if !hasActiveWebLogin {
+            if await accounts.needsBrowserRefresh(site) {
+                _ = await accounts.refreshBrowserSites(force: false)
+                await reloadAccountStatesOnly()
+            } else if site == .bilibili, await accounts.needsBilibiliRefresh() {
+                guard !Task.isCancelled, connection === engine, ready else { return nil }
+                // The site may already have invalidated the old token. Cancelling
+                // a job must not interrupt the account's own rotation and writeback.
+                _ = await Task { [accounts] in await accounts.refreshBilibili(force: false) }.value
+                await reloadAccountStatesOnly()
+            }
         }
-        accountsUnlocked = available
-        accountStates = states
+        guard ready, !Task.isCancelled, let grant = await accounts.authorization(site),
+              connection === engine, ready, !Task.isCancelled, await grants.install(site.rawValue, grant) else { return nil }
+        return grant
+    }
+
+    private var snapshotRequest = 0
+    private func reloadAccountStatesOnly() async {
+        snapshotRequest += 1
+        let request = snapshotRequest
+        let result = await accounts.snapshot()
+        if request == snapshotRequest { accountSnapshot = result }
     }
 
     public func refreshAccounts() async {

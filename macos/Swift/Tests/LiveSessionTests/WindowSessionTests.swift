@@ -423,6 +423,7 @@ extension WindowSessionTests {
         try await waitFor { s.activeCount == 0 }
         XCTAssertEqual(s.tasks.count, 4)
         XCTAssertEqual(s.batch?.rejected, 2)
+        XCTAssertTrue(s.batchSummary.isEmpty)
     }
 }
 

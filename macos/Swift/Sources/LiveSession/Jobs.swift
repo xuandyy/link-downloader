@@ -134,21 +134,16 @@ extension WindowSession {
             notice = "请先在网站账号解锁并登录原账号，再继续。"
             return
         }
-        guard preparingAttempts.insert(current.id).inserted else { return }
-        Task {
-            defer { preparingAttempts.remove(current.id) }
-            if !hasActiveWebLogin {
-                if await accounts.needsBrowserRefresh(site) {
-                    _ = await accounts.refreshBrowserSites(force: false)
-                } else if site == .bilibili, await accounts.needsBilibiliRefresh() {
-                    _ = await accounts.refreshBilibili(force: false)
-                }
-            }
-            guard let grant = await accounts.authorization(site), await grants.install(key, grant) else {
-                notice = advice("access_expired")
+        guard ready, preparingAttempts[current.id] == nil else { return }
+        preparingAttempts[current.id] = Task {
+            let grant = await prepareGrant(for: site)
+            guard !Task.isCancelled else { return }
+            preparingAttempts[current.id] = nil
+            guard ready else { return }
+            guard let grant else {
+                notice = "无法使用本站登录，请复查原账号和引擎连接后再继续。"
                 return
             }
-            guard preparingAttempts.contains(current.id), ready else { return }
             options["accessRevision"] = grant.version.uuidString
             startAttempt(current, method: method, options: options)
         }

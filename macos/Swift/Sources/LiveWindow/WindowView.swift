@@ -337,12 +337,16 @@ struct WindowView: View {
         alert.addButton(withTitle: "打开已有文件")
         alert.addButton(withTitle: "再下载一份")
         alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: session.open(task)
-        case .alertSecondButtonReturn: session.anotherCopy()
-        default: break
+        guard let window = NSApp.keyWindow else { session.duplicate = nil; return }
+        alert.beginSheetModal(for: window) { response in
+            guard session.duplicate?.id == task.id else { return }
+            switch response {
+            case .alertFirstButtonReturn: session.open(task)
+            case .alertSecondButtonReturn: session.anotherCopy()
+            default: break
+            }
+            session.duplicate = nil
         }
-        session.duplicate = nil
     }
 }
 

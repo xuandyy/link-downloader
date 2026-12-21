@@ -38,6 +38,21 @@ private struct StoredLogin: Codable {
     var browserRefreshSuspended: Bool?
 }
 
+public struct AccountSummary: Sendable {
+    public let status: AccountStatus
+    public internal(set) var source: LoginSource?
+    public internal(set) var expiry: Date?
+    public internal(set) var expiresSoon = false
+    public internal(set) var browserName: String?
+    public internal(set) var lastRefresh: Date?
+    public internal(set) var suspended = false
+}
+
+public struct AccountSnapshot: Sendable {
+    public let lockState: VaultLockState
+    public let sites: [AccountSite: AccountSummary]
+}
+
 public actor SiteAccounts {
     public static let browserRefreshInterval: TimeInterval = 20 * 60
     public static let bilibiliSoonThreshold: TimeInterval = 36 * 3600
@@ -141,7 +156,11 @@ public actor SiteAccounts {
     }
 
     private func read(_ site: AccountSite) throws -> StoredLogin? {
-        guard let data = try vault.read(site: site.rawValue) else { return nil }
+        try decode(site, data: vault.read(site: site.rawValue))
+    }
+
+    private func decode(_ site: AccountSite, data: Data?) throws -> StoredLogin? {
+        guard let data else { return nil }
         let record = try JSONDecoder().decode(StoredLogin.self, from: data)
         guard record.site == site else { throw CredentialVaultError.readFailed }
         return record
@@ -164,47 +183,36 @@ public actor SiteAccounts {
         return cookies
     }
 
+    // Keep decrypted records inside this actor. Every authorization still reads the vault afresh.
+    func snapshot() -> AccountSnapshot {
+        let state = lockState
+        guard state == .unlocked else { return AccountSnapshot(lockState: state, sites: [:]) }
+        guard let records = try? vault.readAll() else { return AccountSnapshot(lockState: .unavailable, sites: [:]) }
+        var sites = [AccountSite: AccountSummary]()
+        for site in AccountSite.allCases {
+            sites[site] = summary(site, data: records[site.rawValue])
+        }
+        return AccountSnapshot(lockState: state, sites: sites)
+    }
+
+    private func summary(_ site: AccountSite, data: Data?) -> AccountSummary {
+        if let failure = revocations.failure(site) { return AccountSummary(status: failure) }
+        do {
+            guard let login = try decode(site, data: data) else { return AccountSummary(status: .signedOut) }
+            guard let cookies = live(login), checked[site] != .expired else { return AccountSummary(status: .expired) }
+            let expiry = site.loginExpiry(in: cookies)
+            return AccountSummary(status: checked[site] ?? .pending, source: login.source, expiry: expiry,
+                                  expiresSoon: site == .bilibili && expiresSoon(expiry),
+                                  browserName: login.browserName,
+                                  lastRefresh: login.lastBrowserRead.map(Date.init(timeIntervalSince1970:)),
+                                  suspended: login.source == .chrome && login.browserRefreshSuspended == true)
+        } catch { return AccountSummary(status: .unavailable) }
+    }
+
     public func status(_ site: AccountSite) -> AccountStatus {
         guard protection == .available else { return .unavailable }
-        if let failure = revocations.failure(site) { return failure }
-        do {
-            guard let login = try read(site) else { return .signedOut }
-            guard live(login) != nil else { return .expired }
-            return checked[site] ?? .pending
-        } catch { return .unavailable }
-    }
-
-    /// The website can revoke access earlier. No local estimate for undated logins.
-    public func loginExpiry(_ site: AccountSite) -> Date? {
-        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
-              let login = try? read(site), let cookies = live(login) else { return nil }
-        return site.loginExpiry(in: cookies)
-    }
-
-    public func loginSource(_ site: AccountSite) -> LoginSource? {
-        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
-              let login = try? read(site), live(login) != nil else { return nil }
-        return login.source
-    }
-
-    public func lastBrowserRefresh(_ site: AccountSite) -> Date? {
-        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
-              let login = try? read(site), live(login) != nil,
-              let timestamp = login.lastBrowserRead else { return nil }
-        return Date(timeIntervalSince1970: timestamp)
-    }
-
-    public func browserName(_ site: AccountSite) -> String? {
-        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
-              let login = try? read(site), live(login) != nil else { return nil }
-        return login.browserName
-    }
-
-    public func isBrowserRefreshSuspended(_ site: AccountSite) -> Bool {
-        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
-              let login = try? read(site), live(login) != nil,
-              login.source == .chrome else { return false }
-        return login.browserRefreshSuspended == true
+        do { return summary(site, data: try vault.read(site: site.rawValue)).status }
+        catch { return .unavailable }
     }
 
     func prepareBrowserLogin(_ operation: AccountOperation) -> Bool {
@@ -220,10 +228,8 @@ public actor SiteAccounts {
         } catch { return false }
     }
 
-    public func bilibiliNeedsSoonWarning() -> Bool {
-        guard lockState == .unlocked, revocations.failure(.bilibili) == nil, checked[.bilibili] != .expired,
-              let login = try? read(.bilibili), let cookies = live(login),
-              let expiry = AccountSite.bilibili.loginExpiry(in: cookies) else { return false }
+    private func expiresSoon(_ date: Date?) -> Bool {
+        guard let expiry = date else { return false }
         let remaining = expiry.timeIntervalSince1970 - now()
         return remaining > 0 && remaining < Self.bilibiliSoonThreshold
     }
@@ -252,8 +258,8 @@ public actor SiteAccounts {
     func needsBilibiliRefresh() -> Bool {
         guard lockState == .unlocked, authTransport != nil,
               revocations.failure(.bilibili) == nil, checked[.bilibili] != .expired,
-              let login = try? read(.bilibili), live(login) != nil else { return false }
-        if bilibiliNeedsSoonWarning() { return true }
+              let login = try? read(.bilibili), let cookies = live(login) else { return false }
+        if expiresSoon(AccountSite.bilibili.loginExpiry(in: cookies)) { return true }
         let hasRefreshCapability = login.biliMeta?.refreshToken != nil
             || login.biliMeta?.tvRefreshToken != nil
             || login.source == .biliWeb

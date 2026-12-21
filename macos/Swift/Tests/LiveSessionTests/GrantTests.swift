@@ -132,3 +132,74 @@ extension WindowIntegrationTests {
         XCTAssertEqual(session.accountStates[.x], .signedOut)
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testResumeLosingEngineKeepsDisconnectNotice() async throws {
+        let s = try await launch(persistent: true)
+        let phrase = UUID().uuidString
+        try await s.accounts.create(passphrase: phrase, confirmation: phrase)
+        await s.refreshAccounts()
+        var task = DownloadTask(cardID: UUID(), title: "测试", formatID: "1", label: "测试",
+                                directory: work, directoryIdentity: DirectoryIdentity(device: 1, inode: 1))
+        task.status = .paused
+        task.accessSite = "douyin"
+        task.jobID = "fixture"
+        s.tasks = [task]
+        s.resume(task)
+        XCTAssertNotNil(s.preparingAttempts[task.id])
+        s.ready = false
+        s.notice = "已断开"
+        try await waitFor { s.preparingAttempts.isEmpty }
+        XCTAssertEqual(s.notice, "已断开")
+        s.ready = true
+    }
+}
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testCancellingResumeDoesNotDiscardRotatedSession() async throws {
+        let initial = try await launch(persistent: true)
+        await withCheckedContinuation { continuation in initial.shutdown { continuation.resume() } }
+        let transport = AccountMockTransport()
+        let session = try await connect(persistent: true, auth: transport)
+        let store = work.resolvingSymlinksInPath().appendingPathComponent("library.accounts")
+        let seed = SiteAccounts(directory: store, verify: { _, _ in .valid(identity: "123") })
+        let phrase = UUID().uuidString
+        try await seed.create(passphrase: phrase, confirmation: phrase)
+        let op = await seed.begin(.bilibili)
+        let saved = await seed.complete(try XCTUnwrap(op), cookies: [fixtureCookie("before")], source: .biliWeb)
+        XCTAssertEqual(saved, .saved)
+        await seed.lock()
+        session.useLogin = false // suppress background refresh
+        try await session.accounts.unlock(passphrase: phrase)
+        await session.refreshAccounts()
+        let started = expectation(description: "renewed at site")
+        let (events, release) = AsyncStream<Void>.makeStream()
+        transport.state.withLock {
+            $0.beforeRefreshReply = {
+                started.fulfill()
+                for await _ in events { break }
+            }
+            $0.biliRefreshHandler = { _, _, _ in
+                BilibiliRefreshResult(state: .valid, refreshed: true, refreshStatus: "ok", identity: "123",
+                                       name: nil, vip: false, vipLabel: nil, cookies: [fixtureCookie("after")], meta: nil)
+            }
+        }
+        var task = DownloadTask(cardID: UUID(), title: "测试", formatID: "1", label: "测试",
+                                directory: work, directoryIdentity: DirectoryIdentity(device: 1, inode: 1))
+        task.status = .paused
+        task.accessSite = "bilibili"
+        task.jobID = "fixture"
+        session.tasks = [task]
+        session.resume(task)
+        let attempt = try XCTUnwrap(session.preparingAttempts[task.id])
+        await fulfillment(of: [started], timeout: 3)
+        session.cancel(task)
+        release.finish()
+        await attempt.value
+        let grant = await session.accounts.authorization(.bilibili)
+        XCTAssertEqual(grant?.cookies.first?.value, "after")
+        XCTAssertFalse(session.tasks.contains { $0.status == .submitting })
+    }
+}

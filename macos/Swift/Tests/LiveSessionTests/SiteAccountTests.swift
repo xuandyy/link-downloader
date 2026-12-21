@@ -9,7 +9,11 @@ final class FixtureVault: CredentialVault, Sendable {
     let values = OSAllocatedUnfairLock(initialState: [String: Data]())
     let blocked = OSAllocatedUnfairLock(initialState: Set<String>())
 
-    func read(site: String) throws -> Data? { values.withLock { $0[site] } }
+    let reads = OSAllocatedUnfairLock(initialState: 0)
+    func readAll() throws -> [String: Data] {
+        reads.withLock { $0 += 1 }
+        return values.withLock { $0 }
+    }
 
     func save(_ data: Data, site: String) throws {
         if blocked.withLock({ $0.contains(site) }) { throw CredentialVaultError.writeFailed }
@@ -24,6 +28,7 @@ final class FixtureVault: CredentialVault, Sendable {
 
 final class AccountMockTransport: AuthTransport, Sendable {
     struct State {
+        var beforeRefreshReply: (@Sendable () async -> Void)?
         var biliRefreshHandler: (@Sendable ([SessionCookie], BilibiliLoginMeta?, Bool) -> BilibiliRefreshResult)?
         var browserReadHandler: (@Sendable (URL, [AccountSite], String?) -> BrowserReadResult)?
         var biliLogoutCalls: [[SessionCookie]] = []
@@ -47,6 +52,7 @@ final class AccountMockTransport: AuthTransport, Sendable {
             state.biliRefreshCount += 1
             return state.biliRefreshHandler
         }
+        await state.withLock { $0.beforeRefreshReply }?()
         if let handler {
             return handler(cookies, meta, force)
         }
@@ -261,19 +267,19 @@ extension SiteAccountTests {
         let reopened = SiteAccounts(vault: vault, verify: { _, _ in .offline })
         let offline = await reopened.recheck(.bilibili)
         XCTAssertEqual(offline, .unavailable)
-        let date = await reopened.loginExpiry(.bilibili)
+        let date = await reopened.snapshot().sites[.bilibili]?.expiry
         XCTAssertEqual(date?.timeIntervalSince1970, deadline)
         let expired = SiteAccounts(vault: vault, verify: { _, _ in .expired })
         let state = await expired.recheck(.bilibili)
         XCTAssertEqual(state, .expired)
-        let after = await expired.loginExpiry(.bilibili)
+        let after = await expired.snapshot().sites[.bilibili]?.expiry
         XCTAssertNil(after)
         let next = await accounts.begin(.bilibili)
         let empty = SessionCookie(name: "SESSDATA", value: "", domain: "bilibili.com", path: "/unused",
                                   secure: true, hostOnly: false, expires: deadline)
         let saved = await accounts.complete(try XCTUnwrap(next), cookies: [fixtureCookie("undated"), empty])
         XCTAssertEqual(saved, .saved)
-        let unknown = await accounts.loginExpiry(.bilibili)
+        let unknown = await accounts.snapshot().sites[.bilibili]?.expiry
         XCTAssertNil(unknown)
     }
 }
@@ -300,11 +306,11 @@ extension SiteAccountTests {
         let auth = await accounts.authorization(.bilibili)
         XCTAssertEqual(auth?.accountID, accountID)
         XCTAssertEqual(auth?.cookies.first?.value, "legacy-sess")
-        let source = await accounts.loginSource(.bilibili)
+        let source = await accounts.snapshot().sites[.bilibili]?.source
         XCTAssertNil(source)
-        let refresh = await accounts.lastBrowserRefresh(.bilibili)
+        let refresh = await accounts.snapshot().sites[.bilibili]?.lastRefresh
         XCTAssertNil(refresh)
-        let browser = await accounts.browserName(.bilibili)
+        let browser = await accounts.snapshot().sites[.bilibili]?.browserName
         XCTAssertNil(browser)
     }
 
@@ -353,7 +359,7 @@ extension SiteAccountTests {
         XCTAssertEqual(saved, .saved)
         let rawBefore = await accounts.authorization(.bilibili)
         let before = try XCTUnwrap(rawBefore)
-        let soonBefore = await accounts.bilibiliNeedsSoonWarning()
+        let soonBefore = await accounts.snapshot().sites[.bilibili]?.expiresSoon ?? false
         XCTAssertTrue(soonBefore)
 
         // Clicking recheck delegates to refreshBilibili when authTransport is present.
@@ -367,7 +373,7 @@ extension SiteAccountTests {
         XCTAssertEqual(after.cookies.first?.value, "rotated-sess")
         let meta = await accounts.bilibiliMeta()
         XCTAssertEqual(meta, newMeta)
-        let soonAfter = await accounts.bilibiliNeedsSoonWarning()
+        let soonAfter = await accounts.snapshot().sites[.bilibili]?.expiresSoon ?? false
         XCTAssertFalse(soonAfter)
     }
 
@@ -467,7 +473,7 @@ extension SiteAccountTests {
         let rawPreserved = await accounts.authorization(.douyin)
         let preserved = try XCTUnwrap(rawPreserved)
         XCTAssertEqual(preserved.cookies.first?.value, "douyin-v1")
-        let lastRefresh = await accounts.lastBrowserRefresh(.douyin)
+        let lastRefresh = await accounts.snapshot().sites[.douyin]?.lastRefresh
         XCTAssertEqual(lastRefresh?.timeIntervalSince1970, 1_700_000_000 + 20 * 60 + 1)
 
         // Another 20m 01s -> returns fresh cookies -> saves, preserves accountID, revokes old grant!
@@ -635,7 +641,7 @@ extension SiteAccountTests {
         XCTAssertEqual(savedA, .saved)
         let rawGrantA = await accounts.authorization(.douyin)
         let grantA = try XCTUnwrap(rawGrantA)
-        let initiallySuspended = await accounts.isBrowserRefreshSuspended(.douyin)
+        let initiallySuspended = await accounts.snapshot().sites[.douyin]?.suspended ?? false
         XCTAssertFalse(initiallySuspended)
 
         // Start a Chrome re-login (e.g. user logs into Account B in Chrome) then Cancel.
@@ -652,7 +658,7 @@ extension SiteAccountTests {
         await relogin.cancel()
         XCTAssertEqual(relogin.state, .closed)
 
-        let suspendedAfterCancel = await accounts.isBrowserRefreshSuspended(.douyin)
+        let suspendedAfterCancel = await accounts.snapshot().sites[.douyin]?.suspended ?? false
         XCTAssertTrue(suspendedAfterCancel)
 
         // Even 25 minutes later (and even with force=true), silent refresh must skip Douyin and keep Account A!
@@ -685,7 +691,7 @@ extension SiteAccountTests {
             auth: transport,
             now: { clock.withLock { $0 } }
         )
-        let reopenedSuspended = await reopened.isBrowserRefreshSuspended(.douyin)
+        let reopenedSuspended = await reopened.snapshot().sites[.douyin]?.suspended ?? false
         XCTAssertTrue(reopenedSuspended)
 
         // Explicit confirmation via WebLogin clears suspension and resumes silent refresh.
@@ -700,7 +706,7 @@ extension SiteAccountTests {
         await confirmRelogin.start()
         let changeB = await confirmRelogin.confirm()
         XCTAssertEqual(changeB, .saved)
-        let suspendedAfterConfirm = await accounts.isBrowserRefreshSuspended(.douyin)
+        let suspendedAfterConfirm = await accounts.snapshot().sites[.douyin]?.suspended ?? false
         XCTAssertFalse(suspendedAfterConfirm)
 
         clock.withLock { $0 = 1_700_000_000 + 50 * 60 }
@@ -889,5 +895,29 @@ extension SiteAccountTests {
         let rawAfter = await accounts.authorization(.bilibili)
         let after = try XCTUnwrap(rawAfter)
         XCTAssertEqual(after.cookies.first?.value, "new-qr-sess")
+    }
+}
+
+extension SiteAccountTests {
+    func testDisplaySnapshotReadsOnceAndIsolatesCorruptSite() async throws {
+        let vault = FixtureVault()
+        let accounts = SiteAccounts(vault: vault, verify: { _, _ in .unsupported })
+        let op = await accounts.begin(.douyin)
+        let value = fixtureCookie("fictional", name: "sessionid", domain: "douyin.com")
+        let saved = await accounts.complete(try XCTUnwrap(op), cookies: [value], source: .chrome,
+                                            browserName: "Edge", browserReadAt: 100)
+        XCTAssertEqual(saved, .saved)
+        vault.values.withLock { $0["x"] = Data([0]) }
+        vault.reads.withLock { $0 = 0 }
+        let info = await accounts.snapshot()
+        XCTAssertEqual(vault.reads.withLock { $0 }, 1)
+        XCTAssertEqual(info.sites[.douyin]?.status, .pending)
+        XCTAssertEqual(info.sites[.douyin]?.browserName, "Edge")
+        XCTAssertEqual(info.sites[.x]?.status, .unavailable)
+        XCTAssertEqual(info.sites[.bilibili]?.status, .signedOut)
+        vault.available.withLock { $0 = false }
+        let locked = await accounts.snapshot()
+        XCTAssertTrue(locked.sites.isEmpty)
+        XCTAssertEqual(vault.reads.withLock { $0 }, 1)
     }
 }

@@ -200,7 +200,9 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     alert.informativeText = issue
                     alert.addButton(withTitle: "返回窗口")
                     if self.session.ready { alert.addButton(withTitle: "重试保存并退出") }
-                    if alert.runModal() == .alertSecondButtonReturn { sender.terminate(nil) }
+                    alert.beginSheetModal(for: self.window) { response in
+                        if response == .alertSecondButtonReturn { sender.terminate(nil) }
+                    }
                 }
             }
         }, terminate: { DispatchQueue.main.async { sender.terminate(nil) } })

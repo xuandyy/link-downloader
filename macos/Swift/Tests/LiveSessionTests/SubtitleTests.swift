@@ -31,12 +31,21 @@ extension WindowIntegrationTests {
         try await waitFor { shown != nil }
         XCTAssertEqual(shown?.path, file.path)
         shown = nil
+        var revealed = Set<URL>()
+        next.presentFile = { url, reveal in if reveal { revealed.insert(url) }; return true }
+        next.open(row, reveal: true)
+        next.revealSubtitle(saved, for: row)
+        try await waitFor { next.checkingFiles.isEmpty }
+        XCTAssertEqual(revealed, [file, video])
+        next.presentFile = { url, reveal in if reveal { shown = url }; return true }
         try Data("edited".utf8).write(to: file, options: .atomic)
         next.revealSubtitle(saved, for: row)
         XCTAssertNil(shown)
         XCTAssertTrue(next.notice.contains("替换"))
+        next.open(row, reveal: true)
         next.clearHistory()
         try await waitFor { !next.historyBusy }
+        XCTAssertNil(shown)
         XCTAssertEqual(try Data(contentsOf: file), Data("edited".utf8))
         XCTAssertTrue(FileManager.default.fileExists(atPath: video.path))
     }

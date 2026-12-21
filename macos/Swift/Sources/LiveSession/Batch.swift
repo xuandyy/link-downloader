@@ -8,7 +8,12 @@ public struct DownloadBatch {
     fileprivate var reasons = Set<String>()
     private var unknown = 0
 
+    // Cards can be cleared before the engine acknowledges all submissions.
+    private var hidden = false
+    mutating func hideSummary() { hidden = true }
+
     var summary: String {
+        guard !hidden else { return "" }
         var text = "已加入 \(accepted) 项，跳过 \(skipped) 项，未受理 \(rejected) 项。"
         if !pending.isEmpty { text += "等待受理 \(pending.count) 项。" }
         if unknown > 0 { text += "\(unknown) 项未确认，请核对保存目录。" }

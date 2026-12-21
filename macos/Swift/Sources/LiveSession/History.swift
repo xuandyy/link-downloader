@@ -35,7 +35,10 @@ extension WindowSession {
     }
 
     private func cancelHistoryChecks() {
-        for item in history { checkingFiles.removeValue(forKey: item.id)?.cancel() }
+        let rows = Set(history.map(\.id))
+        for key in checkingFiles.keys where rows.contains(key.task) {
+            checkingFiles.removeValue(forKey: key)?.cancel()
+        }
     }
 
     private func sendHistory(_ method: String, _ fields: [String: Any], action: HistoryAction) {

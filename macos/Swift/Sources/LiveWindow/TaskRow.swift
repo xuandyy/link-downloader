@@ -195,10 +195,10 @@ struct TaskRow: View {
                 }.disabled(!session.ready || (task.needsSource && source.isEmpty))
             }
             if task.canPause {
-                Button("暂停") { session.pause(task) }
+                Button("暂停") { session.pause(task) }.disabled(!session.ready)
             }
             Button("取消") { session.cancel(task) }
-                .buttonStyle(DownloadButtonStyle())
+                .disabled(!session.ready)
                 .accessibilityLabel("取消" + task.title + " " + task.label)
         } else if task.status == .delivered || task.status == .incomplete {
             Button("在 Finder 中显示") { session.open(task, reveal: true) }
@@ -206,10 +206,11 @@ struct TaskRow: View {
         } else if task.canRetry {
             Button("换目录重试…") {
                 chooseFolder(retry: true) { session.retry(task, directory: $0) }
-            }
+            }.disabled(!session.ready)
             Button("重试") { session.retry(task) }
                 .buttonStyle(DownloadButtonStyle())
                 .help("按原格式和原目录重试")
+                .disabled(!session.ready)
         }
     }
 }

@@ -68,22 +68,15 @@ private final class StubQRTransport: AuthTransport, Sendable {
 
 @MainActor
 final class LoginCodeTests: XCTestCase {
-    private func response(_ url: String) throws -> Data {
-        try JSONSerialization.data(withJSONObject: [
-            "code": 0, "data": ["qrcode_key": "fixture_01", "url": url]
-        ])
-    }
-
     func testAccountScanPageShowsCodeAndPollsMatchingChallenge() async throws {
         let url = "https://account.bilibili.com/h5/account-h5/auth/scan-web" +
             "?navhide=1&qrcode_key=fixture_01&from=main-fe-header"
-        let data = try response(url)
-        let challenge = try LoginService.challenge(from: data)
+        let challenge = try LoginService.validateChallenge(key: "fixture_01", payload: url, mode: .web)
         XCTAssertEqual(challenge.payload, url)
         let accounts = SiteAccounts(vault: FixtureVault(), verify: { _, _ in .unsupported })
         weak var displayed: LoginCode?
         var polled = false
-        let flow = LoginCode(accounts: accounts, generate: { try LoginService.challenge(from: data) },
+        let flow = LoginCode(accounts: accounts, generate: { challenge },
                              poll: { key in
             polled = true
             XCTAssertEqual(key, "fixture_01")
@@ -104,7 +97,7 @@ final class LoginCodeTests: XCTestCase {
         let query = "?qrcode_key=fixture_01"
         let page = "https://" + host + route
         let legacy = "https://passport.bilibili.com/scan" + query
-        XCTAssertEqual(try LoginService.challenge(from: response(legacy)).payload, legacy)
+        XCTAssertEqual(try LoginService.validateChallenge(key: "fixture_01", payload: legacy, mode: .web).payload, legacy)
         let rejected = [
             "http://" + host + route + query, "https://" + host + ".invalid" + route + query,
             "https://name@" + host + route + query, "https://" + host + ":443" + route + query,
@@ -114,7 +107,7 @@ final class LoginCodeTests: XCTestCase {
             legacy + "&qrcode_key=other"
         ]
         for (index, invalid) in rejected.enumerated() {
-            XCTAssertThrowsError(try LoginService.challenge(from: response(invalid)), "case \(index)")
+            XCTAssertThrowsError(try LoginService.validateChallenge(key: "fixture_01", payload: invalid, mode: .web), "case \(index)")
         }
     }
 
@@ -147,8 +140,8 @@ final class LoginCodeTests: XCTestCase {
     func testRejectedChallengeStopsBeforePollingOrSaving() async throws {
         let store = FixtureVault()
         let accounts = SiteAccounts(vault: store, verify: { _, _ in .unsupported })
-        let data = try response("https://account.bilibili.com/unexpected?qrcode_key=fixture_01")
-        let flow = LoginCode(accounts: accounts, generate: { try LoginService.challenge(from: data) },
+        let challenge = LoginChallenge(key: "fixture_01", payload: "https://account.bilibili.com/unexpected?qrcode_key=fixture_01")
+        let flow = LoginCode(accounts: accounts, generate: { challenge },
                              poll: { _ in XCTFail("unexpected poll"); return .expired }, pause: {})
         await flow.start().value
         XCTAssertEqual(flow.phase, .requestFailed)
@@ -156,11 +149,21 @@ final class LoginCodeTests: XCTestCase {
         XCTAssertTrue(store.values.withLock { $0.isEmpty })
     }
 
+    func testUntrustedQRFromSessionCannotReachDisplay() async {
+        let accounts = SiteAccounts(vault: FixtureVault(), verify: { _, _ in .unsupported })
+        let flow = LoginCode(accounts: accounts, generate: {
+            LoginChallenge(key: "fixture_01", payload: "https://example.invalid/?qrcode_key=fixture_01")
+        }, poll: { _ in XCTFail("invalid QR polled"); return .expired }, pause: {})
+        await flow.start().value
+        XCTAssertEqual(flow.phase, .requestFailed)
+        XCTAssertNil(flow.image)
+    }
+
     func testConfirmedCodeSavesOnlyAfterScan() async throws {
         let store = FixtureVault()
         let accounts = SiteAccounts(vault: store, verify: { _, _ in .valid(identity: "fixture") })
         var polls = 0
-        let flow = LoginCode(accounts: accounts, generate: { LoginChallenge(key: "test", payload: "TEST") },
+        let flow = LoginCode(accounts: accounts, generate: { fixtureCode },
                              poll: { _ in
             polls += 1
             return polls == 1 ? .scanned : .confirmed([fixtureCookie("fictional")])
@@ -178,7 +181,7 @@ final class LoginCodeTests: XCTestCase {
         let store = FixtureVault()
         let accounts = SiteAccounts(vault: store, verify: { _, _ in .valid(identity: "fixture") })
         var now: Duration = .zero
-        let flow = LoginCode(accounts: accounts, generate: { LoginChallenge(key: "test", payload: "TEST") },
+        let flow = LoginCode(accounts: accounts, generate: { fixtureCode },
                              poll: { _ in XCTFail("poll after deadline"); return .waiting },
                              pause: { now += .seconds(180) }, now: { now })
         await flow.start().value
@@ -186,7 +189,7 @@ final class LoginCodeTests: XCTestCase {
         XCTAssertNil(flow.image)
         var blocked: CheckedContinuation<LoginPoll, Never>?
         let pending = expectation(description: "poll pending")
-        let other = LoginCode(accounts: accounts, generate: { LoginChallenge(key: "other", payload: "TEST") },
+        let other = LoginCode(accounts: accounts, generate: { fixtureCode },
                               poll: { _ in await withCheckedContinuation { blocked = $0; pending.fulfill() } },
                               pause: {})
         let attempt = other.start()
@@ -242,7 +245,7 @@ final class LoginCodeTests: XCTestCase {
         let session = try XCTUnwrap(transport.sessions.withLock { $0.first?.1 })
         let seedNames = Set(session.state.withLock { $0.receivedSeed.map(\.name) })
         XCTAssertEqual(seedNames, ["buvid3", "buvid4"])
-        let source = await accounts.loginSource(.bilibili)
+        let source = await accounts.snapshot().sites[.bilibili]?.source
         XCTAssertEqual(source, .biliTv)
         let savedMeta = await accounts.bilibiliMeta()
         XCTAssertEqual(savedMeta, tvMeta)
@@ -273,9 +276,35 @@ final class LoginCodeTests: XCTestCase {
         await flow.start().value
         XCTAssertEqual(flow.phase, .saved)
         XCTAssertEqual(flow.mode, .web)
-        let source = await accounts.loginSource(.bilibili)
+        let source = await accounts.snapshot().sites[.bilibili]?.source
         XCTAssertEqual(source, .biliWeb)
         let savedMeta = await accounts.bilibiliMeta()
         XCTAssertEqual(savedMeta, webMeta)
+    }
+}
+
+let fixtureCode = LoginChallenge(key: "fixture_01", payload: "https://passport.bilibili.com/scan?qrcode_key=fixture_01")
+
+@MainActor
+private final class ScriptedQR: BilibiliQRSession {
+    let challenge: LoginChallenge
+    let next: (String) async throws -> LoginPoll
+
+    init(_ challenge: LoginChallenge, next: @escaping (String) async throws -> LoginPoll) {
+        self.challenge = challenge
+        self.next = next
+    }
+
+    func generate(existingCookies: [SessionCookie]) async throws -> LoginChallenge { challenge }
+    func poll() async throws -> LoginPoll { try await next(challenge.key) }
+    func cancel() async {}
+}
+
+extension LoginCode {
+    convenience init(accounts: SiteAccounts, generate: @escaping () -> LoginChallenge,
+                     poll: @escaping (String) async throws -> LoginPoll,
+                     pause: @escaping () async throws -> Void, now: (() -> Duration)? = nil) {
+        self.init(accounts: accounts, mode: .web, makeSession: { ScriptedQR(generate(), next: poll) },
+                  pause: pause, now: now)
     }
 }

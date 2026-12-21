@@ -183,7 +183,8 @@ public final class WebLogin: ObservableObject {
     private func startWatching() {
         watcher?.cancel()
         watcher = Task { [weak self] in
-            var sawWindow = false
+            var visiblePIDs: [Int32] = []
+            var polls = 0
             while !Task.isCancelled {
                 guard let self, self.state == .waitingForBrowser else { return }
                 do {
@@ -192,15 +193,40 @@ public final class WebLogin: ObservableObject {
                     return
                 }
                 guard !Task.isCancelled, self.state == .waitingForBrowser else { return }
-                let status = await self.auth.browserStatus(profileRoot: self.profileRoot, browser: self.browserName)
-                guard !Task.isCancelled, self.state == .waitingForBrowser else { return }
-                let visible = status.running && self.auth.hasVisibleWindow(pids: status.pids)
-                if visible {
-                    sawWindow = true
-                }
-                if !status.running || (sawWindow && !visible) {
+                do {
+                    // Recheck the profile on disappearance and every ~12 s in case a PID
+                    // is reused. Cached PIDs alone can never authorize closing or reading.
+                    polls += 1
+                    if !visiblePIDs.isEmpty, !polls.isMultiple(of: 15), try self.auth.hasVisibleWindow(pids: visiblePIDs) {
+                        if !self.detail.isEmpty { self.detail = "" }
+                        continue
+                    }
+                    let status = try await self.auth.browserStatus(profileRoot: self.profileRoot, browser: self.browserName)
+                    guard !Task.isCancelled, self.state == .waitingForBrowser else { return }
+                    if !status.running && visiblePIDs.isEmpty {
+                        // Allow ~4 s for Chromium to hand off to its main process. A failed
+                        // launch must not silently import a previous browser session.
+                        if polls < 5 { continue }
+                        self.detail = "未检测到登录窗口。若已完成登录，请点「我已登录，读取保存」，否则请点「重新打开」。"
+                        return
+                    }
+                    if status.running {
+                        // A replacement process may not have created its first window yet.
+                        if !visiblePIDs.contains(where: status.pids.contains) { visiblePIDs = [] }
+                        let visible = try self.auth.hasVisibleWindow(pids: status.pids)
+                        if visible { visiblePIDs = status.pids }
+                        if visible || visiblePIDs.isEmpty {
+                            if !self.detail.isEmpty { self.detail = "" }
+                            continue
+                        }
+                    }
                     _ = await self.finishAndExtract()
                     return
+                } catch {
+                    guard !Task.isCancelled, self.state == .waitingForBrowser else { return }
+                    if self.detail.isEmpty {
+                        self.detail = "暂时无法确认窗口状态，正在重试。已完成登录时可点「我已登录，读取保存」。"
+                    }
                 }
             }
         }
@@ -236,7 +262,7 @@ public final class WebLogin: ObservableObject {
 
             guard result.ok else {
                 self.detail = result.message ?? "未能读取浏览器登录信息。请点击「重新打开」重试，或改用手动导入。"
-                self.state = .waitingForBrowser
+                self.state = .failed
                 self.outcome = .invalid
                 return .invalid
             }
@@ -246,7 +272,7 @@ public final class WebLogin: ObservableObject {
                 && cookies.contains(where: { $0.name == self.site.requiredCookie && !$0.value.isEmpty })
             guard loggedIn else {
                 self.detail = "尚未检测到有效登录。请点「重新打开」继续登录，或改用手动导入。"
-                self.state = .waitingForBrowser
+                self.state = .failed
                 self.outcome = .invalid
                 return .invalid
             }

@@ -6,7 +6,6 @@ struct SiteLoginView: View {
     @StateObject private var login: WebLogin
     @State private var finished = false
     @State private var confirming = false
-    @State private var needsLogin = false
     private let title: String
     private let done: (AccountChange?) -> Void
 
@@ -20,7 +19,7 @@ struct SiteLoginView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("使用 \(login.browserName) 登录\(title)")
                 .font(.title2.weight(.semibold))
-            Text("将使用本应用专属的独立配置目录打开 \(login.browserName)，不影响你日常浏览器账号。登录完成后直接关闭该浏览器窗口，或点击下方「我已登录，读取保存」。")
+            Text("网页登录使用本应用专属的浏览器配置，不影响你日常使用的浏览器账号。")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
@@ -38,9 +37,6 @@ struct SiteLoginView: View {
             if change == .saved {
                 finished = true
                 done(.saved)
-            } else if change == .invalid && login.state == .waitingForBrowser {
-                needsLogin = true
-                confirming = false
             } else {
                 confirming = false
             }
@@ -57,10 +53,12 @@ struct SiteLoginView: View {
             }
         case .waitingForBrowser:
             VStack(alignment: .leading, spacing: 8) {
-                Label("请在打开的 \(login.browserName) 窗口中完成登录…", systemImage: "globe")
+                Label(login.detail.isEmpty ? "请在 \(login.browserName) 中完成登录" : "等待确认登录", systemImage: "globe")
                     .font(.headline)
-                if needsLogin || !login.detail.isEmpty {
-                    Text(login.detail.isEmpty ? "尚未检测到有效登录。请点「重新打开」继续登录，或改用手动导入。" : login.detail)
+                if login.detail.isEmpty {
+                    Text("完成后关闭该浏览器窗口，或点「我已登录，读取保存」。")
+                } else {
+                    Text(login.detail)
                         .foregroundStyle(.orange)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
@@ -96,32 +94,23 @@ struct SiteLoginView: View {
 
     @ViewBuilder private var footerButtons: some View {
         HStack {
-            if login.state == .waitingForBrowser || login.state == .failed {
-                Button("重新打开") {
-                    needsLogin = false
-                    confirming = false
-                    Task { await login.reopen() }
-                }
-                .disabled(confirming || finished)
+            if login.state == .waitingForBrowser {
+                reopenButton
             }
             Spacer()
             Button(login.state == .browserNotFound || login.state == .failed ? "关闭" : "取消") {
                 cancel()
             }
             .keyboardShortcut(.cancelAction)
-            if login.state == .waitingForBrowser {
+            if login.state == .failed {
+                reopenButton.buttonStyle(.borderedProminent)
+            } else if login.state == .waitingForBrowser {
                 Button("我已登录，读取保存") {
                     guard login.state == .waitingForBrowser, !confirming, !finished else { return }
-                    needsLogin = false
                     confirming = true
                     Task {
                         let result = await login.confirm()
                         guard !finished else { return }
-                        if result == .invalid && login.state == .waitingForBrowser {
-                            needsLogin = true
-                            confirming = false
-                            return
-                        }
                         if result == .saved {
                             finished = true
                             done(.saved)
@@ -134,6 +123,11 @@ struct SiteLoginView: View {
                 .disabled(confirming || finished)
             }
         }
+    }
+
+    private var reopenButton: some View {
+        Button("重新打开") { Task { await login.reopen() } }
+            .disabled(confirming || finished)
     }
 
     private func cancel() {

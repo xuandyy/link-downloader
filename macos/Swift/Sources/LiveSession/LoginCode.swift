@@ -17,9 +17,7 @@ public final class LoginCode: ObservableObject {
     @Published public private(set) var phase = Phase.requesting
     @Published public private(set) var image: CGImage?
     private let accounts: SiteAccounts
-    private let auth: (any AuthTransport)?
-    private let generate: (() async throws -> LoginChallenge)?
-    private let poll: ((String) async throws -> LoginPoll)?
+    private let makeSession: () -> (any BilibiliQRSession)?
     private let pause: () async throws -> Void
     private let now: () -> Duration
     private var worker: Task<Void, Never>?
@@ -30,41 +28,25 @@ public final class LoginCode: ObservableObject {
         self.init(accounts: accounts, mode: mode, auth: accounts.authTransport)
     }
 
-    init(
+    convenience init(
         accounts: SiteAccounts,
-        mode: BilibiliLoginMode = .tv,
+        mode: BilibiliLoginMode,
         auth: (any AuthTransport)?,
-        pause: @escaping () async throws -> Void = { try await Task.sleep(for: .seconds(2)) },
-        now: (() -> Duration)? = nil
+        pause: @escaping () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
     ) {
-        self.accounts = accounts
-        self.mode = mode
-        self.auth = auth
-        if auth == nil && mode == .web {
-            self.generate = LoginService.generate
-            self.poll = LoginService.poll
-        } else {
-            self.generate = nil
-            self.poll = nil
-        }
-        self.pause = pause
-        let start = ContinuousClock.now
-        self.now = now ?? { ContinuousClock.now - start }
+        self.init(accounts: accounts, mode: mode, makeSession: { auth?.startBilibiliQR(mode: mode) }, pause: pause)
     }
 
     init(
         accounts: SiteAccounts,
-        mode: BilibiliLoginMode = .web,
-        generate: @escaping () async throws -> LoginChallenge,
-        poll: @escaping (String) async throws -> LoginPoll,
-        pause: @escaping () async throws -> Void = { try await Task.sleep(for: .seconds(2)) },
+        mode: BilibiliLoginMode,
+        makeSession: @escaping () -> (any BilibiliQRSession)?,
+        pause: @escaping () async throws -> Void,
         now: (() -> Duration)? = nil
     ) {
         self.accounts = accounts
         self.mode = mode
-        self.auth = nil
-        self.generate = generate
-        self.poll = poll
+        self.makeSession = makeSession
         self.pause = pause
         let start = ContinuousClock.now
         self.now = now ?? { ContinuousClock.now - start }
@@ -107,29 +89,17 @@ public final class LoginCode: ObservableObject {
     }
 
     private func run(_ op: AccountOperation) async -> Phase {
-        var session: (any BilibiliQRSession)?
+        guard let session = makeSession() else { return .requestFailed }
+        activeSession = session
         defer {
-            if let session {
-                if activeSession as AnyObject? === session as AnyObject? {
-                    activeSession = nil
-                }
-                Task { await session.cancel() }
-            }
+            if activeSession as AnyObject? === session as AnyObject { activeSession = nil }
+            Task { await session.cancel() }
         }
         do {
-            let challenge: LoginChallenge
-            if let auth {
-                let qr = auth.startBilibiliQR(mode: mode)
-                session = qr
-                activeSession = qr
-                let seed = await accounts.storedCookiesForQRSeed(.bilibili)
-                let raw = try await qr.generate(existingCookies: seed)
-                challenge = try LoginService.validateChallenge(key: raw.key, payload: raw.payload, mode: mode)
-            } else if let generate {
-                challenge = try await generate()
-            } else {
-                return .requestFailed
-            }
+            let seed = await accounts.storedCookiesForQRSeed(.bilibili)
+            try Task.checkCancellation()
+            let raw = try await session.generate(existingCookies: seed)
+            let challenge = try LoginService.validateChallenge(key: raw.key, payload: raw.payload, mode: mode)
             try Task.checkCancellation()
             let deadline = now() + .seconds(180)
             guard let filter = CIFilter(name: "CIQRCodeGenerator", parameters: [
@@ -142,14 +112,7 @@ public final class LoginCode: ObservableObject {
                 try await pause()
                 try Task.checkCancellation()
                 guard now() < deadline else { return .expired }
-                let progress: LoginPoll
-                if let session {
-                    progress = try await session.poll()
-                } else if let poll {
-                    progress = try await poll(challenge.key)
-                } else {
-                    return .failed
-                }
+                let progress = try await session.poll()
                 try Task.checkCancellation()
                 guard now() < deadline else { return .expired }
                 switch progress {

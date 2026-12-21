@@ -39,7 +39,7 @@ extension WindowIntegrationTests {
         let passphrase = UUID().uuidString
         try await accounts.create(passphrase: passphrase, confirmation: passphrase)
         var polls = 0
-        let scan = LoginCode(accounts: accounts, generate: { LoginChallenge(key: "sample", payload: "TEST") },
+        let scan = LoginCode(accounts: accounts, generate: { fixtureCode },
                              poll: { _ in
             polls += 1
             return polls == 1 ? .scanned : .confirmed([

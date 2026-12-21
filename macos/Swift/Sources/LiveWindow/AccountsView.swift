@@ -40,7 +40,8 @@ private struct ActiveWebLogin: Identifiable {
 struct AccountsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var session: WindowSession
-    @State private var state = VaultLockState.unavailable
+    private var state: VaultLockState { session.accountSnapshot.lockState }
+    @FocusState private var phraseFocused: Bool
     @State private var phrase = ""
     @State private var confirmation = ""
     @State private var message = ""
@@ -48,12 +49,6 @@ struct AccountsView: View {
     @State private var reset = false
     @State private var preview: CookiePreview?
     @State private var selected = Set<AccountSite>()
-    @State private var biliExpiry: Date?
-    @State private var biliSoon = false
-    @State private var sources: [AccountSite: LoginSource] = [:]
-    @State private var browserNames: [AccountSite: String] = [:]
-    @State private var browserRefreshes: [AccountSite: Date] = [:]
-    @State private var browserSuspended: [AccountSite: Bool] = [:]
     @State private var code: LoginCode?
     @State private var activeWebLogin: ActiveWebLogin?
     private var accounts: SiteAccounts { session.accounts }
@@ -97,7 +92,7 @@ struct AccountsView: View {
         .sheet(item: $activeWebLogin) { active in
             SiteLoginView(login: active.login, site: active.site) { change in
                 activeWebLogin = nil
-                message = change == nil ? "已取消，原登录不变。可点清除按钮移除独立浏览器中的本站登录。" :
+                message = change == nil ? "已取消，保留原登录。若自动刷新已暂停，重新确认网页登录即可恢复。" :
                     change == .saved ? "已保存，请查看当前状态。" : "未保存，请重试或手动导入。"
                 Task { await refresh() }
             }
@@ -137,6 +132,8 @@ struct AccountsView: View {
                 Text("资料已改变或损坏。请保留原文件并先核对，不会自动覆盖。")
             } else {
                 SecureField("专用口令", text: $phrase)
+                    .focused($phraseFocused)
+                    .onAppear { phraseFocused = true }
                 if state == .empty {
                     SecureField("再次输入专用口令", text: $confirmation)
                     Text("至少 12 个字符，建议用一段独有的长短语。请勿使用网站密码。").font(.callout)
@@ -164,9 +161,12 @@ struct AccountsView: View {
     }
 
     private func row(_ site: AccountSite) -> some View {
-        let status = session.accountStates[site] ?? .signedOut
+        let info = session.accountSnapshot.sites[site]
+        let status = info?.status ?? .signedOut
+        let biliExpiry = info?.expiry
+        let biliSoon = info?.expiresSoon == true
         let retry = status == .clearFailed || status == .clearUnrecorded
-        let source = sources[site]
+        let source = info?.source
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(site.title).font(.headline)
@@ -185,13 +185,13 @@ struct AccountsView: View {
                     }
                 } else if site != .bilibili && (status == .valid || status == .pending || status == .unavailable) && !retry {
                     if source == .chrome {
-                        let name = browserNames[site] ?? "Chrome"
-                        if browserSuspended[site] == true {
+                        let name = info?.browserName ?? "Chrome"
+                        if info?.suspended == true {
                             Text("\(name) 登录 · 已暂停自动刷新，重新确认网页登录后恢复")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         } else {
-                            let refreshText = browserRefreshes[site].map {
+                            let refreshText = info?.lastRefresh.map {
                                 " · 上次刷新 " + $0.formatted(date: .omitted, time: .shortened)
                             } ?? ""
                             Text("\(name) 登录 · 每 20 分钟自动刷新\(refreshText)")
@@ -215,6 +215,7 @@ struct AccountsView: View {
                         } else if checked == .clearFailed {
                             message = "登录状态已改变，原资料已停用。请重试清除后重新登录。"
                         } else if checked == .pending { message = "本站暂不支持在线核实，解析时按实际权限判断。" }
+                        else { message = "\(site.title)复查结果为\(checked.label(for: site))" }
                     }
                 }
             }
@@ -340,33 +341,7 @@ struct AccountsView: View {
     }
 
     private func refresh() async {
-        state = await accounts.lockState
         await session.refreshAccounts()
-        if state == .unlocked {
-            biliExpiry = await accounts.loginExpiry(.bilibili)
-            biliSoon = await accounts.bilibiliNeedsSoonWarning()
-            var newSources: [AccountSite: LoginSource] = [:]
-            var newBrowsers: [AccountSite: String] = [:]
-            var newRefreshes: [AccountSite: Date] = [:]
-            var newSuspended: [AccountSite: Bool] = [:]
-            for site in AccountSite.allCases {
-                newSources[site] = await accounts.loginSource(site)
-                newBrowsers[site] = await accounts.browserName(site)
-                newRefreshes[site] = await accounts.lastBrowserRefresh(site)
-                newSuspended[site] = await accounts.isBrowserRefreshSuspended(site)
-            }
-            sources = newSources
-            browserNames = newBrowsers
-            browserRefreshes = newRefreshes
-            browserSuspended = newSuspended
-        } else {
-            biliExpiry = nil
-            biliSoon = false
-            sources.removeAll()
-            browserNames.removeAll()
-            browserRefreshes.removeAll()
-            browserSuspended.removeAll()
-        }
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {

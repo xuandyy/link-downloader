@@ -21,9 +21,13 @@ public enum CredentialVaultError: Error, Equatable {
 
 protocol CredentialVault: Sendable {
     var protection: CredentialProtection { get }
-    func read(site: String) throws -> Data?
+    func readAll() throws -> [String: Data]
     func save(_ data: Data, site: String) throws
     func clear(site: String) throws
+}
+
+extension CredentialVault {
+    func read(site: String) throws -> Data? { try readAll()[site] }
 }
 
 final class PassphraseVault: CredentialVault {
@@ -94,8 +98,8 @@ final class PassphraseVault: CredentialVault {
         }
     }
 
-    func read(site: String) throws -> Data? {
-        try session.withLock { try records($0)[site] }
+    func readAll() throws -> [String: Data] {
+        try session.withLock { try records($0) }
     }
 
     func save(_ data: Data, site: String) throws { try update(site, data) }

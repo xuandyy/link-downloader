@@ -10,7 +10,7 @@ private final class LoginVault: CredentialVault, Sendable {
     init(_ protection: CredentialProtection = .available) { self.protection = protection }
     let values = OSAllocatedUnfairLock(initialState: [String: Data]())
 
-    func read(site: String) throws -> Data? { values.withLock { $0[site] } }
+    func readAll() throws -> [String: Data] { values.withLock { $0 } }
     func save(_ data: Data, site: String) throws { values.withLock { $0[site] = data } }
     func clear(site: String) throws { values.withLock { $0[site] = nil } }
 }
@@ -21,10 +21,13 @@ private final class MockChromeTransport: AuthTransport, Sendable {
         var openResult = BrowserOpenResult(ok: true, browser: "Chrome", pid: 4321)
         var running = true
         var pids: [Int32] = [4321]
-        var visibleWindows: [Bool] = [true]
+        var visibleWindows: [Bool?] = [true]
+        var checkedPIDs: [[Int32]] = []
+        var failStatus = false
         var readResult = BrowserReadResult(ok: true, browser: "Chrome", sites: [:], hasLogin: [:])
         var readHandler: (@Sendable (URL, [AccountSite], String?) async -> BrowserReadResult)?
         var openedSites: [AccountSite] = []
+        var statusCount = 0
         var closeCount = 0
         var readCount = 0
     }
@@ -55,8 +58,12 @@ private final class MockChromeTransport: AuthTransport, Sendable {
         }
     }
 
-    func browserStatus(profileRoot: URL, browser: String?) async -> (running: Bool, pids: [Int32]) {
-        state.withLock { ($0.running, $0.pids) }
+    func browserStatus(profileRoot: URL, browser: String?) async throws -> (running: Bool, pids: [Int32]) {
+        try state.withLock {
+            $0.statusCount += 1
+            if $0.failStatus { throw AuthBridgeError.commandFailed }
+            return ($0.running, $0.pids)
+        }
     }
 
     func closeBrowser(profileRoot: URL, browser: String?) async -> Bool {
@@ -81,11 +88,13 @@ private final class MockChromeTransport: AuthTransport, Sendable {
     func logoutBrowserSite(profileRoot: URL, site: AccountSite, browser: String?) async -> Bool { true }
     func clearBrowserProfiles(profileRoot: URL) async -> Bool { true }
 
-    func hasVisibleWindow(pids: [Int32]) -> Bool {
-        state.withLock { state in
+    func hasVisibleWindow(pids: [Int32]) throws -> Bool {
+        try state.withLock { state in
+            state.checkedPIDs.append(pids)
             if state.visibleWindows.isEmpty { return false }
-            if state.visibleWindows.count == 1 { return state.visibleWindows[0] }
-            return state.visibleWindows.removeFirst()
+            let result = state.visibleWindows.count == 1 ? state.visibleWindows[0] : state.visibleWindows.removeFirst()
+            guard let result else { throw AuthBridgeError.commandFailed }
+            return result
         }
     }
 }
@@ -143,11 +152,12 @@ final class SiteLoginTests: XCTestCase {
             XCTAssertEqual(login.state, .closed)
             let auth = await accounts.authorization(site)
             XCTAssertEqual(auth?.cookies, [targetCookie])
-            let source = await accounts.loginSource(site)
+            let summary = await accounts.snapshot().sites[site]
+            let source = summary?.source
             XCTAssertEqual(source, .chrome)
-            let browser = await accounts.browserName(site)
+            let browser = summary?.browserName
             XCTAssertEqual(browser, "Chrome")
-            let refreshedAt = await accounts.lastBrowserRefresh(site)
+            let refreshedAt = summary?.lastRefresh
             XCTAssertEqual(refreshedAt?.timeIntervalSince1970, 1_700_000_500)
         }
 
@@ -165,7 +175,7 @@ final class SiteLoginTests: XCTestCase {
             // Simulate macOS Chrome red-X quirk: process stays running, window visibility goes true -> false.
             $0.running = true
             $0.pids = [9001]
-            $0.visibleWindows = [true, false]
+            $0.visibleWindows = [true, true, true, true, false]
             $0.readResult = BrowserReadResult(
                 ok: true,
                 browser: "Chrome",
@@ -178,7 +188,7 @@ final class SiteLoginTests: XCTestCase {
             site: .xiaohongshu,
             auth: transport,
             profileRoot: profileRoot,
-            pollPause: { try await Task.sleep(for: .milliseconds(5)) }
+            pollPause: { try Task.checkCancellation() }
         )
         let saved = expectation(description: "auto-extract saved login on window close")
         let cancellable = login.$outcome.compactMap { $0 }.first().sink { change in
@@ -191,8 +201,103 @@ final class SiteLoginTests: XCTestCase {
         await fulfillment(of: [saved], timeout: 5)
         XCTAssertEqual(login.state, .closed)
         XCTAssertEqual(transport.state.withLock { $0.closeCount }, 1)
+        XCTAssertEqual(transport.state.withLock { $0.statusCount }, 2, "Check the profile at first sight and again when the window disappears")
         let auth = await accounts.authorization(.xiaohongshu)
         XCTAssertEqual(auth?.cookies, [xhsCookie])
+    }
+
+    func testUnavailableBrowserProbeDoesNotReportClosed() async {
+        let transport = PythonAuthTransport(root: profileRoot)
+        do {
+            _ = try await transport.browserStatus(profileRoot: profileRoot, browser: "Chrome")
+            XCTFail("A missing helper cannot confirm the browser has stopped")
+        } catch { }
+    }
+
+    func testNoObservedBrowserWindowRequiresExplicitConfirmation() async {
+        let accounts = SiteAccounts(vault: LoginVault(), verify: { _, _ in .unsupported })
+        let transport = MockChromeTransport()
+        transport.state.withLock {
+            $0.running = false
+            $0.pids = []
+            $0.readResult = BrowserReadResult(ok: true, sites: [.x: [cookie(site: .x)]], hasLogin: [.x: true])
+        }
+        let login = WebLogin(accounts: accounts, site: .x, auth: transport, profileRoot: profileRoot,
+                             pollPause: { try Task.checkCancellation() })
+        let ready = expectation(description: "asks user instead of saving stale profile")
+        let cancellable = login.$detail.filter { !$0.isEmpty }.first().sink { _ in ready.fulfill() }
+        defer { cancellable.cancel() }
+        await login.start()
+        await fulfillment(of: [ready], timeout: 1)
+        XCTAssertEqual(login.state, .waitingForBrowser)
+        XCTAssertGreaterThan(transport.state.withLock { $0.statusCount }, 1)
+        XCTAssertEqual(transport.state.withLock { $0.readCount }, 0)
+        XCTAssertEqual(transport.state.withLock { $0.closeCount }, 0)
+        let confirmed = await login.confirm()
+        XCTAssertEqual(confirmed, .saved)
+    }
+
+    func testReusedVisiblePIDCannotHideProfileExitIndefinitely() async {
+        let accounts = SiteAccounts(vault: LoginVault(), verify: { _, _ in .unsupported })
+        let transport = MockChromeTransport()
+        let ticks = OSAllocatedUnfairLock(initialState: 0)
+        let finished = expectation(description: "noticed profile exit or reached probe limit")
+        let login = WebLogin(accounts: accounts, site: .x, auth: transport, profileRoot: profileRoot, pollPause: {
+            let tick = ticks.withLock { $0 += 1; return $0 }
+            if tick == 2 {
+                // An unrelated window now has the old PID. The isolated profile has exited.
+                transport.state.withLock { $0.running = false; $0.pids = [] }
+            } else if tick > 20 {
+                finished.fulfill()
+                throw CancellationError()
+            }
+        })
+        let cancellable = login.$outcome.compactMap { $0 }.first().sink { _ in finished.fulfill() }
+        defer { cancellable.cancel() }
+        await login.start()
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(transport.state.withLock { $0.statusCount }, 2)
+        XCTAssertEqual(transport.state.withLock { $0.readCount }, 1)
+        XCTAssertGreaterThan(ticks.withLock { $0 }, 10)
+        await login.cancel()
+    }
+
+    func testProbeFailuresAndWindowOwnerChangeDoNotTriggerExtraction() async throws {
+        let vault = LoginVault()
+        let accounts = SiteAccounts(vault: vault, verify: { _, _ in .unsupported })
+        let transport = MockChromeTransport()
+        let ticks = OSAllocatedUnfairLock(initialState: 0)
+        let observed = expectation(description: "new profile process still visible")
+        let login = WebLogin(accounts: accounts, site: .x, auth: transport, profileRoot: profileRoot, pollPause: {
+            let tick = ticks.withLock { $0 += 1; return $0 }
+            switch tick {
+            case 1: break
+            case 2: transport.state.withLock { $0.visibleWindows = [nil] }
+            case 3: transport.state.withLock { $0.visibleWindows = [false]; $0.failStatus = true }
+            case 4: transport.state.withLock {
+                $0.failStatus = false
+                $0.pids = [9002]
+                $0.visibleWindows = [false, false]
+            }
+            case 5: transport.state.withLock { $0.visibleWindows = [true] }
+            default:
+                observed.fulfill()
+                throw CancellationError()
+            }
+        })
+        await login.start()
+        await fulfillment(of: [observed], timeout: 2)
+        XCTAssertEqual(login.state, .waitingForBrowser)
+        XCTAssertTrue(login.detail.isEmpty)
+        XCTAssertEqual(transport.state.withLock { $0.checkedPIDs.last }, [9002])
+        XCTAssertEqual(transport.state.withLock { $0.closeCount }, 0)
+        XCTAssertEqual(transport.state.withLock { $0.readCount }, 0)
+        transport.state.withLock { $0.readResult = BrowserReadResult(ok: false, error: "read_failed") }
+        let result = await login.confirm()
+        XCTAssertEqual(result, .invalid)
+        XCTAssertEqual(login.state, .failed)
+        XCTAssertNil(try vault.read(site: "x"))
+        await login.cancel()
     }
 
     func testClosingDuringVerificationNeverCommits() async throws {
@@ -248,8 +353,11 @@ final class SiteLoginTests: XCTestCase {
         await login.start()
         let early = await login.confirm()
         XCTAssertEqual(early, .invalid)
-        XCTAssertEqual(login.state, .waitingForBrowser)
+        XCTAssertEqual(login.state, .failed)
         XCTAssertFalse(login.detail.isEmpty)
+        let repeated = await login.confirm()
+        XCTAssertEqual(repeated, .stale)
+        XCTAssertEqual(transport.state.withLock { $0.readCount }, 1)
         XCTAssertNil(try vault.read(site: "xiaohongshu"))
 
         // User clicks reopen and completes login.

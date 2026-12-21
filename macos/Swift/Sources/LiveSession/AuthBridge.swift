@@ -123,12 +123,12 @@ protocol AuthTransport: Sendable {
     func logoutBilibili(cookies: [SessionCookie]) async
     func browserInfo(profileRoot: URL) async -> BrowserInfo
     func openBrowser(profileRoot: URL, site: AccountSite) async -> BrowserOpenResult
-    func browserStatus(profileRoot: URL, browser: String?) async -> (running: Bool, pids: [Int32])
+    func browserStatus(profileRoot: URL, browser: String?) async throws -> (running: Bool, pids: [Int32])
     func closeBrowser(profileRoot: URL, browser: String?) async -> Bool
     func readBrowserCookies(profileRoot: URL, sites: [AccountSite], browser: String?) async -> BrowserReadResult
     func logoutBrowserSite(profileRoot: URL, site: AccountSite, browser: String?) async -> Bool
     func clearBrowserProfiles(profileRoot: URL) async -> Bool
-    func hasVisibleWindow(pids: [Int32]) -> Bool
+    func hasVisibleWindow(pids: [Int32]) throws -> Bool
 }
 
 final class PythonAuthTransport: AuthTransport, @unchecked Sendable {
@@ -242,18 +242,19 @@ final class PythonAuthTransport: AuthTransport, @unchecked Sendable {
         }
     }
 
-    func browserStatus(profileRoot: URL, browser: String?) async -> (running: Bool, pids: [Int32]) {
+    func browserStatus(profileRoot: URL, browser: String?) async throws -> (running: Bool, pids: [Int32]) {
         struct Response: Decodable {
             let running: Bool
-            let pids: [Int32]?
+            let pids: [Int32]
         }
         var args = ["browser-status", "--profile-root", profileRoot.path]
         appendBrowser(browser, to: &args)
-        guard let data = await runOneShot(args: args, timeout: 8),
-              let reply = try? JSONDecoder().decode(Response.self, from: data) else {
-            return (false, [])
+        guard let data = await runOneShot(args: args, timeout: 8) else { throw AuthBridgeError.commandFailed }
+        guard let reply = try? JSONDecoder().decode(Response.self, from: data),
+              reply.running == !reply.pids.isEmpty, reply.pids.allSatisfy({ $0 > 1 }) else {
+            throw AuthBridgeError.invalidResponse
         }
-        return (reply.running, reply.pids ?? [])
+        return (reply.running, reply.pids)
     }
 
     func closeBrowser(profileRoot: URL, browser: String?) async -> Bool {
@@ -329,16 +330,16 @@ final class PythonAuthTransport: AuthTransport, @unchecked Sendable {
         return reply.ok
     }
 
-    func hasVisibleWindow(pids: [Int32]) -> Bool {
-        guard !pids.isEmpty else { return false }
+    func hasVisibleWindow(pids: [Int32]) throws -> Bool {
+        guard !pids.isEmpty else { throw AuthBridgeError.invalidResponse }
         let targets = Set(pids)
         // Include minimized and other-Space windows (omit .optionOnScreenOnly) so
         // minimizing or switching Spaces never triggers premature auto-close.
         guard let list = CGWindowListCopyWindowInfo(
             [.excludeDesktopElements],
             kCGNullWindowID
-        ) as? [[String: Any]] else {
-            return false
+        ) as? [[String: Any]], !list.isEmpty else {
+            throw AuthBridgeError.commandFailed
         }
         for info in list {
             guard let owner = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
@@ -536,7 +537,7 @@ private final class PythonBilibiliQRSession: BilibiliQRSession, @unchecked Senda
               reply.ok, let key = reply.key, let payload = reply.payload else {
             throw AuthBridgeError.commandFailed
         }
-        return try LoginService.validateChallenge(key: key, payload: payload, mode: mode)
+        return LoginChallenge(key: key, payload: payload)
     }
 
     func poll() async throws -> LoginPoll {

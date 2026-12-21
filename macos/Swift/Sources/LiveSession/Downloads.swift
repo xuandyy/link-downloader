@@ -123,7 +123,7 @@ extension WindowSession {
             notice = unavailable
             return
         }
-        let id = task.id
+        let id = FileCheck(task: task.id, path: path)
         guard checkingFiles[id] == nil else { return }
         notice = "正在核对成品内容…"
         let check = Task.detached(priority: .userInitiated) {
@@ -180,6 +180,7 @@ extension WindowSession {
             fields["taskId"] = engineID
         }
         guard let id = request(pause ? "pause" : "cancel", fields) else { return }
+        preparingAttempts.removeValue(forKey: task.id)?.cancel()
         cancellations[id] = (task.id, tasks[i].status)
         tasks[i].status = pause ? .pausing : .cancelling
     }
