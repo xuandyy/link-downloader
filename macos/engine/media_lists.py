@@ -20,20 +20,24 @@ class VideoLists:
         with self.lock:
             if not self.pending or self.pending[0] != rid:
                 raise MediaError('invalid_request')
-            _, self.reader, key, cursor = self.pending
+            _, handle, self.reader, key, cursor = self.pending
+            if handle != self.handle:
+                self.cursors.clear()
+                self.handle = handle
             if key:
                 self.cursors[key] = cursor
             self.pending = None
 
-    def stop(self, *, release=False, rid=None, code='cancelled'):
+    def stop(self, *, release=False, token=None, code='cancelled'):
         with self.lock:
-            if self.active and (rid is None or self.active[0] == rid):
+            if token is not None and (not self.active or token is not self.active[1]):
+                return
+            if self.active:
                 current, stop = self.active
                 stop.set()
                 self.active = None
                 self.events.update(dict(id=current, event='list_end', code=code))
-            if rid is None:
-                self.pending = None
+            self.pending = None
             if release:
                 self.reader = self.handle = None
                 self.cursors.clear()
@@ -58,7 +62,7 @@ class VideoLists:
 
     def _run(self, rid, stop, url, handle, revision, reader, key, cursor):
         from macos.engine import media_bili
-        timer = threading.Timer(60, self.stop, kwargs=dict(rid=rid, code='timeout'))
+        timer = threading.Timer(60, self.stop, kwargs=dict(token=stop, code='timeout'))
         timer.start()
         try:
             if media_bili.is_short(url):
@@ -81,21 +85,18 @@ class VideoLists:
                 if stop.is_set():
                     return
                 if reader:
-                    if handle != self.handle:
-                        self.cursors.clear()
-                        self.handle = handle
                     current = result.get('source', {}).get('key')
                     if current:
                         next_page = page + 1 if result['more'] else 0
                         cursor = next_page, seen.union(row['url'] for row in entries), result.get('alt', False)
-                    self.pending = rid, reader, current, cursor
+                    self.pending = rid, handle, reader, current, cursor
                 for frame in frames:
                     self.events.update(frame)
                 self.active = None
         except MediaError as exc:
-            self.stop(rid=rid, code=exc.code)
+            self.stop(token=stop, code=exc.code)
         except Exception:
-            self.stop(rid=rid, code='list_failed')
+            self.stop(token=stop, code='list_failed')
         finally:
             timer.cancel()
             self.slots.release()

@@ -66,3 +66,19 @@ class VideoListTests(unittest.TestCase):
         self.assertEqual(events.update.call_args.args[0]['sources'][0]['key'], 'up:1')
         lists.confirm(1)
         self.assertEqual(lists.cursors, {})
+
+    def test_unconfirmed_replacement_does_not_steal_handle(self):
+        events, reader = Mock(), Mock()
+        end = threading.Event()
+        events.update.side_effect = lambda m: end.set() if m['event'] == 'list_end' else None
+        reader.read.side_effect = lambda *a, **k: dict(source={'key': 'up:1'}, entries=[], more=True)
+        lists = VideoLists(None, events, reader_factory=lambda *args: reader)
+        for rid, handle in enumerate(('first', 'second')):
+            end.clear()
+            lists.start(rid, dict(handle=handle, url='https://space.bilibili.com/1'))
+            self.assertTrue(end.wait(3))
+            if rid == 0:
+                lists.confirm(rid)
+        lists.stop()
+        self.assertEqual(lists.handle, 'first')
+        self.assertEqual(lists.cursors['up:1'][0], 2)
