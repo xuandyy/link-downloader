@@ -2,7 +2,7 @@
 
 ## 当前交接
 
-**2026-12-20 交接 · [Phase 4 登录、授权画质与外挂字幕](specs/04-login-subtitles.md)已恢复实施。** 代码尚未集成到日用版。先看[维护者与协作方式](../AGENTS.md#先认识项目和维护者)、[长期开发条件](../AGENTS.md#长期开发条件)和[一条下载路径](#架构与源码入口)。最新进度、负责人和依赖以[父单 #68](https://github.com/xuandyy/link-downloader/issues/68) 和[里程碑](https://github.com/xuandyy/link-downloader/milestone/7)为准。
+**2026-12-21 · Phase 4 候选 `27e3889` 等待三站真实体验，尚未合入日用版。** 本轮按[维护者决定](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7903358333)只完成可独立核实的工作和交接。先看[候选证据与缺口](specs/04-login-subtitles.md#候选验证记录)、[现行口令决定](specs/04-login-subtitles.md#个人日用版凭据决定)与[原生依赖](https://github.com/xuandyy/link-downloader/milestone/7)。
 
 **已验收基线**　[Phase 3](specs/03-tasks.md#验收记录) 已合入个人 `codex/macos`。Finder 本机版为 `36ad1e4`，阶段集成代码为 `1cf47e7`，[测试提速与覆盖复核](#测试提速与覆盖复核)后规划基线为 `b02d0c5`。上游基线为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项已验收子任务。
 
@@ -11,14 +11,20 @@
 
 ## 维护者下一步
 
-**维护者已授权领队恢复原批次。** [恢复记录](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7889449117)延续首轮权限与限制。个人版使用临时签名。维护者已批准[专用口令方案与验收变化](specs/04-login-subtitles.md#个人日用版凭据决定)。保护实证与独审完成前不使用真实凭据。无需准备证书。
+**现在无需维护者操作。** 当前可使用已验收的 [Phase 3](#使用-phase-3-独立应用)。候选的本机隔离副本在长期工作树的 `build/macos/Phase4-27e3889/隔离候选/链接解析下载器.app`，使用临时资料与下载目录，只供验收。不要存放日用资料或在未授权时输入真实凭据。代码以本地 `codex/p4-stage` 的 `27e3889` 为准，后续提交只同步交接文档和维护者此前的开发条件修订。用 `git worktree list` 定位，找不到临时工作树时先检查该分支、未提交改动和[本机归档](#phase-4-候选复验)。
 
-1. **接续现场。** 原四棵工作树均已接续。暂停归档 `build/macos/phase4-paused-4376c16.zip` 的 13 份改动已与恢复时源码逐字节核对，保留备份，不覆盖后续工作。候选在 `codex/p4-stage`，分支结果按工单核对。
-2. **保留证据。** [#69 上游评估](https://github.com/xuandyy/link-downloader/issues/69)保留 v2.9.2，不同步。[#70](https://github.com/xuandyy/link-downloader/issues/70)原钥匙串方案已记录[失败条件](specs/04-login-subtitles.md#当前签名条件与验证记录)，无需重复。
-3. **开发与验证。** 继续字幕、虚构授权与账号流程，核对匿名分享。原生依赖按已进入候选并验证的行为逐项解阻，全部直接前置满足才开工。受控验证不抵扣真实体验。
-4. **验收和停止点。** [#83 实包验收](https://github.com/xuandyy/link-downloader/issues/83)与 [#84 集成收尾](https://github.com/xuandyy/link-downloader/issues/84)保留整阶段要求。保护未过或必需实证缺失时明确列出缺口，保留候选，不提前关单、进入 Phase 5 或发布。
+1. **下一次由领队接续。** 核对本次要求、[长期条件](../AGENTS.md#长期开发条件)、[父单](https://github.com/xuandyy/link-downloader/issues/68)、各树和候选摘要。已保留 [#69 上游评估](UPSTREAM.md#phase-4-登录与字幕对照)及原钥匙串失败依据。不要重复调查证书、自动启动真实登录或覆盖原样本。
+2. **维护者明确授权真实数据使用并能亲自认证后，领队先复核候选保护与独审证据，再安排 [#80](https://github.com/xuandyy/link-downloader/issues/80)、[#81](https://github.com/xuandyy/link-downloader/issues/81)。** 维护者亲自设置专用口令，在应用内扫码或完成站点登录并选定允许下载的作品。领队核对同一作品登录前后可选格式、分集、实际成品和字幕。证据只记脱敏结果，不在聊天或工单索取口令、二维码、Cookie 或完整私密链接。
+3. **停止点。** 两项均满足后才可开始 [#83](https://github.com/xuandyy/link-downloader/issues/83)，在同一候选完成 Finder 实包联验。通过后再按授权执行 [#84](https://github.com/xuandyy/link-downloader/issues/84) 集成、推送、合入后验证、冻结与关单。本轮未执行这些操作。保留旧版本和备份，不进入 Phase 5，不发布。
 
 [使用本机版](#使用-phase-3-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [源码目录](#架构与源码入口) · [验收与回退](#phase-3-验收与集成) · [M1 原包](#重看-phase-2c-独立应用)
+
+## Phase 4 候选复验
+
+- 在长期工作树的 `build/macos/Phase4-27e3889/` 中运行 `shasum -a 256 -c SHA256`，再按[独立应用联验](TESTING.md#独立应用联验)核对隔离包签名。该副本用系统临时目录，可能被系统回收。归档保存脱敏检查记录和离线探针。代码备份为基于 `cce928d` 的 Git bundle，使用前先在原仓库运行 `git bundle verify build/macos/Phase4-27e3889/phase4.bundle`。不要用备份覆盖在用工作树。上轮停工备份 `build/macos/phase4-paused-4376c16.zip` 和 Phase 3 原包仍保留。已回收非活动工作树的 Go 和 Swift 编译缓存，复用这些树前按[环境手册](#在仓库根目录运行)补齐依赖。
+- 新任务可勾选「外挂字幕」，仅视频生效，提交即固定。任务和历史展示分轨结果。历史定位前复核文件，移除记录保留文件。原登录任务需解锁原账号，不能用另一身份续传。未能证明属于同一集或同一档位时应保留现场，重新解析另建任务。
+- 「网站账号」仅在主动设置或解锁后使用。专用口令至少 12 个字符，换包或重开后再解锁。网页需点「确认保存」。手选 Netscape 格式文件只处理勾选站点，文件原件由用户保管。待验证不代表站点已经认可。单站退出只清本机。若提示无法记录撤销，须恢复目录写入并在重启前重试，否则旧登录可能再次可用。
+- 回退先退出，保留原库、相邻的 `.accounts` 目录、未确认材料和成品。日用版继续使用 Phase 3 原资料，勿让旧版接管候选资料。旧 B 站记录若缺少分集或画质证据，仍可查看，无法确认原选择时另建。不要从其他版本迁移凭据。
 
 ## 使用 Phase 3 独立应用
 
@@ -92,6 +98,8 @@
 | [Python 协议](engine/media_engine.py) → [匿名环境](engine/media_core.py) → [下载适配](engine/media_download.py) | 导入配置前隔离资料与标准流。复用上游[解析](../app/core/parser.py)、选轨和[调度](../app/core/manager.py)。新操作取[代理快照](engine/media_proxy.py)，在途重试沿用原配置，[重定向逐跳判断](engine/media_requests.py) |
 | [直链](engine/media_transfer.py)和[分片](engine/media_fragments.py) → [工具进程组](engine/media_process.py) → [成品核验](engine/media_validation.py) → [排他交付](engine/media_storage.py) | 等待写入者退出，核实独立副本的摘要和全部预期音视频轨，向原选目录发布，重名编号。资料根下的 `.vd-media` 可同时保留分段、完成流与独立核验副本。旧协议使用临时区 |
 | [资料库与偏好](engine/media_library.py) → [任务和历史](engine/media_jobs.py) → [选择依据](engine/media_selection.py)与[停稳清单](engine/media_workspace.py) | 启动参数指定资料根，单写者互斥。受理、意图与回执分开落盘。旧尝试不能覆盖当前任务，停稳后才可复用，未知结果须核对。窗口入口见[任务](Swift/Sources/LiveSession/Jobs.swift)和[历史](Swift/Sources/LiveSession/History.swift) |
+| [账号与撤销](Swift/Sources/LiveSession/SiteAccounts.swift) → [专用口令](Swift/Sources/LiveSession/CredentialVault.swift) → [私有通道](Swift/Sources/MediaClient/PrivateChannel.swift) → [逐跳授权](engine/media_access.py) | 账号由 Swift 管理。只在解锁且匹配原站时按需交给当前引擎。旧操作不能覆盖新会话。退出或断连作废未完成的登录。不要把账号值放进任务、错误提示或日志 |
+| [字幕处理](engine/media_subtitles.py) → [存储与回执](engine/media_storage.py) → [定位](Swift/Sources/LiveSession/Subtitles.swift) | 先核对所选集与语言，再按实际视频基名排他交付。视频、每份 SRT 各有结果。中断后按已有意图核对，不重放未知写入 |
 | 后续网盘 | 参考[上游宿主](../app/task_events.py)与 [Android 解析对象](../android/app/src/main/python/parse_results.py)。网盘规划由 Swift 直连 [Go 协议](../pan/protocol.json)。[Darwin 共享补丁](UPSTREAM.md#共享源码修改清单)保护 Go 改名，Python 媒体另验 |
 
 ## 重看 Phase 2B 真实窗口
@@ -149,7 +157,9 @@ macos/Swift/.build/debug/media-cli </dev/null
 - `pause`、`cancel` 对活动任务还要核对尝试号。收到 `paused` 才表示该次尝试停稳并保存。`continue`、`retry` 可按需附原链接、目录或显式同意重取的 `fromStart`。未决交付使用 `reconcile`。保存失败时 `shutdown` 返回受影响任务并允许重试保存。
 - `jobs` 与 `history` 按游标分页。`removeHistory` 和 `clearHistory` 移除可见记录，保留必要防重标识。已暂停任务和历史不占用活动任务名额。
 
-单帧最多 1 MiB。引擎拒绝重复键、非有限浮点数、超深嵌套与孤立代理字符，合并同一任务的进度，待发队列最多 256 条，单帧写入限 3 秒。受理上限返回 `busy`。跨卷返回 `cross_device`，空间不足返回 `insufficient_space`。遇到 `ownership_changed` 或 `unknown_outcome` 先核对现场。详见[错误提示](Swift/Sources/LiveSession/Downloads.swift)、[文件边界 B1–B3](specs/01-file-safety-draft.md#已确认的文件安全边界)和[缺片及解码决定 D2、D6](specs/01-file-safety-draft.md#已确认的媒体交付决定)。
+**候选扩展。** `credentials: false` 表示上游凭据后端保持关闭。仅协商 `sessionGrantsV1` 后通过单独的本机套接字交付登录，单帧小于 256 KiB。普通 `parse` 和授权任务的 `continue`、`retry` 只附随机 `accessRevision`，授权恢复还须匹配持久化的非秘密身份。旧会话保持匿名。`subtitlesV1` 允许 `download` 附布尔 `subtitles`，缺省关闭。`subtitleResults` 按轨带回语言、类型、结果和已确认的文件回执。
+
+普通任务单帧最多 1 MiB。引擎拒绝重复键、非有限浮点数、超深嵌套与孤立代理字符，合并同一任务的进度，待发队列最多 256 条，单帧写入限 3 秒。受理上限返回 `busy`。跨卷返回 `cross_device`，空间不足返回 `insufficient_space`。遇到 `ownership_changed` 或 `unknown_outcome` 先核对现场。详见[错误提示](Swift/Sources/LiveSession/Downloads.swift)、[文件边界 B1–B3](specs/01-file-safety-draft.md#已确认的文件安全边界)和[缺片及解码决定 D2、D6](specs/01-file-safety-draft.md#已确认的媒体交付决定)。
 
 ## 当前验证基线
 

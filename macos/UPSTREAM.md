@@ -156,4 +156,8 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 | Windows 使用 DPAPI，Android 使用 Keystore。上游可收编原文件，按站检查有有效、失效和[未确认](../app/login_check.py)之分。 | Mac 不迁移或删除原文件，网络故障和无在线检查的站点保留未确认。保护不满足时保留匿名、禁用真实凭据。更换签名必须重验，不采用[其他移植](#klaragraff-的-mac-移植)的文件钥匙串调用作为保护证明。 |
 | [中文与原语言](../app/core/subtitles.py)优先人工，允许来源自动轨，原语言不明不猜，缺少匹配时可回退首条人工轨。Windows [调度器](../app/core/manager.py)支持转换、同目录交付和嵌入，约 30 秒无进展停止等待。Android [附件](../android/app/src/main/python/bridge_extras.py)独立下载，优先 SRT，跳过未完成文件，另存字幕目录。 | [桌面用例](../tools/offline/media.py)覆盖第二轨卡住、同名换入、暂停和取消，[手机用例](../tools/offline/phone.py)覆盖超时保视频及排除半成品。Mac 仅按需交付同目录外挂 SRT，逐轨核对正文、时间、文件身份和回执。不同端的选项和超时机制不使上游测试成为 Mac 交付证明。 |
 
+**候选适配。** [实际请求](engine/media_requests.py)按每一跳的主机、路径和会话版本判断。B 站提取器只获得当前 API 是否可带登录的布尔结果。首次授权传输仅在分集、档位、流编号、主备域名和资源路径等都匹配时允许两项临时签名参数变化。传输中重试与直链补传仍用原来的严格核对。同步时重点复核上游 `DownloadManager._reparse`、`refresh_source` 和 yt-dlp 的分集、官方档位、试看与 CC 请求。详见[选择依据](engine/media_selection.py)和[受控用例](tests/test_media_access.py)。
+
+**分享链接。** [上游站点归属](../app/login_check.py)把小红书新旧短域和 rednote.com 归为同一站点，实际发送仍限 Cookie 自身域。过期按主登录项判断。明确登录页与没有笔记内容分开提示。抖音跳往不同域名时不扩大原登录范围。用[两站行为测试](tests/test_site_shares.py)复核。Phase 4 未修改共享源码。
+
 两端均按源码和离线断言核对，未在 Windows 或 Android 登录实测。回退先退出并保留新资料与待核对文件，旧版仅用独立资料根。正式同步时重验扫码状态、站点检测、重定向授权和字幕转换，并复核新版本能否撤除 Mac 适配。

@@ -140,6 +140,13 @@ open -R "$app"
 - [通知](Swift/Tests/LiveWindowTests/NotificationTests.swift)用受控回复与结果检查提示、隐私和定位。独立验收标识的副本不申请系统通知权限。最终应用的真实权限、后台投递和点击定位单列，禁止重置权限来补测。
 - 整包核对签名、包内路径、合并解码、双任务取消、关窗恢复、定位、退出及缺件。记录机型、系统、包体积、冷启动计时起止、内存口径与未验项。M1 的 [C05](https://github.com/xuandyy/link-downloader/issues/47) 已由维护者用最终应用走通获准真实网页并验收通过，详见[M1 亲验要求](specs/02-m1.md#testing-decisions)。
 
+### Phase 4 复验
+
+1. 从已初始化的候选树运行 `swift test -j 3 --package-path macos/Swift --disable-swift-testing --filter 'WindowIntegrationTests|LoginCodeTests|SiteLoginTests|CookieImportTests|CredentialVaultTests|SiteAccountTests'`。用例在临时目录内模拟认证和站点，核对分集、降档、撤销、重启、成品和字幕。旧会话与断连还须保留完整套件覆盖。
+2. 运行 `./macos/check test_media_access test_media_library test_media_workspace test_site_shares test_media_subtitles` 核对提取、权限、签名轮换、断点和换入物。受控响应不会证明真实站点一定提供这些格式。选定候选后按完整触发条件运行一次 `GOMAXPROCS=3 nice -n 10 ./macos/check full`。
+3. 运行 `.venv-macos/bin/python -I -B macos/tests/vault_probe.py`。该探针生成两个同标识、不同版本的临时签名小应用，验证专用口令跨更新读写、错口令、篡改、争用和清除。再构建并移包，分别记录系统启动、窗口会话联验和 Finder 实操。
+4. 启动 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`，在独立应用用它输出的 `captions.html` 验证关闭与开启字幕、重名、历史定位、清历史保留文件。真实体验安排见[当前交接](README.md#维护者下一步)。需本人操作时暂停观察认证界面，不在截图、工单或归档中保存二维码、登录资料或完整分享文本。
+
 ## Apple 移植案例
 
 遇到相关问题再查 [KlaraGraff 的 Mac 移植](UPSTREAM.md#klaragraff-的-mac-移植)。下表提供测试思路，区分对方发布版、后续 PR 和本项目实测，验收按本项目规格。
@@ -149,7 +156,7 @@ open -R "$app"
 | [打包清单](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/build_mac.spec) | 查 yt-dlp 动态导入与证书，移动应用并限制搜索路径后合并，确认解释器、监护、FFmpeg 和 ffprobe 都来自包内。在副本移走工具，应报缺件。 |
 | [已安装应用测试](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/uitests/README.md) | 隔离应用标识与数据目录，关窗后从 Dock 恢复同一任务，检查同名副本在 Finder 的选中项，⌘Q 后核对窗口、引擎与工具退出。 |
 | [通知异常与启动中退出](https://github.com/KlaraGraff/link-downloader/pull/60) | 通知被拒或发送失败不改变任务结果，通知不含标题、链接或路径。Phase 3 用失败、暂停各一项，在加载前、部分恢复或通知失败时退出，重启检查队列未被空表或部分列表覆盖。 |
-| [钥匙串读取](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/mac_native.py#L43-L68) | Phase 4 隔离标识、目录及服务名，用虚构资料模拟条目不存在、拒绝和锁定，后两种须保留旧数据，恢复访问后能读取。 |
+| [钥匙串读取](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/mac_native.py#L43-L68) | 仅供[原钥匙串尝试](specs/04-login-subtitles.md#当前签名条件与验证记录)追溯。个人临时签名版已按维护者决定另验专用口令。 |
 | [网盘引擎](https://github.com/KlaraGraff/link-downloader/blob/v2.9.2-apple.2/apple/macos/bootstrap.py#L115-L127) | Phase 5 由 Swift 直连 Go，在副本移走引擎，排除开发路径回退。用虚构账号查凭据不可用时的提示和日志，媒体仍可用。 |
 | [移动卷 PR #58](https://github.com/KlaraGraff/link-downloader/pull/58) | 对方模拟故障，未验证真实 exFAT 卷。分开报告模拟与实卷结果，核对中断、编号冲突、同名换入，无法保证排他交付时拒绝。 |
 
