@@ -32,6 +32,7 @@ final class AccountMockTransport: AuthTransport, Sendable {
         var browserClearCalls: [URL] = []
         var browserLogoutResult = true
         var browserClearResult = true
+        var openCount = 0
         var browserReadCount = 0
         var biliRefreshCount = 0
     }
@@ -64,7 +65,8 @@ final class AccountMockTransport: AuthTransport, Sendable {
     }
 
     func openBrowser(profileRoot: URL, site: AccountSite) async -> BrowserOpenResult {
-        BrowserOpenResult(ok: true, browser: "Chrome", pid: 100)
+        state.withLock { $0.openCount += 1 }
+        return BrowserOpenResult(ok: true, browser: "Chrome", pid: 100)
     }
 
     func browserStatus(profileRoot: URL, browser: String?) async -> (running: Bool, pids: [Int32]) { (false, []) }
@@ -470,7 +472,7 @@ extension SiteAccountTests {
 
         // Another 20m 01s -> returns fresh cookies -> saves, preserves accountID, revokes old grant!
         clock.withLock { $0 = 1_700_000_000 + 40 * 60 + 2 }
-        let fresh = fixtureCookie("douyin-v2", name: "sessionid", domain: "douyin.com")
+        let fresh = fixtureCookie("douyin-v1", name: "sessionid", domain: "douyin.com", expires: 1_800_000_000)
         transport.state.withLock {
             $0.browserReadHandler = { _, _, _ in
                 BrowserReadResult(
@@ -488,7 +490,76 @@ extension SiteAccountTests {
         XCTAssertEqual(secondGrant.accountID, firstGrant.accountID)
         XCTAssertNotEqual(secondGrant.version, firstGrant.version)
         XCTAssertEqual(revoked.withLock { $0 }, [firstGrant.version])
-        XCTAssertEqual(secondGrant.cookies.first?.value, "douyin-v2")
+        XCTAssertEqual(secondGrant.cookies.first?.value, "douyin-v1")
+        XCTAssertEqual(secondGrant.cookies.first?.expires, 1_800_000_000)
+    }
+
+    func testUnverifiedBrowserAccountChangeDetachesOldJobs() async throws {
+        for verification in [AccountVerification.unsupported, .valid(identity: nil), .valid(identity: "new")] {
+            let transport = AccountMockTransport()
+            let accounts = SiteAccounts(vault: FixtureVault(), browserProfileRoot: URL.temporaryDirectory,
+                verify: { _, cookies in cookies.first?.value == "before" ? .unsupported : verification },
+                auth: transport)
+            let started = await accounts.begin(.douyin)
+            let op = try XCTUnwrap(started)
+            let original = fixtureCookie("before", name: "sessionid", domain: "douyin.com")
+            _ = await accounts.complete(op, cookies: [original], source: .chrome)
+            let before = await accounts.authorization(.douyin)
+            transport.state.withLock {
+                $0.browserReadHandler = { _, _, _ in
+                    BrowserReadResult(ok: true, browser: "Chrome",
+                        sites: [.douyin: [fixtureCookie("after", name: "sessionid", domain: "douyin.com")]],
+                        hasLogin: [.douyin: true])
+                }
+            }
+            let refreshed = await accounts.refreshBrowserSites(force: true)
+            XCTAssertTrue(refreshed)
+            let after = await accounts.authorization(.douyin)
+            XCTAssertNotEqual(try XCTUnwrap(before).accountID, try XCTUnwrap(after).accountID)
+            XCTAssertNotEqual(before?.version, after?.version)
+        }
+    }
+
+    @MainActor
+    func testBrowserLaunchRequiresDurableSuspensionAndCurrentOperation() async throws {
+        let vault = FixtureVault()
+        let transport = AccountMockTransport()
+        let accounts = SiteAccounts(vault: vault, browserProfileRoot: URL.temporaryDirectory,
+                                    verify: { _, _ in .unsupported }, auth: transport)
+        let started = await accounts.begin(.douyin)
+        let op = try XCTUnwrap(started)
+        let cookie = fixtureCookie("first", name: "sessionid", domain: "douyin.com")
+        _ = await accounts.complete(op, cookies: [cookie], source: .chrome)
+        vault.blocked.withLock { _ = $0.insert("douyin") }
+        let login = WebLogin(accounts: accounts, site: .douyin, auth: transport,
+                             profileRoot: URL.temporaryDirectory, pollPause: { try await Task.sleep(for: .seconds(60)) })
+        await login.start()
+        XCTAssertEqual(login.state, .failed)
+        XCTAssertEqual(transport.state.withLock { $0.openCount }, 0)
+        vault.blocked.withLock { $0.removeAll() }
+        await login.reopen()
+        XCTAssertEqual(login.state, .waitingForBrowser)
+        await accounts.lock()
+        await login.reopen()
+        XCTAssertEqual(login.state, .failed)
+        XCTAssertEqual(transport.state.withLock { $0.openCount }, 1)
+        await login.cancel()
+    }
+
+    func testLogoutAfterImportAlsoChecksIsolatedProfiles() async throws {
+        let transport = AccountMockTransport()
+        let accounts = SiteAccounts(vault: FixtureVault(), browserProfileRoot: URL.temporaryDirectory,
+                                    verify: { _, _ in .unsupported }, auth: transport)
+        let started = await accounts.begin(.douyin)
+        let op = try XCTUnwrap(started)
+        _ = await accounts.complete(op, cookies: [fixtureCookie("import", name: "sessionid", domain: "douyin.com")])
+        transport.state.withLock { $0.browserLogoutResult = false }
+        let status = await accounts.logout(.douyin)
+        XCTAssertNotEqual(status, .signedOut)
+        let calls = transport.state.withLock { $0.browserLogoutCalls }
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.1, .douyin)
+        XCTAssertNil(calls.first?.2)
     }
 
     func testLogoutAndResetCleanExternalBilibiliAndBrowserState() async throws {
@@ -518,7 +589,7 @@ extension SiteAccountTests {
         let browserLogouts = transport.state.withLock { $0.browserLogoutCalls }
         XCTAssertEqual(browserLogouts.count, 1)
         XCTAssertEqual(browserLogouts.first?.1, .x)
-        XCTAssertEqual(browserLogouts.first?.2, "Chrome")
+        XCTAssertNil(browserLogouts.first?.2)
         XCTAssertEqual(browserLogouts.first?.0, directory.appendingPathComponent("browser", isDirectory: true))
 
         try await accounts.reset()
@@ -706,7 +777,7 @@ extension SiteAccountTests {
         XCTAssertEqual(statusAfterFail, .clearFailed)
         let firstCall = try XCTUnwrap(transport.state.withLock { $0.browserLogoutCalls.first })
         XCTAssertEqual(firstCall.1, .x)
-        XCTAssertEqual(firstCall.2, "Edge")
+        XCTAssertNil(firstCall.2)
 
         // Retry after closing browser succeeds (passes browser: nil so Python cleans all used browser profiles).
         transport.state.withLock { $0.browserLogoutResult = true }

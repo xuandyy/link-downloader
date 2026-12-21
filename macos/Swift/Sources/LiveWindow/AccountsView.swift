@@ -97,7 +97,7 @@ struct AccountsView: View {
         .sheet(item: $activeWebLogin) { active in
             SiteLoginView(login: active.login, site: active.site) { change in
                 activeWebLogin = nil
-                message = change == nil ? "已取消，原登录不变。" :
+                message = change == nil ? "已取消，原登录不变。可点清除按钮移除独立浏览器中的本站登录。" :
                     change == .saved ? "已保存，请查看当前状态。" : "未保存，请重试或手动导入。"
                 Task { await refresh() }
             }
@@ -234,15 +234,15 @@ struct AccountsView: View {
                     }
                 }
             }
-            if status != .signedOut {
-                Button(retry ? "重试清除" : "退出并清除") {
+            if status != .signedOut || site != .bilibili {
+                Button(retry ? "重试清除" : status == .signedOut ? "清除网页登录" : "退出并清除") {
                     perform {
                         let result = await accounts.logout(site)
                         if result == .clearUnrecorded {
                             message = "本次已停用，但无法记住撤销。重启后原登录可能恢复，请先恢复写入权限并重试清除。"
                             return
                         }
-                        message = result == .signedOut ? "已清除本站本机登录。其他设备不受影响。" :
+                        message = result == .signedOut ? "已清除本站本机登录。" :
                             "本机清除未完成。请先关闭登录浏览器并检查目录权限，并在重启前重试。"
                     }
                 }

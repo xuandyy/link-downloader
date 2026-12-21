@@ -123,9 +123,6 @@ public final class WebLogin: ObservableObject {
         state = .closed
         let attempt = operation
         operation = nil
-        if shouldClose {
-            await accounts.suspendBrowserRefresh(site)
-        }
         if let attempt {
             await accounts.cancel(attempt)
         }
@@ -137,7 +134,18 @@ public final class WebLogin: ObservableObject {
     private func launchBrowser(for attempt: AccountOperation) async {
         // Persist suspension before opening Chrome so a cancelled re-login or app crash
         // mid-relogin can never cause 20-min silent refresh to overwrite the previous account.
-        await accounts.suspendBrowserRefresh(site)
+        let prepared = await accounts.prepareBrowserLogin(attempt)
+        guard state == .launching, operation == attempt, !Task.isCancelled else {
+            await accounts.cancel(attempt)
+            return
+        }
+        guard prepared else {
+            operation = nil
+            state = .failed
+            detail = "无法暂停自动刷新或登录已失效。请检查账号库权限并重新解锁。"
+            await accounts.cancel(attempt)
+            return
+        }
         let opened = await auth.openBrowser(profileRoot: profileRoot, site: site)
         guard state == .launching, self.operation == attempt, !Task.isCancelled else {
             if opened.ok {
@@ -261,7 +269,6 @@ public final class WebLogin: ObservableObject {
 
             self.operation = nil
             await self.accounts.cancel(op)
-            await self.accounts.suspendBrowserRefresh(self.site)
             self.detail = change == .unavailable
                 ? "验证或保存未完成，请检查网络和权限后重试。"
                 : "登录信息未能通过核验，请点「重新打开」重试或改用手动导入。"

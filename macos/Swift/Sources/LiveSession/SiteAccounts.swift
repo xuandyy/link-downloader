@@ -207,13 +207,17 @@ public actor SiteAccounts {
         return login.browserRefreshSuspended == true
     }
 
-    func suspendBrowserRefresh(_ site: AccountSite) {
-        guard lockState == .unlocked, revocations.failure(site) == nil,
-              var login = try? read(site), live(login) != nil,
-              login.source == .chrome else { return }
-        guard login.browserRefreshSuspended != true else { return }
-        login.browserRefreshSuspended = true
-        _ = try? save(login)
+    func prepareBrowserLogin(_ operation: AccountOperation) -> Bool {
+        let site = operation.site
+        guard operations[site] == operation, !Task.isCancelled, lockState == .unlocked,
+              revocations.failure(site) == nil else { return false }
+        do {
+            guard var login = try read(site), login.source == .chrome,
+                  login.browserRefreshSuspended != true else { return true }
+            login.browserRefreshSuspended = true
+            try save(login)
+            return true
+        } catch { return false }
     }
 
     public func bilibiliNeedsSoonWarning() -> Bool {
@@ -503,45 +507,33 @@ public actor SiteAccounts {
                     case .offline:
                         // Cannot confirm identity while offline; keep saved cookies intact.
                         continue
-                    case .unsupported:
+                    case .unsupported, .valid:
+                        // Only a stable identity or an unchanged primary session can bind old jobs.
+                        let identity: String?
+                        if case .valid(let id) = verification, let id, !id.isEmpty {
+                            identity = id
+                        } else {
+                            identity = nil
+                        }
+                        let oldSession = login.cookies.first { $0.name == site.requiredCookie && !$0.value.isEmpty }
+                        let newSession = usable.first { $0.name == site.requiredCookie && !$0.value.isEmpty }
+                        let sameSession = oldSession != nil && oldSession?.value == newSession?.value
+                        let sameAccount = identity != nil && login.identity != nil
+                            ? identity == login.identity : sameSession
+                        if !sameAccount { login.accountID = UUID() }
+                        login.identity = identity ?? (sameAccount ? login.identity : nil)
                         let cookiesChanged = usable != login.cookies
                         login.cookies = usable
                         login.lastBrowserRead = readTime
-                        if let browser = result.browser, !browser.isEmpty {
-                            login.browserName = browser
-                        }
-                        if (try? save(login)) != nil {
-                            if cookiesChanged {
-                                revoke(site)
-                            }
-                            refreshedAny = true
-                        }
-                    case .valid(let identity):
-                        let cookiesChanged = usable != login.cookies
-                        var identitySwitched = false
-                        if let identity, !identity.isEmpty, login.identity != identity {
-                            if login.identity != nil {
-                                login.accountID = UUID()
-                                identitySwitched = true
-                            }
-                            login.identity = identity
-                        }
-                        login.cookies = usable
-                        login.lastBrowserRead = readTime
-                        if let browser = result.browser, !browser.isEmpty {
-                            login.browserName = browser
-                        }
+                        if let browser = result.browser, !browser.isEmpty { login.browserName = browser }
                         do {
                             try save(login)
-                            if cookiesChanged || identitySwitched {
-                                revoke(site)
-                            }
-                            checked[site] = .valid
+                            if cookiesChanged || !sameAccount { revoke(site) }
+                            if case .valid = verification { checked[site] = .valid }
+                            else { checked[site] = .pending }
                             refreshedAny = true
                         } catch {
-                            if identitySwitched {
-                                _ = blockUnsavedLogin(site)
-                            }
+                            if !sameAccount { _ = blockUnsavedLogin(site) }
                         }
                     }
                 } else {
@@ -598,8 +590,6 @@ public actor SiteAccounts {
 
     public func logout(_ site: AccountSite) async -> AccountStatus {
         let existing = try? read(site)
-        let hadRevocationFailure = revocations.failure(site) != nil
-        let savedBrowser = existing?.browserName
         pendingImport?.cookies[site] = nil
         operations[site] = nil
         checked[site] = nil
@@ -617,12 +607,12 @@ public actor SiteAccounts {
         if let auth = authTransport {
             if site == .bilibili, let cookies = existing?.cookies, !cookies.isEmpty {
                 await auth.logoutBilibili(cookies: cookies)
-            } else if site != .bilibili, let profileRoot = browserProfileRoot,
-                      existing?.source == .chrome || hadRevocationFailure {
+            } else if site != .bilibili, let profileRoot = browserProfileRoot {
+                // A prior browser login can survive importing a file or switching browsers.
                 let cleared = await auth.logoutBrowserSite(
                     profileRoot: profileRoot,
                     site: site,
-                    browser: savedBrowser
+                    browser: nil
                 )
                 if !cleared {
                     return revocations.failure(site) ?? .clearFailed

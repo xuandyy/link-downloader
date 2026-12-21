@@ -155,6 +155,11 @@ def _validate_profile_root(profile_root):
         raise ValueError('profile_root must be a directory')
     # Canonicalize parent (handles macOS /var -> /private/var) while rejecting root symlinks.
     parent = root.parent.resolve()
+    expected = root.parent
+    if expected.parts[1:2] in (('var',), ('tmp',)):
+        expected = Path('/private') / expected.relative_to('/')
+    if parent != expected:
+        raise ValueError('profile parent must not be redirected')
     canonical = parent / root.name
     if canonical.is_symlink():
         raise ValueError('profile_root must not be a symlink')
@@ -188,6 +193,15 @@ def used(profile_root, name=''):
     return bool(pdir) and os.path.isdir(os.path.join(pdir, 'Default'))
 
 
+def _require_owned_profile(directory):
+    marker = directory / _OWNER
+    if (directory.is_symlink() or not directory.is_dir()
+            or directory.name not in {n.lower() for n in NAMES}
+            or marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 32
+            or marker.read_bytes().lower() != directory.name.encode('ascii')):
+        raise ValueError('unrecognized browser profile')
+
+
 def make_profile(profile_root, name):
     """Create the isolated per-browser profile directory (0o700) and write vd_browser.txt."""
     root = _validate_profile_root(profile_root)
@@ -196,22 +210,12 @@ def make_profile(profile_root, name):
     pdir = root / sub
     if pdir.is_symlink():
         raise ValueError('profile directory must not be a symlink')
-    os.makedirs(pdir, mode=0o700, exist_ok=True)
-    os.chmod(pdir, 0o700)
-    if not pdir.resolve().is_relative_to(root.resolve()):
-        raise ValueError('profile directory escapes profile_root')
-    mark = pdir / _OWNER
-    if mark.is_symlink():
-        raise ValueError('owner marker must not be a symlink')
-    if not mark.exists():
-        try:
-            fd = os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                os.write(fd, name.encode('utf-8'))
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
+    if pdir.exists():
+        _require_owned_profile(pdir)
+    else:
+        pdir.mkdir(mode=0o700)
+        with (pdir / _OWNER).open('x', encoding='utf-8') as marker:
+            marker.write(name)
     return str(pdir)
 
 
@@ -624,7 +628,10 @@ def _delete_site_cookies_one(profile_root, site, browser_name, *, retry_delay=1.
                 mine = site_login.of_site(site, browser.cookies())
                 if not mine:
                     return 0, True
-                return browser.delete_cookies(mine), True
+                deleted = browser.delete_cookies(mine)
+                if site_login.of_site(site, browser.cookies()):
+                    raise BrowserError('未能清除本站全部登录信息')
+                return deleted, True
         except BrowserBusyError:
             raise
         except BrowserError:
@@ -664,17 +671,17 @@ def delete_site_cookies(profile_root, site_key, name='', *, retry_delay=1.5):
 def clear_profiles(profile_root):
     """Close any browser processes under profile_root and remove the browser profile tree."""
     root = _validate_profile_root(profile_root)
-    if root.name != 'browser':
-        raise ValueError('profile_root directory name must be "browser"')
-    subdirs = {name.lower() for name in NAMES}
-    if root.is_dir():
-        for entry in root.iterdir():
-            if entry.is_dir() and not entry.is_symlink():
-                subdirs.add(entry.name)
-    for sub in sorted(subdirs):
-        if not _close_dir_processes(str(root / sub), timeout=5.0):
+    if root.name != 'browser' or not root.parent.name.endswith('.accounts'):
+        raise ValueError('unexpected browser profile location')
+    if not root.exists():
+        return
+    profiles = list(root.iterdir())
+    for profile in profiles:
+        _require_owned_profile(profile)
+    for profile in profiles:
+        if not _close_dir_processes(str(profile), timeout=5.0):
             raise BrowserBusyError('browser_running')
-    if root.exists():
-        shutil.rmtree(root)
-    if root.exists():
-        raise BrowserError('未能清除独立浏览器资料目录')
+    for profile in profiles:
+        _require_owned_profile(profile)
+        shutil.rmtree(profile)
+    root.rmdir()

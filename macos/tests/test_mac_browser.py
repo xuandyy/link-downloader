@@ -393,6 +393,41 @@ class MacBrowserTest(unittest.TestCase):
             remaining_names = {c['name'] for c in cdp_srv.cookies}
             self.assertEqual(remaining_names, {'sessionid', 'web_session'})
 
+    def test_clear_profiles_preserves_redirected_or_unowned_data(self):
+        other = self.tmp / 'other'
+        foreign = other / 'browser'
+        foreign.mkdir(parents=True)
+        important = foreign / 'keep.txt'
+        important.write_text('keep')
+        link = self.tmp / 'library.accounts'
+        link.symlink_to(other)
+        with self.assertRaises(ValueError):
+            mac_browser.clear_profiles(link / 'browser')
+        self.assertTrue(important.is_file())
+        own = self.tmp / 'owned.accounts' / 'browser'
+        mac_browser.make_profile(own, 'Chrome')
+        unknown = own / 'work'
+        unknown.mkdir()
+        with self.assertRaises(ValueError):
+            mac_browser.clear_profiles(own)
+        self.assertTrue(unknown.is_dir())
+
+    def test_logout_requires_confirmed_removal(self):
+        root = self.tmp / '.accounts' / 'browser'
+        profile = Path(mac_browser.make_profile(root, 'Chrome'))
+        (profile / 'Default').mkdir()
+        with (
+            mock.patch.object(mac_browser, 'profile_processes', return_value=[]),
+            mock.patch.object(mac_browser, 'find_browser', return_value=('fixture', 'Chrome')),
+            mock.patch.object(mac_browser, 'HeadlessBrowser') as browser,
+        ):
+            instance = browser.return_value.__enter__.return_value
+            instance.cookies.return_value = [
+                {'name': 'sessionid', 'value': 'fixture', 'domain': '.douyin.com', 'path': '/'}]
+            instance.delete_cookies.return_value = 1
+            with self.assertRaises(mac_browser.BrowserError):
+                mac_browser.delete_site_cookies(root, 'douyin', retry_delay=0)
+
     def test_clear_profiles_rejects_unsafe_path_and_clears_browser_dir(self):
         # Reject wrong leaf directory name
         not_browser = self.tmp / 'not_browser'

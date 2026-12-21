@@ -303,9 +303,14 @@ final class SiteLoginTests: XCTestCase {
     func testFailedVerificationLeavesSavedSitesUntouched() async throws {
         let vault = LoginVault()
         let accounts = SiteAccounts(vault: vault, verify: { _, _ in .offline })
-        let old = Data("earlier fixture".utf8)
-        try vault.save(old, site: "douyin")
-        try vault.save(old, site: "xiaohongshu")
+        let seed = SiteAccounts(vault: vault, verify: { _, _ in .unsupported })
+        for site in [AccountSite.douyin, .xiaohongshu] {
+            let attempt = await seed.begin(site)
+            let op = try XCTUnwrap(attempt)
+            let result = await seed.complete(op, cookies: [cookie(site: site, value: "previous")])
+            XCTAssertEqual(result, .saved)
+        }
+        let old = vault.values.withLock { $0 }
         let transport = MockChromeTransport()
         transport.state.withLock {
             $0.readResult = BrowserReadResult(
@@ -326,8 +331,15 @@ final class SiteLoginTests: XCTestCase {
         let result = await login.confirm()
         XCTAssertEqual(result, .unavailable)
         XCTAssertEqual(login.state, .failed)
-        XCTAssertEqual(try vault.read(site: "douyin"), old)
-        XCTAssertEqual(try vault.read(site: "xiaohongshu"), old)
+        XCTAssertEqual(vault.values.withLock { $0 }, old)
+
+        let damaged = Data("earlier fixture".utf8)
+        try vault.save(damaged, site: "xiaohongshu")
+        await login.reopen()
+        XCTAssertEqual(login.state, .failed)
+        XCTAssertEqual(transport.state.withLock { $0.openedSites }, [.xiaohongshu])
+        XCTAssertEqual(try vault.read(site: "xiaohongshu"), damaged)
+        XCTAssertEqual(try vault.read(site: "douyin"), old["douyin"])
     }
 
     func testUnavailableProtectionNeverOpensBrowser() async {

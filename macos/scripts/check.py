@@ -26,6 +26,8 @@ CORE = [*REQUIRED["core_offline"],
 # Independent of discovery: missing modules or renamed safety cases must fail.
 MAC_REQUIRED = {
     "test_mac_browser": (
+        "MacBrowserTest.test_clear_profiles_preserves_redirected_or_unowned_data",
+        "MacBrowserTest.test_logout_requires_confirmed_removal",
         "MacBrowserTest.test_browser_discovery_prefers_chrome_over_edge_and_brave",
         "MacBrowserTest.test_process_matching_isolates_exact_profile_dir",
         "MacBrowserTest.test_process_matching_handles_spaces_and_unicode_paths",
@@ -297,6 +299,9 @@ SWIFT_REQUIRED = {
     "LiveSessionTests.CredentialVaultTests testTamperAndStaleWriterNeverReplaceFile",
     "LiveSessionTests.CredentialVaultTests testFailedRecheckWritePermanentlyRevokesBothExpiredAndSwitchedIdentity",
     "LiveSessionTests.SiteAccountTests testExitRevokesImmediatelyRejectsDelayedVerificationAndRetriesAfterRestart",
+    "LiveSessionTests.SiteAccountTests testUnverifiedBrowserAccountChangeDetachesOldJobs",
+    "LiveSessionTests.SiteAccountTests testBrowserLaunchRequiresDurableSuspensionAndCurrentOperation",
+    "LiveSessionTests.SiteAccountTests testLogoutAfterImportAlsoChecksIsolatedProfiles",
     "LiveSessionTests.SiteAccountTests testBackwardCompatibleVaultRecordDecodesWithoutNewFields",
     "LiveSessionTests.SiteAccountTests testBilibiliAutoRefreshRotatesCookiesPreservesAccountIDAndRevokesOldGrant",
     "LiveSessionTests.SiteAccountTests testBilibiliRefreshOfflineKeepsSavedCookiesAndMarksUnavailable",
