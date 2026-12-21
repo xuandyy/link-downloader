@@ -208,7 +208,7 @@ public final class WindowSession: ObservableObject {
     @Published public private(set) var shutdownIssue: String?
     private var sequence = 100
     private var resolveID: Int?
-    private var discarded = false
+    var discarded = false
     private var covers: [Int: UUID] = [:]
     private var retained: [UUID] = []
     private var parseID: Int?
@@ -449,9 +449,10 @@ public final class WindowSession: ObservableObject {
             notice = "引擎不支持登录，请关闭使用登录后匿名解析。"
             return
         }
+        let revision = listKind == nil ? nil : accountSnapshot.sites[site]?.revision
         parsing = true
         resolvingAccount = Task {
-            let grant = await prepareGrant(for: site)
+            let grant = await prepareGrant(for: site, expecting: revision)
             guard !Task.isCancelled, ready else { return }
             parsing = false
             guard !discarded else { return }
@@ -466,7 +467,7 @@ public final class WindowSession: ObservableObject {
         }
     }
 
-    func prepareGrant(for site: AccountSite) async -> AccountAuthorization? {
+    func prepareGrant(for site: AccountSite, expecting revision: UUID? = nil) async -> AccountAuthorization? {
         guard let engine = connection, ready, !Task.isCancelled else { return nil }
         if !hasActiveWebLogin {
             if await accounts.needsBrowserRefresh(site) {
@@ -481,6 +482,7 @@ public final class WindowSession: ObservableObject {
             }
         }
         guard ready, !Task.isCancelled, let grant = await accounts.authorization(site),
+              revision == nil || revision == grant.version,
               connection === engine, ready, !Task.isCancelled, await grants.install(site.rawValue, grant) else { return nil }
         return grant
     }

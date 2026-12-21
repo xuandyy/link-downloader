@@ -8,7 +8,7 @@ func videoURL(_ raw: String) -> String? {
     let path = url.path.split(separator: "/")
     guard path.count == 2, path[0] == "video" else { return nil }
     let base = "https://www.bilibili.com/video/\(path[1])/"
-    if let page = url.queryItems?.first(where: { $0.name == "p" })?.value.flatMap(Int.init), page > 0 {
+    if let page = url.queryItems?.first(where: { $0.name == "p" })?.value.flatMap(Int.init), page > 1 {
         return base + "?p=\(page)"
     }
     return base

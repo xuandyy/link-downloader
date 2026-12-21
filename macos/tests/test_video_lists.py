@@ -66,6 +66,9 @@ class VideoListTests(unittest.TestCase):
         self.assertEqual(events.update.call_args.args[0]['sources'][0]['key'], 'up:1')
         lists.confirm(1)
         self.assertEqual(lists.cursors, {})
+        from macos.engine.media_core import MediaError
+        with self.assertRaisesRegex(MediaError, 'access_expired'):
+            lists.start(2, dict(handle='a', url='https://space.bilibili.com/1', key='up:1', accessRevision='new'))
 
     def test_unconfirmed_replacement_does_not_steal_handle(self):
         events, reader = Mock(), Mock()
@@ -80,5 +83,5 @@ class VideoListTests(unittest.TestCase):
             if rid == 0:
                 lists.confirm(rid)
         lists.stop()
-        self.assertEqual(lists.handle, 'first')
+        self.assertEqual(lists.handle[0], 'first')
         self.assertEqual(lists.cursors['up:1'][0], 2)

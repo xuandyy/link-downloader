@@ -140,6 +140,11 @@ class ListTests(unittest.TestCase):
 
     def test_rate_backoff_is_bounded_and_stop_is_per_call(self):
         reader = bili.Reader(None, FAV, None)
+        for hint in ('请先登陆', '访问受限', 'sign in'):
+            self.answers = [(200, {}, dict(code=-412, message=hint))]
+            with patch.object(self.stop, 'wait') as wait, self.assertRaisesRegex(MediaError, 'site_restricted'):
+                reader.read('', 1, set(), stop=self.stop)
+            wait.assert_not_called()
         self.answers = [(412, {}, b''), (200, {}, dict(code=-412)), (200, {}, dict(code=-412))]
         with patch.object(self.stop, 'wait') as wait, self.assertRaisesRegex(MediaError, 'site_restricted'):
             reader.read('', 1, set(), stop=self.stop)

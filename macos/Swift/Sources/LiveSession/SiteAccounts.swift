@@ -39,6 +39,8 @@ private struct StoredLogin: Codable {
 }
 
 public struct AccountSummary: Sendable {
+    // Bind a list action to the login shown when it was requested.
+    var revision: UUID?
     public let status: AccountStatus
     public internal(set) var source: LoginSource?
     public internal(set) var expiry: Date?
@@ -191,6 +193,10 @@ public actor SiteAccounts {
         var sites = [AccountSite: AccountSummary]()
         for site in AccountSite.allCases {
             sites[site] = summary(site, data: records[site.rawValue])
+            if site == .bilibili, let status = sites[site]?.status,
+               status == .valid || status == .pending || status == .unavailable {
+                sites[site]?.revision = grantVersion(site)
+            }
         }
         return AccountSnapshot(lockState: state, sites: sites)
     }
@@ -269,11 +275,17 @@ public actor SiteAccounts {
         return now() - last >= Self.bilibiliRefreshInterval
     }
 
+    private func grantVersion(_ site: AccountSite) -> UUID {
+        if let existing = versions[site] { return existing }
+        let version = UUID()
+        versions[site] = version
+        return version
+    }
+
     func authorization(_ site: AccountSite) -> AccountAuthorization? {
         guard protection == .available, revocations.failure(site) == nil, checked[site] != .expired,
               let login = try? read(site), let cookies = live(login) else { return nil }
-        let version = versions[site] ?? UUID()
-        versions[site] = version
+        let version = grantVersion(site)
         // Bilibili also sets profile and CSRF cookies. Its player echoes
         // profile fields in media URLs and CC metadata. Only the session
         // cookie is needed for read-only playback. Keep its original scope.

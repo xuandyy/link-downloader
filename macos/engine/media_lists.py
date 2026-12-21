@@ -49,7 +49,10 @@ class VideoLists:
         if (not isinstance(key, str) or not isinstance(url, str) or not isinstance(handle, str) or not 1 <= len(handle) <= 64
                 or revision is not None and not isinstance(revision, str)):
             raise MediaError('invalid_request')
+        handle = (handle, url, revision)
         with self.lock:
+            if key and self.handle and handle[0] == self.handle[0] and handle != self.handle:
+                raise MediaError('access_expired')
             if key not in ('', '@sources') and handle != self.handle:
                 raise MediaError('invalid_request')
             if self.active or self.pending or not self.slots.acquire(False):

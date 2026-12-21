@@ -190,7 +190,8 @@ def _get(network, path, params, stop, *, posts=False):
         if code == -412 or reply.status_code == 412 and code in (None, 0):
             # Retry only temporary throttling, never an explicit challenge.
             message = str(payload.get('message') or payload.get('msg') or '')
-            if not delay or re.search(r'验证|风控|权限|登录|拦截|captcha|forbidden|blocked|denied', message, re.I):
+            if not delay or (message and not re.fullmatch(
+                    r'(?:请求太频繁|请求过于频繁|访问频繁|限流|too many requests)[。.!！]?', message.strip(), re.I)):
                 raise MediaError('site_restricted')
             stop.wait(delay)
             _check(stop)

@@ -75,6 +75,12 @@ extension WindowSessionTests {
 }
 
 extension WindowSessionTests {
+    func testFirstEpisodeIsSameWorkWhenDeduplicating() {
+        let base = "https://www.bilibili.com/video/BV1444444444"
+        XCTAssertEqual(videoURL(base + "/"), videoURL(base + "?p=1"))
+        XCTAssertNotEqual(videoURL(base), videoURL(base + "/?p=2"))
+    }
+
     private var singleVideo: String {
         """
         name = p['url'].split('/')[-1]

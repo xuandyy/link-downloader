@@ -105,6 +105,7 @@ extension WindowSession {
     public func openMyVideos() {
         guard ready, !parsing else { return }
         guard supportsLists && supportsGrants else { notice = "请使用支持 B 站列表和登录的完整应用。"; return }
+        discarded = false
         route("mine", kind: "mine")
     }
 

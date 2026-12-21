@@ -254,14 +254,15 @@ extension WindowIntegrationTests {
             XCTAssertEqual(saved, .saved)
             await seed.lock()
             try await session.accounts.unlock(passphrase: phrase)
-            await session.refreshAccounts()
+            if token == "synthetic-first" { await session.refreshAccounts() }
         }
         try await signIn("synthetic-first")
         let grant = await session.accounts.authorization(.bilibili)
         let revision = try XCTUnwrap(grant?.version)
         XCTAssertFalse(FileManager.default.fileExists(atPath: work.appendingPathComponent("bili.trace").path))
+        session.discardVideoParse()
         session.openMyVideos()
-        try await waitFor { !session.parsing && session.videoList?.loading == false }
+        try await waitFor { !session.parsing && session.videoList?.loading != true }
         let list = try XCTUnwrap(session.videoList, session.notice)
         XCTAssertEqual(Set(list.sources.map(\.key)), ["fav:123", "fav:91", "season:42:7", "fav:300", "watchlater"])
         XCTAssertEqual(list.revision, revision)
@@ -282,13 +283,20 @@ extension WindowIntegrationTests {
         XCTAssertEqual(session.videoList?.selected.count, 1)
         let beforeLock = try biliRequests()
         await session.accounts.lock()
-        await session.refreshAccounts()
+        try await waitFor { session.videoList == nil }
         XCTAssertNil(session.videoList)
         XCTAssertNil(session.videoBatch)
         try await seed.unlock(passphrase: phrase)
         try await signIn("synthetic-second")
+        // The screen still represents the original account while the vault has changed.
+        session.openMyVideos()
+        try await waitFor { !session.parsing }
+        XCTAssertNil(session.videoList)
+        await session.refreshAccounts()
         let replacement = await session.accounts.authorization(.bilibili)
         XCTAssertNotEqual(try XCTUnwrap(replacement?.accountID), grant?.accountID)
+        XCTAssertTrue(session.ready, session.notice)
+        XCTAssertFalse(session.grants.current(.bilibili, try XCTUnwrap(replacement?.version)))
         session.showVideos()
         session.joinVideos(download: true)
         session.refreshHistory()
