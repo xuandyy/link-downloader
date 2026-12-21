@@ -17,7 +17,7 @@ extension WindowSessionTests {
                         basename=path.stem, directory=str(path.parent), directoryDevice=str(st.st_dev),
                         directoryInode=str(path.parent.stat().st_ino), path=str(path), identity=identity,
                         sha256='DKsclhdAT68rJOIh4YnKWUWBPhTT92Y0WwnKE7vij/w=', deliveredAt=1700000000,
-                        missingFragments=2, missingSeconds=1.5)
+                        missingFragments=2, missingSeconds=1.5, code='ownership_changed')
             send(id=id, result=dict(items=[item], next=None if p else '2'))
         elif method == 'removeHistory':
             assert p == {'jobId':'newest'}
@@ -32,6 +32,7 @@ extension WindowSessionTests {
         XCTAssertEqual(s.history.map(\.status), [.incomplete])
         let first = try XCTUnwrap(s.history.first)
         XCTAssertTrue(first.message.contains("1.5"))
+        XCTAssertTrue(first.message.contains("成品已交付，清理异常"))
         XCTAssertTrue(s.hasMoreHistory)
         s.loadMoreHistory()
         try await waitFor { !s.historyBusy }

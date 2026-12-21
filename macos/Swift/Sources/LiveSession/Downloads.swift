@@ -62,6 +62,36 @@ private struct Metrics: Decodable {
     var identity: FileIdentity?
 }
 
+// The event is mandatory. A legacy engine may omit metrics and attempt metadata.
+private struct DownloadFrame: Decodable {
+    let event: DownloadEvent
+    let metrics: Metrics?
+    let attempt: JobAttempt?
+    let accepted: JobAttempt?
+
+    init(from decoder: Decoder) throws {
+        event = try DownloadEvent(from: decoder)
+        metrics = try? Metrics(from: decoder)
+        attempt = try? JobAttempt(from: decoder)
+        if case .accepted = event { accepted = try? JobAttempt.Reply(from: decoder).result }
+        else { accepted = nil }
+    }
+}
+
+extension DownloadTask {
+    mutating func setDelivery(gaps: Int?, seconds: Double?, cleanupFailed: Bool) {
+        status = .delivered
+        message = ""
+        if let gaps, gaps > 0 {
+            status = .incomplete
+            message = "内容不完整，跳过 \(gaps) 片"
+            if let seconds { message += "，约 \(seconds) 秒" }
+            message += "。"
+        }
+        if cleanupFailed { message += "成品已交付，清理异常，请核对保留材料。" }
+    }
+}
+
 extension WindowSession {
     func prepare(_ url: URL, selecting: Bool = false) -> DirectoryIdentity? {
         if !selecting, defaultFolder == url, chosenDirectory == nil {
@@ -292,10 +322,9 @@ extension WindowSession {
     }
 
     func receiveDownload(_ data: Data) {
-        guard let event = try? JSONDecoder().decode(DownloadEvent.self, from: data) else { return }
-        let details = try? JSONDecoder().decode(Metrics.self, from: data)
-        if library != nil, let attempt = try? JSONDecoder().decode(JobAttempt.self, from: data),
-           let i = index(attempt.taskId) {
+        guard let frame = try? JSONDecoder().decode(DownloadFrame.self, from: data) else { return }
+        let event = frame.event, details = frame.metrics
+        if library != nil, let attempt = frame.attempt, let i = index(attempt.taskId) {
             guard tasks[i].jobID == attempt.jobId, tasks[i].version <= attempt.version else { return }
             tasks[i].version = attempt.version
         }
@@ -304,7 +333,7 @@ extension WindowSession {
             guard let key = requestIDToTask.removeValue(forKey: id),
                   let i = tasks.firstIndex(where: { $0.id == key }) else { return }
             if let previous = pendingAttempts.removeValue(forKey: id) {
-                guard let attempt = try? JSONDecoder().decode(JobAttempt.Reply.self, from: data).result,
+                guard let attempt = frame.accepted,
                       attempt.jobId == previous.jobID, attempt.version > previous.version,
                       tasks[i].version == previous.version else {
                     tasks[i].status = .unknown
@@ -317,7 +346,7 @@ extension WindowSession {
             }
             batch?.resolve(id, rejection: nil)
             engineTasks[taskID] = tasks[i].id
-            if library != nil, let attempt = try? JSONDecoder().decode(JobAttempt.Reply.self, from: data).result {
+            if library != nil, let attempt = frame.accepted {
                 tasks[i].jobID = attempt.jobId
                 tasks[i].version = attempt.version
                 tasks[i].attemptID = taskID
@@ -365,7 +394,6 @@ extension WindowSession {
             var task = tasks[i]
             task.subtitles = details?.subtitles ?? task.subtitles
             task.subtitleResults = details?.subtitleResults ?? []
-            task.status = .delivered
             task.reconciling = false
             task.path = path
             if file.deletingLastPathComponent().path == task.directory.path {
@@ -374,12 +402,10 @@ extension WindowSession {
                 task.sha256 = details?.sha256
             }
             if case let .deliveredWithGaps(_, _, count, seconds) = event {
-                task.status = .incomplete
-                task.message = "内容不完整，跳过 \(count) 片"
-                if let seconds { task.message += "，约 \(seconds) 秒" }
-                task.message += "。"
+                task.setDelivery(gaps: count, seconds: seconds, cleanupFailed: details?.code != nil)
+            } else {
+                task.setDelivery(gaps: nil, seconds: nil, cleanupFailed: details?.code != nil)
             }
-            if details?.code != nil { task.message += "成品已交付，清理异常，请核对保留材料。" }
             tasks[i] = task
             reportDownload(task)
         case let .paused(taskID):

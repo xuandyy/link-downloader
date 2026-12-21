@@ -100,14 +100,7 @@ extension WindowSession {
         item.subtitles = record.subtitles ?? false
         item.subtitleResults = record.subtitleResults ?? []
         item.path = path
-        item.status = .delivered
-        if let gaps = record.missingFragments, gaps > 0 {
-            item.status = .incomplete
-            item.message = "内容不完整，跳过 \(gaps) 片"
-            if let seconds = record.missingSeconds { item.message += "，约 \(seconds) 秒" }
-            item.message += "。"
-        }
-        if record.code != nil { item.message += "清理异常，请核对保留材料。" }
+        item.setDelivery(gaps: record.missingFragments, seconds: record.missingSeconds, cleanupFailed: record.code != nil)
         return item
     }
 }
