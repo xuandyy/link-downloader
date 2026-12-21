@@ -43,6 +43,11 @@ public enum AccountSite: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    func loginExpiry(in live: [SessionCookie]) -> Date? {
+        let deadline = live.filter { $0.name == requiredCookie && !$0.value.isEmpty }.compactMap(\.expires).min()
+        return deadline.map(Date.init(timeIntervalSince1970:))
+    }
+
     func usable(_ cookies: [SessionCookie], now: Double) -> [SessionCookie]? {
         guard cookies.allSatisfy({ $0.valid && Self.cookieOwner($0.domain) == self }) else { return nil }
         let live = cookies.filter { ($0.expires ?? .infinity) > now }

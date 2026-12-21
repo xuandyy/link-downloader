@@ -129,6 +129,13 @@ public actor SiteAccounts {
         } catch { return .unavailable }
     }
 
+    /// The website can revoke access earlier. No local estimate for undated logins.
+    public func loginExpiry(_ site: AccountSite) -> Date? {
+        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
+              let login = try? read(site), let cookies = live(login) else { return nil }
+        return site.loginExpiry(in: cookies)
+    }
+
     func authorization(_ site: AccountSite) -> AccountAuthorization? {
         guard protection == .available, revocations.failure(site) == nil, checked[site] != .expired,
               let login = try? read(site), let cookies = live(login) else { return nil }

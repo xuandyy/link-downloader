@@ -38,6 +38,7 @@ struct AccountsView: View {
     @State private var reset = false
     @State private var preview: CookiePreview?
     @State private var selected = Set<AccountSite>()
+    @State private var biliExpiry: Date?
     @State private var code: LoginCode?
     @State private var website: AccountSite?
     private var accounts: SiteAccounts { session.accounts }
@@ -144,6 +145,11 @@ struct AccountsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(site.title).font(.headline)
                 Text(status.label).font(.callout).foregroundStyle(.secondary)
+                if site == .bilibili && (status == .valid || status == .pending || biliExpiry != nil && status == .unavailable) {
+                    Text(biliExpiry.map { "标注到期 " + $0.formatted(date: .numeric, time: .shortened) } ?? "未注明到期时间")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .help("登录可能提前失效，可点「复查」。当前版本不会自动续期。")
+                }
             }
             Spacer()
             if status != .signedOut && !retry {
@@ -160,7 +166,7 @@ struct AccountsView: View {
             }
             if !retry {
                 if site == .bilibili {
-                    Button("扫码登录") {
+                    Button("网页扫码") {
                         message = ""
                         let login = LoginCode(accounts: accounts)
                         code = login
@@ -271,6 +277,7 @@ struct AccountsView: View {
     private func refresh() async {
         state = await accounts.lockState
         await session.refreshAccounts()
+        biliExpiry = state == .unlocked ? await accounts.loginExpiry(.bilibili) : nil
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
@@ -303,7 +310,7 @@ private struct CodeView: View {
             switch code.phase {
             case .requesting: ProgressView("正在获取二维码…")
             case .requestFailed: Text("未能获取或显示二维码。请检查网络，再点「换一张」重试。")
-            case .waiting: Text("请用哔哩哔哩 App 扫码")
+            case .waiting: Text("请用哔哩哔哩 App 扫码确认网页登录。当前版本不会自动续期。")
             case .scanned: Text("已扫码，请在手机上确认")
             case .expired: Text("二维码已过期，请换一张。")
             case .failed: Text("验证或保存未完成。请检查网络和权限，原登录已保留。")

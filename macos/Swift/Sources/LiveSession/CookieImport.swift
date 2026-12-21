@@ -35,8 +35,7 @@ struct CookieImport {
                 continue
             }
             groups[site] = live
-            let deadline = live.filter { $0.name == site.requiredCookie }.compactMap(\.expires).min()
-            expiry[site] = deadline.map(Date.init(timeIntervalSince1970:))
+            expiry[site] = site.loginExpiry(in: live)
         }
         guard !groups.isEmpty else { throw CookieImportError.noUsableAccounts }
         cookies = groups

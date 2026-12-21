@@ -170,3 +170,34 @@ extension SiteAccountTests {
         XCTAssertEqual(retry, .signedOut)
     }
 }
+
+extension SiteAccountTests {
+    func testLoginExpiryUsesOnlyTheLiveMainCookieAndSurvivesOfflineRecheck() async throws {
+        let vault = FixtureVault()
+        let accounts = SiteAccounts(vault: vault, verify: { _, _ in .unsupported })
+        let deadline = Date().timeIntervalSince1970.rounded() + 7200
+        let operation = await accounts.begin(.bilibili)
+        let result = await accounts.complete(try XCTUnwrap(operation), cookies: [
+            fixtureCookie("main", expires: deadline),
+            fixtureCookie("auxiliary", name: "extra", expires: deadline - 3600)
+        ])
+        XCTAssertEqual(result, .saved)
+        let reopened = SiteAccounts(vault: vault, verify: { _, _ in .offline })
+        let offline = await reopened.recheck(.bilibili)
+        XCTAssertEqual(offline, .unavailable)
+        let date = await reopened.loginExpiry(.bilibili)
+        XCTAssertEqual(date?.timeIntervalSince1970, deadline)
+        let expired = SiteAccounts(vault: vault, verify: { _, _ in .expired })
+        let state = await expired.recheck(.bilibili)
+        XCTAssertEqual(state, .expired)
+        let after = await expired.loginExpiry(.bilibili)
+        XCTAssertNil(after)
+        let next = await accounts.begin(.bilibili)
+        let empty = SessionCookie(name: "SESSDATA", value: "", domain: "bilibili.com", path: "/unused",
+                                  secure: true, hostOnly: false, expires: deadline)
+        let saved = await accounts.complete(try XCTUnwrap(next), cookies: [fixtureCookie("undated"), empty])
+        XCTAssertEqual(saved, .saved)
+        let unknown = await accounts.loginExpiry(.bilibili)
+        XCTAssertNil(unknown)
+    }
+}
