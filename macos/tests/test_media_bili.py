@@ -295,7 +295,7 @@ class ListTests(unittest.TestCase):
 
     def test_explicit_sources_then_select_same_number_different_kinds(self):
         reader = bili.Reader(None, SPACE, None)
-        lists = dict(items_lists=dict(seasons_list=[dict(meta=dict(season_id=42, name='甲'))],
+        lists = dict(items_lists=dict(seasons_list=[dict(meta='bad'), dict(meta=dict(season_id=42, name='甲'))],
                                       series_list=[dict(meta=dict(series_id=42, name='乙'))]))
         favs = dict(list=[dict(id=42, title='丙'), dict(id=43, title='隐藏', attr=1)])
         self.answers = [(200, {}, dict(code=0, data=d)) for d in (lists, favs)]

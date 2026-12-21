@@ -216,7 +216,9 @@ def archive_sources(mid, get):
     for kind, name in [('season', '合集'), ('series', '系列')]:
         field = 'seasons_list' if kind == 'season' else 'series_list'
         for item in items.get(field) or []:
-            meta = item.get('meta') or {}
+            meta = item.get('meta') if isinstance(item, dict) else None
+            if not isinstance(meta, dict):
+                continue
             sid = meta.get(kind + '_id')
             if sid:
                 title = meta.get('name') or ''
