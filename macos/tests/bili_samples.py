@@ -31,6 +31,12 @@ def install(work, *, personal=False):
         expected = 'SESSDATA=synthetic-first' if personal and site else None
         if request.headers.get('Cookie') != expected:
             os._exit(78)
+        if url.hostname == 'b23.tv':
+            trace('short')
+            # Block only the anonymous redirect until the test swaps identities.
+            with (work / 'redirect').open('rb') as gate:
+                gate.read(1)
+            return 302, {'Location': 'https://www.bilibili.com/list/watchlater'}, b''
         if personal and site:
             trace('authorized')
             if url.path == '/x/v3/fav/folder/created/list-all' and query.get('up_mid') == ['42']:

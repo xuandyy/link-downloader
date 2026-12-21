@@ -77,6 +77,8 @@ public final class WindowSession: ObservableObject {
     private var videoItems: [ResultCard] = []
     var resultSlots: Int { 64 - retained.count }
     var listRead: ListRead?
+    var inputLogin: UUID?
+    var listLogin: UUID? { useLogin ? accountSnapshot.sites[.bilibili]?.revision : nil }
     var supportsLists = false
     @Published public var saveSubtitles = false
     @Published public private(set) var supportsSubtitles = false
@@ -372,6 +374,7 @@ public final class WindowSession: ObservableObject {
             notice = "输入过长，请只粘贴一个链接。"
             return
         }
+        inputLogin = listLogin
         resolveID = id
         discarded = false
         parsing = true

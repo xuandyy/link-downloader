@@ -45,7 +45,10 @@ struct WindowView: View {
         .buttonStyle(.plain)
         .background(Color.page)
         .sheet(isPresented: $showAccounts) {
-            AccountsView(session: session)
+            AccountsView(session: session) {
+                navigation.focusInput()
+                session.openMyVideos()
+            }
         }
         .sheet(isPresented: $navigation.settings) {
             SettingsView(session: session)

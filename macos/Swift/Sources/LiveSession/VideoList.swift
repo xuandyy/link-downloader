@@ -77,8 +77,15 @@ extension WindowSession {
             notice = "当前引擎不支持 B 站列表，请更新应用或粘贴单个视频地址。"
             return
         }
+        if kind != "mine", inputLogin != listLogin,
+           !kind.isEmpty || URL(string: url)?.host.flatMap(AccountSite.forHost) == .bilibili {
+            notice = "B 站登录已变化，请重新解析。"
+            return
+        }
         switch kind {
-        case "": resolveAccount(url)
+        case "":
+            closeVideos()
+            resolveAccount(url)
         case "short":
             stopReading()
             parsing = true
@@ -150,7 +157,7 @@ extension WindowSession {
     }
 
     func receiveList(_ data: Data) {
-        if let revision = videoList?.revision, !grants.current(.bilibili, revision) {
+        if listRead?.short != true, let revision = videoList?.revision, !grants.current(.bilibili, revision) {
             releaseVideos()
             return
         }

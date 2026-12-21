@@ -40,6 +40,7 @@ private struct ActiveWebLogin: Identifiable {
 struct AccountsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var session: WindowSession
+    let openFavorites: () -> Void
     private var state: VaultLockState { session.accountSnapshot.lockState }
     @FocusState private var phraseFocused: Bool
     @State private var phrase = ""
@@ -224,6 +225,9 @@ struct AccountsView: View {
                     Button("电视端扫码") { startCode(.tv) }
                         .buttonStyle(.borderedProminent)
                     Button("网页扫码") { startCode(.web) }
+                    if status == .valid || status == .pending {
+                        Button("我的收藏夹") { dismiss(); openFavorites() }.disabled(session.parsing)
+                    }
                 } else if site == .douyin || site == .xiaohongshu || site == .x {
                     Button("网页登录") {
                         if let login = session.makeWebLogin(site: site) {

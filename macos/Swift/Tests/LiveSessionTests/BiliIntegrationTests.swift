@@ -241,6 +241,16 @@ extension WindowIntegrationTests {
 
     @MainActor
     func testPersonalFolderGrantAndSelectionRetireWhenLocked() async throws {
+        try await personalList(swapDuringRedirect: false)
+    }
+
+    @MainActor
+    func testShortListRedirectDoesNotAdoptReplacementAccount() async throws {
+        try await personalList(swapDuringRedirect: true)
+    }
+
+    @MainActor
+    private func personalList(swapDuringRedirect: Bool) async throws {
         let session = try await launchFavorites(personal: true)
         let store = work.resolvingSymlinksInPath().appendingPathComponent("library.accounts")
         let seed = SiteAccounts(directory: store, verify: { _, cookies in
@@ -281,6 +291,19 @@ extension WindowIntegrationTests {
         session.showVideos()
         session.toggleVideo(try XCTUnwrap(entries.first))
         XCTAssertEqual(session.videoList?.selected.count, 1)
+        var redirect: FileHandle?
+        if swapDuringRedirect {
+            session.clear()
+            let gate = work.appendingPathComponent("redirect")
+            XCTAssertEqual(mkfifo(gate.path, 0o600), 0)
+            let fd = open(gate.path, O_RDWR | O_NONBLOCK)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            let release = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            session.input = "https://b23.tv/list"
+            session.parse()
+            try await waitFor { (try? self.biliRequests().last) == "short" }
+            redirect = release
+        }
         let beforeLock = try biliRequests()
         await session.accounts.lock()
         try await waitFor { session.videoList == nil }
@@ -288,8 +311,13 @@ extension WindowIntegrationTests {
         XCTAssertNil(session.videoBatch)
         try await seed.unlock(passphrase: phrase)
         try await signIn("synthetic-second")
-        // The screen still represents the original account while the vault has changed.
-        session.openMyVideos()
+        if let redirect {
+            await session.refreshAccounts()
+            try redirect.write(contentsOf: Data([1]))
+        } else {
+            // The screen still represents the original account while the vault has changed.
+            session.openMyVideos()
+        }
         try await waitFor { !session.parsing }
         XCTAssertNil(session.videoList)
         await session.refreshAccounts()
