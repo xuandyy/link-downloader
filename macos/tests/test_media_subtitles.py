@@ -1,6 +1,7 @@
 """Controlled HTML5 tracks through the durable engine and actual filesystem."""
 import base64
 import hashlib
+import json
 from pathlib import Path
 import unittest
 from uuid import uuid4
@@ -170,13 +171,19 @@ MediaCore.retain = tracks
                 if not expected:
                     self.assertEqual(results, [({'status': 'missing'}, None)])
 
-    def test_bilibili_current_episode_cc_deferred_until_opt_in(self):
-        import json
+    def bilibili(self, second=None, injection=''):
+        """Use the real extractor for episode two, with loopback video and CC."""
         root = self.sample.root
         (root / 'cc.json').write_text(json.dumps({'body': [
             dict(content='第二集', **{'from': 0.15, 'to': 1.25})]}))
-        index = dict(code=0, data=dict(cid=202, subtitle=dict(subtitles=[
-            dict(lan='ai-zh', subtitle_url=self.sample.url('cc.json'))])))
+        tracks = [dict(lan='ai-zh', subtitle_url=self.sample.url('cc.json'))]
+        video = dict(url=self.sample.url('clip.mp4'), ext='mp4', format_id='1')
+        if second:
+            video['language'] = 'en'
+            (root / second).write_text(json.dumps({'body': [
+                {'content': 'Episode two', 'from': 0.2, 'to': 1.5}]}))
+            tracks.append(dict(lan='en', subtitle_url=self.sample.url(second)))
+        index = dict(code=0, data=dict(cid=202, subtitle=dict(subtitles=tracks)))
         (root / 'index.json').write_text(json.dumps(index))
         p = self.open(f"""
 from types import SimpleNamespace
@@ -190,7 +197,7 @@ def page(self, url, *args, **kwargs):
 BiliBiliIE._download_webpage_handle = page
 BiliBiliIE._download_json = lambda *a, **kw: dict(data=[dict(page=1), dict(page=2)])
 BiliBiliIE._download_playinfo = lambda *a, **kw: dict(dash=True)
-BiliBiliIE.extract_formats = lambda *a: [dict(url={self.sample.url('clip.mp4')!r}, ext='mp4', format_id='1')]
+BiliBiliIE.extract_formats = lambda *a: [{video!r}]
 original = requests.Session.send
 def send(session, request, **opts):
     if request.url.startswith('https://api.bilibili.com/x/player/wbi/v2?'):
@@ -203,9 +210,16 @@ from macos.engine.media_requests import Network
 proxies = Network.proxies
 Network.proxies = lambda self, url: ({{}} if url.startswith('https://api.bilibili.com/x/player/wbi/v2?')
                                       else proxies(self, url))
-""")
+""" + injection)
         item = self.client.parse(p, 'https://www.bilibili.com/video/BV1234567890?p=2')
         params = dict(self.client.directory(), resultId=item['resultId'], formatId=item['formats'][0]['formatId'])
+        if second:
+            params['basename'] = '课程'
+        return p, params
+
+    def test_bilibili_current_episode_cc_deferred_until_opt_in(self):
+        root = self.sample.root
+        p, params = self.bilibili()
         self.download(p, params, False)
         self.assertFalse((root / 'requested').exists())
         result, = self.download(p, params)['subtitleResults']
@@ -223,6 +237,7 @@ Network.proxies = lambda self, url: ({{}} if url.startswith('https://api.bilibil
                 self.assertEqual(invalid['code'], 'invalid_subtitle')
                 self.assertEqual(len(list(self.client.dest.glob('*.srt'))), 1)
         (root / 'cc.json').write_bytes(valid)
+        index = json.loads((root / 'index.json').read_text())
         index['data']['cid'] = 101
         (root / 'index.json').write_text(json.dumps(index))
         bad, = self.download(p, params)['subtitleResults']
@@ -230,7 +245,125 @@ Network.proxies = lambda self, url: ({{}} if url.startswith('https://api.bilibil
         self.assertEqual(len(list(self.client.dest.glob('*.srt'))), 1)
         self.client.stop(p)
 
-    def two_tracks(self):
+    def test_bilibili_cc_timeout_keeps_ai_and_same_name_file(self):
+        client = self.client
+        # Deterministic failure at the HTTP boundary. The generic timeout test
+        # exercises a real stalled socket.
+        p, params = self.bilibili('en.json', f"""
+def timeout(session, request, **opts):
+    if request.url == {self.sample.url('en.json')!r}:
+        open({str(self.sample.root / 'timed-out')!r}, 'x').close()
+        raise requests.exceptions.ReadTimeout()
+    return send(session, request, **opts)
+requests.Session.send = timeout
+""")
+        occupied = client.dest / '课程.zh.srt'
+        occupied.write_bytes(b'user edit')
+        original = occupied.stat().st_ino
+        event = self.download(p, params)
+        self.assertTrue((self.sample.root / 'timed-out').exists())
+        zh, en = event['subtitleResults']
+        saved = client.dest / '课程.zh (2).srt'
+        self.assertEqual((zh['status'], zh['kind'], zh['language'], zh['path']),
+                         ('delivered', 'automatic', 'zh', str(saved)))
+        self.assertEqual(saved.read_bytes(), '1\n00:00:00,150 --> 00:00:01,250\n第二集\n\n'.encode())
+        self.assertEqual(en, dict(status='failed', code='fetch_failed', language='en', kind='manual'))
+        client.stop(p)
+        p = self.open()
+        history, = client.call(p, 'history')['result']['items']
+        self.assertEqual(history['subtitleResults'], event['subtitleResults'])
+        client.stop(p)
+        self.assertEqual((occupied.stat().st_ino, occupied.read_bytes()), (original, b'user edit'))
+        self.assertEqual(set(client.dest.iterdir()), {occupied, saved, Path(event['path'])})
+
+    def test_bilibili_cc_cancel_before_late_second_track(self):
+        client = self.client
+        observed = self.sample.root / 'late-response'
+        p, params = self.bilibili('blocked', f"""
+from pathlib import Path
+from macos.engine import media_subtitles
+read = media_subtitles._read
+def observe(task, label, track):
+    result, data = read(task, label, track)
+    if label['language'] == 'en' and data:
+        Path({str(observed)!r}).write_bytes(data)
+    return result, data
+media_subtitles._read = observe
+""")
+        ref = client.call(p, 'download', **params, operationId=uuid4().hex, subtitles=True)['result']
+        self.assertTrue(self.sample.blocked.wait(5))
+        occupied = client.dest / '课程.zh.srt'
+        occupied.write_bytes(b'user edit')
+        original = occupied.stat().st_ino
+        self.assertEqual(client.call(p, 'pause', **ref)['error']['code'], 'invalid_task')
+        self.assertTrue(client.call(p, 'cancel', **ref)['result']['accepted'])
+        self.assertFalse(observed.exists())
+        self.sample.release.set()  # A valid CC response arrives after cancellation.
+        self.assertEqual(client.finish(p, ref['taskId'])[-1]['status'], 'cancelled')
+        self.assertEqual(observed.read_bytes(), b'1\n00:00:00,200 --> 00:00:01,500\nEpisode two\n\n')
+        client.stop(p)
+        p = self.open()
+        self.assertFalse(client.call(p, 'history')['result']['items'])
+        self.assertFalse(client.call(p, 'jobs')['result']['items'])
+        self.assertFalse(list((client.library / '.vd-media').iterdir()))
+        client.stop(p)
+        self.assertEqual(list(client.dest.iterdir()), [occupied])
+        self.assertEqual((occupied.stat().st_ino, occupied.read_bytes()), (original, b'user edit'))
+
+    def test_bilibili_and_inline_crash_after_first_srt(self):
+        client = self.client
+        crash = """
+from macos.engine import media_storage
+rename = media_storage._exclusive
+def interrupt(src_fd, src, dst_fd, dst):
+    rename(src_fd, src, dst_fd, dst)
+    if dst.endswith('.zh.srt'):
+        os._exit(78)
+media_storage._exclusive = interrupt
+"""
+        for source in ('bilibili', 'inline'):
+            with self.subTest(source=source):
+                client.library = client.home / source
+                client.dest = client.home / ('out-' + source)
+                client.dest.mkdir()
+                if source == 'bilibili':
+                    p, params = self.bilibili('en.json', crash)
+                    kind, content = 'automatic', '第二集'
+                else:
+                    p = self.open(self.two_tracks(inline='1\n00:00:00,150 --> 00:00:01,250\n内联') + crash)
+                    params = self.selection(p)
+                    kind, content = 'manual', '内联'
+                self.assertIn('result', client.call(p, 'download', **params, operationId=uuid4().hex, subtitles=True))
+                self.assertEqual(p.wait(timeout=10), 78)
+                video, zh = client.dest / '课程.mp4', client.dest / '课程.zh.srt'
+                self.assertEqual(set(client.dest.iterdir()), {video, zh})
+                self.assertEqual(video.read_bytes(), (self.sample.root / 'clip.mp4').read_bytes())
+                self.assertEqual(zh.read_bytes(), f'1\n00:00:00,150 --> 00:00:01,250\n{content}\n\n'.encode())
+                # Even a byte-identical second file has no ownership proof.
+                en = client.dest / '课程.en.srt'
+                en.write_text('1\n00:00:00,200 --> 00:00:01,500\nEpisode two\n\n' if source == 'bilibili'
+                              else '1\n00:00:00,001 --> 00:00:00,900\nEnglish\n\n')
+                before = {f: (f.stat().st_ino, f.read_bytes()) for f in client.dest.iterdir()}
+                p = self.open()
+                job, = client.call(p, 'jobs')['result']['items']
+                self.assertEqual(job['status'], 'unknown')
+                ref = dict(jobId=job['jobId'], version=job['version'])
+                self.assertIn('error', client.call(p, 'retry', **ref, fromStart=True))
+                receipt = client.call(p, 'reconcile', **ref)['result']
+                end = client.finish(p, receipt['taskId'])[-1]
+                self.assertEqual((end['status'], end['path']), ('delivered', str(video)))
+                first, second = end['subtitleResults']
+                self.assertEqual((first['status'], first['kind'], first['language'], first['path']),
+                                 ('delivered', kind, 'zh', str(zh)))
+                self.assertEqual(first['identity']['inode'], before[zh][0])
+                self.assertEqual(base64.b64decode(first['sha256']), hashlib.sha256(before[zh][1]).digest())
+                self.assertEqual(second, dict(status='failed', code='interrupted', language='en', kind='manual'))
+                history, = client.call(p, 'history')['result']['items']
+                self.assertEqual(history['subtitleResults'], end['subtitleResults'])
+                client.stop(p)
+                self.assertEqual(before, {f: (f.stat().st_ino, f.read_bytes()) for f in client.dest.iterdir()})
+
+    def two_tracks(self, *, inline=None):
         self.sample.root.joinpath('zh.vtt').write_text('WEBVTT\n\n00:00.001 --> 00:00.900\n中文')
         self.sample.root.joinpath('en.vtt').write_text('WEBVTT\n\n00:00.001 --> 00:00.900\nEnglish')
         return f"""
@@ -238,6 +371,8 @@ from macos.engine.media_core import MediaCore
 retain = MediaCore.retain
 def tracks(core, result_id, video, formats):
     video.info.update(language='en')
+    if {inline is not None}:
+        video.info['subtitles']['zh'] = [dict(data={inline!r}, ext='srt')]
     video.info['subtitles']['en'] = [dict(url={self.sample.url('en.vtt')!r}, ext='vtt')]
     retain(core, result_id, video, formats)
 MediaCore.retain = tracks
