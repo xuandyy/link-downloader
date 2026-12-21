@@ -141,6 +141,9 @@ MediaCore.retain = tracks
             (result, data), = prepare(SimpleNamespace(video=video, network=network, _stop=None))
             self.assertIsNone(data)
             self.assertEqual(result['status'], 'failed')
+            if body == 'unrelated':
+                # A revoked grant cannot validate a private language label.
+                self.assertEqual(result, dict(status='failed', code='access_expired'))
 
     def test_failed_subtitle_does_not_echo_a_private_language_tag(self):
         from types import SimpleNamespace

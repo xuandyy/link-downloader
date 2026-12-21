@@ -255,6 +255,44 @@ os.fstat = other_volume
             self.assertEqual(library.db.execute('SELECT * FROM preferences').fetchall(),
                              copy.execute('SELECT * FROM preferences').fetchall())
 
+    def test_ordinary_title_survives_preview_delivery_and_history(self):
+        from macos.tests.media_samples import MediaSamples
+        sample = self.enterContext(MediaSamples())
+        (sample.root / 'qa.html').write_text(
+            '<title>Q&amp;A - What is a Token?</title><video src="/clip.mp4"></video>')
+        p = self.engine()
+        self.call(p, 'openLibrary')
+        item = self.parse(p, sample.url('qa.html'))
+        title = 'Q&A - What is a Token?'
+        fmt = item['formats'][0]
+        self.assertEqual(item['title'], title)
+        self.assertEqual(fmt['basenameTitle'], title)
+        self.assertTrue(fmt['basenameQuality'].startswith(title + ' ['))
+        task = self.call(p, 'download', **self.directory(), resultId=item['resultId'],
+                         formatId=fmt['formatId'], operationId='1' * 32)['result']['taskId']
+        result = self.finish(p, task)[-1]
+        self.assertEqual(result['status'], 'delivered')
+        self.assertEqual(Path(result['path']).name, fmt['basenameQuality'] + '.mp4')
+        row, = self.call(p, 'history')['result']['items']
+        self.assertEqual((row['title'], row['path']), (title, result['path']))
+        self.stop(p)
+
+    def test_visible_titles_distinguish_words_from_credentials(self):
+        from macos.engine.media_selection import visible
+        for title in ('How does it work?', 'Q&A', 'LLM Token 原理', '饼干 Cookie 教程',
+                      'Password Managers', 'Digital Signature', 'Authorization Basics'):
+            with self.subTest(title=title):
+                self.assertEqual(visible(title, '媒体'), title)
+        for title in ('https://media.invalid/clip', '?session=Private123', 'x%26k%3DPrivate123',
+                      'token%253DPrivate123', 'token Private123', 'Password hunter2',
+                      'token "Private123"', 'password%20%27hunter2%27', 'refresh_token abcdefghijkl',
+                      'access_token abcdef', 'client_secret abcdef', 'cookie "aValue"', 'password "secret"',
+                      'Cookie: Private123', 'Authorization: Basic Private123', 'Bearer Private123',
+                      'refresh_token%3APrivate123', '"password": "Private123"', 'signature：Private123',
+                      '提取码 1234', '口令 1234', 'x' * 32):
+            with self.subTest(title=title):
+                self.assertEqual(visible(title, '媒体'), '媒体')
+
     def test_names_and_collisions(self):
         from macos.tests.media_samples import MediaSamples
         from uuid import uuid4

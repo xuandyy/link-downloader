@@ -548,6 +548,45 @@ class TrafficTest(unittest.TestCase):
             self.assertEqual(fetch_bytes(self.url('/member/more'), Network(), 7), b'caption')
         self.shutdown()
 
+    def test_subtitle_failures_follow_the_current_hop_and_preserve_other_tracks(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from macos.engine.media_access import AccessStore
+        from macos.engine.media_requests import Network, fetch_cover
+        from macos.engine.media_subtitles import prepare
+
+        store = AccessStore(loopback_only=True)
+        store.install('loopback', REVISION, [cookie(domain='127.0.0.1', hostOnly=True, secure=False)])
+        access = store.lookup(self.url('/member/track'), REVISION)
+        self.enterContext(patch.object(Network, 'loopback_only', True))
+        network = Network(access=access)
+        srt = '1\n00:00:00,100 --> 00:00:00,900\nOK\n\n'
+
+        def route(path, member):
+            if path == '/member/redirect':
+                return 302, b'', dict(Location=self.url('/public/401'))
+            if path == '/member/late':
+                store.revoke('loopback')
+                return 200, srt.encode(), {}
+            return int(path.split('/')[-1]), b'', {}
+
+        self.route = route
+        self.assertIsNone(fetch_cover(self.url('/member/401'), access))
+        for path, expected in [('/member/401', 'access_expired'), ('/member/403', 'access_denied'),
+                               ('/member/redirect', 'fetch_failed'), ('/member/late', 'access_expired')]:
+            with self.subTest(path=path):
+                info = dict(language='en', subtitles={'zh': [dict(data=srt)], 'en': [dict(url=self.url(path))]})
+                task = SimpleNamespace(video=SimpleNamespace(info=info), network=network, _stop=None)
+                first, second = prepare(task)
+                self.assertEqual(first, (dict(language='zh', kind='manual'), srt.encode()))
+                self.assertEqual(second, (dict(language='en', kind='manual', status='failed', code=expected), None))
+        self.assertIn(('/public/401', False, False), self.calls)
+        index = {'bili-cc': [dict(url=self.url('/member/401'), cid='1')]}
+        task.video.info = dict(subtitles=index)
+        self.assertEqual(prepare(task), [(dict(status='failed', code='access_expired'), None)])
+        self.assertEqual(self.calls[-1], ('/member/late', True, True))
+        self.shutdown()
+
     def test_cover_and_redirects(self):
         def route(path, member):
             if path == '/member/page.html':

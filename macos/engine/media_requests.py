@@ -235,7 +235,7 @@ def fetch_cover(url, access=None):
     return fetch_bytes(url, Network(access=access), 512 * 1024, ('image/jpeg', 'image/png', 'image/webp', 'image/gif'))
 
 
-def fetch_bytes(url, network, limit, mimes=None, *, user_agent=None):
+def fetch_bytes(url, network, limit, mimes=None, *, user_agent=None, report_access=False):
     import requests
 
     class ArtworkSession(requests.Session):
@@ -259,12 +259,16 @@ def fetch_bytes(url, network, limit, mimes=None, *, user_agent=None):
                 if hop == 0 and user_agent:
                     request.headers['User-Agent'] = user_agent
                 proxies = network.proxies(request.url)
-                network.authorize(request)
+                authorized = network.authorize(request)
                 with session.send(request, proxies=proxies, timeout=3,
                                   stream=True, allow_redirects=False) as response:
                     if response.is_redirect:
                         url = urljoin(request.url, response.headers['Location'])
                         continue
+                    # A redirect may end at an anonymous CDN. Only classify a
+                    # login failure when this hop actually carried a grant.
+                    if authorized and response.status_code in (401, 403):
+                        raise MediaError('access_expired' if response.status_code == 401 else 'access_denied')
                     mime = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
                     if (response.status_code != 200 or (mimes and mime not in mimes)
                             or response.headers.get('Content-Encoding', 'identity') != 'identity'
@@ -280,7 +284,10 @@ def fetch_bytes(url, network, limit, mimes=None, *, user_agent=None):
                             return data or None
                         image.extend(chunk)
                     return None
+    except MediaError:
+        if report_access:
+            raise
+        return None
     except Exception:
-        # A missing or malformed thumbnail cannot fail the media operation.
         return None
     return None

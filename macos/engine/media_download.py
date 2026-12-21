@@ -524,6 +524,11 @@ class Downloads:
         with self.lock:
             if len(self.active) >= 32:
                 raise MediaError('busy')
+            # A resume worker and the command loop can both submit the first
+            # task. Finish wrapping upstream functions once before either runs.
+            if not self.installed:
+                _install_hooks()
+                self.installed = True
             task.jobs = jobs
             task.report = self._updated
             task.files = _OwnedFiles(str(folder), jobs.library.root if jobs else None)
@@ -553,9 +558,6 @@ class Downloads:
                     task.files.storage.close()
                     raise
             self.active[task] = task_id, update
-        if not self.installed:
-            _install_hooks()
-            self.installed = True
         self.manager.add(task)
         return receipt
 

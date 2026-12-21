@@ -9,6 +9,50 @@ import unittest
 from macos.tests import test_media_cli
 
 
+class DownloadAdmissionTest(unittest.TestCase):
+    def test_concurrent_first_downloads_install_hooks_once(self):
+        import tempfile
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from macos.engine import media_download
+
+        downloads = media_download.Downloads(SimpleNamespace())
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(tempfile, 'tempdir', folder))
+        self.enterContext(patch.object(media_download.Network, 'loopback_only', True))
+        installing, release = threading.Event(), threading.Event()
+
+        def install():
+            if installing.is_set():
+                release.set()  # A second installer entered while the first was still running.
+            installing.set()
+            self.assertTrue(release.wait(5))
+
+        def submit(key):
+            return downloads.start(SimpleNamespace(info={}), SimpleNamespace(size=1), folder, key, None)
+
+        def admit(task):
+            self.addCleanup(task.files.storage.close)
+            self.assertTrue(release.is_set(), 'scheduled before installation finished')
+
+        hooks = self.enterContext(patch.object(media_download, '_install_hooks', side_effect=install))
+        downloads.manager.add = admit
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            background = pool.submit(submit, 'resumed')
+            self.assertTrue(installing.wait(5))
+            # Never sleep to guess whether the second submission would block.
+            # If admission is locked, let the first installation finish now.
+            if downloads.lock.acquire(blocking=False):
+                downloads.lock.release()
+            else:
+                release.set()
+            self.assertEqual(submit('new'), dict(taskId='new'))
+            self.assertEqual(background.result(timeout=5), dict(taskId='resumed'))
+        hooks.assert_called_once_with()
+
+
 class ConcurrencyTest(unittest.TestCase):
     def setUp(self):
         self.client = client = test_media_cli.CLITest()

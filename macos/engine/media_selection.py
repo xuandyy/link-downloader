@@ -8,8 +8,12 @@ from macos.engine.media_core import MediaError
 
 def visible(text, fallback, limit=140):
     text = unquote(str(text or ''))
-    if re.search(r'(?i)https?://|[?&=]|cookie|bearer|authorization|signature|token|password|'
-                 r'提取码|口令|[a-zA-Z0-9_-]{32,}', text):
+    # Keep questions and words like "Cookie" in ordinary titles. Reject
+    # explicit fields, quoted or identifier-like values and nested escapes
+    # before sanitizing separators.
+    if re.search(r'(?i)https?://|=|%[0-9a-f]{2}|bearer|提取码|口令|[a-z0-9_-]{32,}|'
+                 r'(?:access|refresh|auth|session|id)[_-]token|client[_-]secret|'
+                 r'''(?:cookie|authorization|signature|token|password)(?:[\s"'\\]*[:：]|\s+["'“‘]|\s+[a-z._+-]*\d)''', text):
         return fallback
     text = ''.join(' ' if unicodedata.category(c).startswith('C') or c in '/:\\' else c for c in text)
     return ' '.join(text.split()).encode()[:limit].decode(errors='ignore').strip(' .') or fallback

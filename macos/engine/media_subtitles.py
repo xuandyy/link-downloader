@@ -87,7 +87,7 @@ def _bilibili(index, task):
     # Use the same client as the player metadata request, without copying
     # extractor cookies or headers into the bounded subtitle transport.
     from yt_dlp.utils.networking import std_headers
-    raw = media_requests.fetch_bytes(index['url'], task.network, _LIMIT,
+    raw = media_requests.fetch_bytes(index['url'], task.network, _LIMIT, report_access=True,
                                      user_agent=std_headers['User-Agent'])
     if raw is None:
         raise MediaError('fetch_failed')
@@ -163,13 +163,14 @@ def _read(task, label, track):
     if task.network.access:
         try:
             task.network.access.guard(label)
-        except MediaError:
-            return dict(status='failed', code='invalid_subtitle'), None
+        except MediaError as exc:
+            # Never echo a label that the current grant could not validate.
+            return dict(status='failed', code=exc.code), None
     try:
         if 'data' in track:
             raw = track['data'].encode()
         else:
-            raw = media_requests.fetch_bytes(track['url'], task.network, _LIMIT)
+            raw = media_requests.fetch_bytes(track['url'], task.network, _LIMIT, report_access=True)
             if raw is None:
                 return dict(label, status='failed', code='fetch_failed'), None
         if track.get('ext') == 'bili-json':
@@ -187,6 +188,8 @@ def _read(task, label, track):
         if task.network.access:
             task.network.access.guard(data, label)
         return label, data
+    except MediaError as exc:
+        return dict(label, status='failed', code=exc.code), None
     except Exception:
         return dict(label, status='failed', code='invalid_subtitle'), None
 
