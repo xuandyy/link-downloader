@@ -174,18 +174,17 @@ class MediaCore:
                 continue
             # As in the desktop Parser, discard the extractor’s default selection.
             item = core.yt().YoutubeDL.sanitize_info(item, True)
-            choices = [option for option in core.build_options(item, self.settings.codec_preference)
-                       if option.kind in ('video', 'audio') and not option.convert]
-            if not choices:
+            video = core.Parser._make(url, item, self.settings)
+            if not item.get('title') and not item.get('id'):
+                video.title = 'Media'  # Never use the request URL as the fallback filename.
+            video.options = [o for o in video.options if o.kind in ('video', 'audio') and not o.convert]
+            if not video.options:
                 continue
-            title = item.get('title') or item.get('id') or 'Media'
-            video = core.ParsedVideo(url, item, title, core.platform_name(item),
-                                     item.get('duration') or 0, item.get('uploader') or '', choices)
             video.access = network.access
             if video.access:
-                video.access.guard(video.title, video.platform, video.uploader, *choices)
+                video.access.guard(video.title, video.platform, video.uploader, *video.options)
             result_id = uuid4().hex
-            formats = {uuid4().hex: option for option in choices}
+            formats = {uuid4().hex: option for option in video.options}
             display = _display(video, result_id, formats)
             address = urlsplit(url)
             if (address.hostname == 'www.bilibili.com' and address.path.startswith('/video/')

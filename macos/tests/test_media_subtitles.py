@@ -182,6 +182,16 @@ MediaCore.retain = tracks
             (dict(language='en', subtitles={'en-US': track('en')},
                   automatic_captions={'zh': track('中'), 'en-orig': track('auto')}),
              [('zh', 'automatic'), ('en-US', 'manual')]),
+            (dict(language='en', subtitles={'en-US': track('us'), 'en': track('en'), 'zh-Hant': track('繁')},
+                  automatic_captions={'zh-Hans': track('简')}), [('zh-Hant', 'manual'), ('en', 'manual')]),
+            (dict(language='en', automatic_captions={'en-US': track('us'), 'en': track('tr', translated=True)}),
+             [('en-US', 'automatic')]),
+            (dict(automatic_captions={'fr': track('fr')}), [('fr', 'automatic')]),
+            (dict(language='en', subtitles={'en': track('en')},
+                  automatic_captions={'cmn-Hans-orig': track('简')}),
+             [('cmn-Hans', 'automatic'), ('en', 'manual')]),
+            (dict(automatic_captions={'zh-Hans-orig': track('简'), 'zh-Hant': track('繁')}),
+             [('zh-Hans', 'automatic')]),
         ]:
             with self.subTest(expected=expected):
                 task = SimpleNamespace(video=SimpleNamespace(info=info), network=SimpleNamespace(access=None), _stop=None)
@@ -189,6 +199,20 @@ MediaCore.retain = tracks
                 self.assertEqual([(r['language'], r['kind']) for r, data in results if data], expected)
                 if not expected:
                     self.assertEqual(results, [({'status': 'missing'}, None)])
+
+        # Both choices have the same published label; check which text was actually selected.
+        from app.core.subtitles import pick_subtitles
+        info = dict(language='en', automatic_captions={'en': track('other'), 'en-orig': track('original')})
+        self.assertEqual(pick_subtitles(info), ([], ['en-orig']))
+        task = SimpleNamespace(video=SimpleNamespace(info=info), network=SimpleNamespace(access=None), _stop=None)
+        (label, data), = prepare(task)
+        self.assertEqual(label, dict(language='en', kind='automatic'))
+        self.assertIn(b'original', data)
+        pair = [('zh-Hans-orig', track('original')), ('zh-Hans', track('other'))]
+        for entries in (pair, reversed(pair)):
+            task.video.info = dict(language='zh', automatic_captions=dict(entries))
+            (_, data), = prepare(task)
+            self.assertIn(b'original', data)
 
     def bilibili(self, second=None, injection=''):
         """Use the real extractor for episode two, with loopback video and CC."""

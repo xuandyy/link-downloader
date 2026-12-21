@@ -55,7 +55,9 @@ MediaCore.__init__ = wrapped
         self.extractor("""
     def extract(options, url):
         info = original(options, url)
-        info.update(title='示例一', duration=2, uploader='测试作者')
+        info.update(title='示例一', duration=2, uploader='测试作者', channel='测试频道')
+        if url.endswith('/clip.mp4'):
+            info.update(title=None, id=None, uploader=None)
         return info
 """)
         item, = c.parse(s.dash())
@@ -66,6 +68,9 @@ MediaCore.__init__ = wrapped
         self.assertTrue(item['formats'][0]['codec'])
         self.assertGreater(item['formats'][0]['bitrate'], 0)
         self.assertGreater(item['formats'][0]['size'], 0)
+        self.assertNotIn(s.url(''), str(item))
+        item, = c.parse(s.url('clip.mp4'))
+        self.assertEqual((item['author'], item['title']), ('测试频道', 'Media'))
         self.assertNotIn(s.url(''), str(item))
 
     def test_cover_is_separate(self):

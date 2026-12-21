@@ -109,9 +109,8 @@ def _bilibili(index, task):
 
 def _choices(info):
     """Keep upstream language priorities, including a labelled first-track fallback."""
-    from app.core.subtitles import SUB_ZH, _orig_lang
-    original = _orig_lang(info)
-    tracks = []
+    from app.core.subtitles import _orig_lang, _zh_sub, pick_subtitles
+    tracks = dict(manual={}, automatic={}, translated={})
     for group in ('subtitles', 'automatic_captions'):
         for key, formats in (info.get(group) or {}).items():
             if not isinstance(key, str) or not isinstance(formats, list):
@@ -132,26 +131,32 @@ def _choices(info):
             kind = 'automatic' if automatic else 'manual'
             if 'tlang' in query or fmt.get('translated'):
                 kind = 'translated'
-            tracks.append((dict(language=lang, kind=kind), fmt))
+            key = lang.lower()
+            if kind != 'manual' and code.lower().endswith('-orig'):
+                key += '-orig'
+            tracks[kind].setdefault(key, (dict(language=lang, kind=kind), fmt))
 
-    def rank(track):
-        label, _ = track
-        lang = label['language'].lower()
-        return (('manual', 'automatic', 'translated').index(label['kind']),
-                SUB_ZH.index(lang) if lang in SUB_ZH else len(SUB_ZH),
-                lang != original)
+    # Preserve Mac labels and manual > automatic > translation, including plain zh.
+    # Let the shared picker handle exact, regional and -orig language preferences.
+    subs = tracks['manual'].copy()
+    original = _orig_lang(info)
+    for pool in tracks.values():
+        languages = [k.removesuffix('-orig') for k in pool]
+        zh = _zh_sub(languages) or next((k for k in languages if k.startswith('zh-')), None)
+        if zh:
+            subs['zh'] = pool.get(zh + '-orig') or pool[zh]
+            break
+    for pool in (tracks['automatic'], tracks['translated']):
+        auto = {k: v for k, v in pool.items() if k.partition('-')[0] == original}
+        if auto:
+            auto.setdefault(original, next(iter(auto.values())))  # e.g. en-US for en
+            break
+    if not subs and not auto:
+        subs = tracks['automatic'] or tracks['translated']  # first-track fallback
+    human, autos = pick_subtitles(dict(info, subtitles=subs, automatic_captions=auto))
 
-    selected = []
-    for language in ('zh', original):
-        if language:
-            matches = [t for t in tracks if (t[0]['language'].lower().split('-')[0] == language
-                       or language == 'zh' and t[0]['language'].lower() in SUB_ZH)]
-            if matches:
-                selected.append(min(matches, key=rank))
-    if not selected and tracks:
-        selected.append(min(tracks, key=rank))
     seen = set()
-    for label, fmt in selected:
+    for label, fmt in [subs[k] for k in human] + [auto[k] for k in autos]:
         source = (fmt.get('url'), fmt.get('data'))
         if source not in seen:
             seen.add(source)
