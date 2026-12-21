@@ -205,6 +205,14 @@ struct WindowView: View {
                 }
             }
             Spacer(minLength: 12)
+            Button {
+                navigation.focusInput()
+                session.openMyVideos()
+            } label: {
+                Label("我的 B 站收藏夹", systemImage: "star")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10).contentShape(Rectangle())
+            }.disabled(busy)
             Button { showAccounts = true } label: {
                 Label("网站账号", systemImage: session.accountsUnlocked ? "person.crop.circle" : "lock.circle")
                     .frame(maxWidth: .infinity, alignment: .leading)

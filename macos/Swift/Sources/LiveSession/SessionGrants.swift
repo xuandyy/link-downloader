@@ -8,6 +8,11 @@ final class SessionGrants: @unchecked Sendable {
     private var channel: PrivateChannel?
     private var active = [String: UUID]()
     private var revoked = Set<UUID>()
+    @MainActor var onRevoke: ((UUID) -> Void)?
+
+    func current(_ site: AccountSite, _ version: UUID) -> Bool {
+        queue.sync { active[site.rawValue] == version && !revoked.contains(version) }
+    }
 
     func attach(_ new: PrivateChannel?) {
         queue.async {
@@ -19,6 +24,7 @@ final class SessionGrants: @unchecked Sendable {
     func revoke(_ site: String, _ version: UUID) {
         queue.sync {
             revoked.insert(version)
+            Task { @MainActor in self.onRevoke?(version) }
             guard active[site] == version else { return }
             active[site] = nil
             if let data = try? JSONEncoder().encode(["revoke": site]), channel?.send(data) == true { return }

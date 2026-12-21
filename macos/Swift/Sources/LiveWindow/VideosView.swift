@@ -19,7 +19,7 @@ struct VideosView: View {
                     Button("关闭", action: session.closeVideos).keyboardShortcut(.cancelAction)
                 }
                 HStack {
-                    if list.sources.count > 1 {
+                    if list.sources.count > 1 || (list.source == nil && !list.sources.isEmpty) {
                         Menu(list.source?.label ?? "选择来源") {
                             ForEach(list.sources) { source in
                                 Button(source.label) { query = ""; session.switchVideos(source.key) }
@@ -64,7 +64,7 @@ struct VideosView: View {
                     Text("分集不明确时请在卡片上确认。取消勾选可逐条选档。").foregroundColor(.secondary)
                 }
                 HStack {
-                    if list.source == nil && !list.loading { Button("重新读取") { session.readVideos() } }
+                    if list.source == nil && list.sources.isEmpty && !list.loading { Button("重新读取") { session.readVideos() } }
                     Button("清空全部选择", action: session.clearSelection).disabled(list.selected.isEmpty)
                     Spacer()
                     Button(download ? "加入解析并下载 \(count) 项" : "仅加入解析 \(count) 项") {

@@ -59,7 +59,7 @@ public struct VideoList {
     public func filtered(_ query: String) -> [VideoEntry] {
         query.isEmpty ? entries : entries.filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
-    public var title: String { source?.label ?? "B 站列表" }
+    public var title: String { source?.label ?? (url == "mine" ? "我的 B 站收藏夹" : "B 站列表") }
 }
 
 struct ListRead {
@@ -84,11 +84,35 @@ extension WindowSession {
             parsing = true
             readVideos(short: url)
         default:
-            if videoList?.url == url { showVideos(); return }
-            releaseVideos()
-            videoList = VideoList(url: url, home: kind == "space")
-            readVideos()
+            if kind == "mine" || kind == "watchlater" {
+                guard useLogin else { notice = "请先勾选「使用登录」。"; return }
+                guard accountsUnlocked else {
+                    notice = accountSnapshot.lockState == .locked
+                        ? "请先在「网站账号」中解锁。" : "请先在「网站账号」中登录 B 站。"
+                    return
+                }
+                switch accountStates[.bilibili] {
+                case .pending, .valid: break
+                case .expired: notice = "B 站登录已失效，请重新登录。"; return
+                case .unavailable: notice = "暂时无法验证 B 站账号，请检查网络后复查。"; return
+                default: notice = "请先在「网站账号」中登录 B 站。"; return
+                }
+            }
+            resolveAccount(url, listKind: kind)
         }
+    }
+
+    public func openMyVideos() {
+        guard ready, !parsing else { return }
+        guard supportsLists && supportsGrants else { notice = "请使用支持 B 站列表和登录的完整应用。"; return }
+        route("mine", kind: "mine")
+    }
+
+    func openVideos(_ url: String, kind: String, revision: UUID?) {
+        if videoList?.url == url && videoList?.revision == revision { showVideos(); return }
+        releaseVideos()
+        videoList = VideoList(url: url, revision: revision, home: kind == "space")
+        readVideos()
     }
 
     public func loadVideoSources() {
@@ -125,6 +149,10 @@ extension WindowSession {
     }
 
     func receiveList(_ data: Data) {
+        if let revision = videoList?.revision, !grants.current(.bilibili, revision) {
+            releaseVideos()
+            return
+        }
         struct Page: Decodable {
             var event, code, url, kind, note: String?
             var source: VideoSource?
@@ -157,7 +185,10 @@ extension WindowSession {
             case "list_missing": videoList?.message = "列表不存在或已删除。"
             case "site_restricted": videoList?.message = "B 站限制访问，已停止读取。"
             case "access_denied": videoList?.message = "没有权限查看此列表。"
-            case "access_expired": videoList?.message = "请在网站账号中检查 B 站登录。"
+            case "access_expired":
+                releaseVideos()
+                notice = "B 站登录已失效，请在「网站账号」中重新登录。"
+            case "network_failed", "proxy_failed", "proxy_unsupported": videoList?.message = advice(page.code ?? "")
             default: videoList?.message = "读取失败，请检查网络后重试。"
             }
             return

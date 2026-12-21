@@ -3,14 +3,14 @@ import XCTest
 
 extension WindowIntegrationTests {
     @MainActor
-    private func launchFavorites() async throws -> WindowSession {
+    private func launchFavorites(personal: Bool = false) async throws -> WindowSession {
         let initial = try await launch(persistent: true)
         await withCheckedContinuation { continuation in initial.shutdown { continuation.resume() } }
         let wrapper = work.appendingPathComponent("engine/macos/engine/media_engine.py")
         let code = try String(contentsOf: wrapper, encoding: .utf8)
         let setup = """
         from macos.tests.bili_samples import install
-        install(Path.cwd().parent)
+        install(Path.cwd().parent, personal=\(personal ? "True" : "False"))
         media_engine.main()
         """
         try code.replacingOccurrences(of: "media_engine.main()", with: setup)
@@ -237,5 +237,65 @@ extension WindowIntegrationTests {
         session.refreshHistory()
         try await waitFor { !session.historyBusy }
         XCTAssertEqual(Set(session.history.compactMap(\.path)), Set(paths))
+    }
+
+    @MainActor
+    func testPersonalFolderGrantAndSelectionRetireWhenLocked() async throws {
+        let session = try await launchFavorites(personal: true)
+        let store = work.resolvingSymlinksInPath().appendingPathComponent("library.accounts")
+        let seed = SiteAccounts(directory: store, verify: { _, cookies in
+            .valid(identity: cookies.first?.value == "synthetic-first" ? "42" : "84")
+        })
+        let phrase = UUID().uuidString
+        try await seed.create(passphrase: phrase, confirmation: phrase)
+        func signIn(_ token: String) async throws {
+            let op = await seed.begin(.bilibili)
+            let saved = await seed.complete(try XCTUnwrap(op), cookies: [fixtureCookie(token)], source: .biliWeb)
+            XCTAssertEqual(saved, .saved)
+            await seed.lock()
+            try await session.accounts.unlock(passphrase: phrase)
+            await session.refreshAccounts()
+        }
+        try await signIn("synthetic-first")
+        let grant = await session.accounts.authorization(.bilibili)
+        let revision = try XCTUnwrap(grant?.version)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: work.appendingPathComponent("bili.trace").path))
+        session.openMyVideos()
+        try await waitFor { !session.parsing && session.videoList?.loading == false }
+        let list = try XCTUnwrap(session.videoList, session.notice)
+        XCTAssertEqual(Set(list.sources.map(\.key)), ["fav:123", "fav:91", "season:42:7", "fav:300", "watchlater"])
+        XCTAssertEqual(list.revision, revision)
+        session.switchVideos("fav:123")
+        try await waitFor { session.videoList?.loading == false }
+        let entries = try XCTUnwrap(session.videoList?.entries)
+        let choice = try XCTUnwrap(entries.last)
+        session.toggleVideo(choice)
+        session.joinVideos(download: false)
+        try await waitFor { session.videoBatch?.running == false }
+        XCTAssertEqual(session.cards.map(\.source), [choice.url])
+        let card = try XCTUnwrap(session.cards.first, session.notice)
+        XCTAssertEqual(card.revision, revision)
+        XCTAssertTrue(card.format?.label.contains("640x360") == true)
+
+        session.showVideos()
+        session.toggleVideo(try XCTUnwrap(entries.first))
+        XCTAssertEqual(session.videoList?.selected.count, 1)
+        let beforeLock = try biliRequests()
+        await session.accounts.lock()
+        await session.refreshAccounts()
+        XCTAssertNil(session.videoList)
+        XCTAssertNil(session.videoBatch)
+        try await seed.unlock(passphrase: phrase)
+        try await signIn("synthetic-second")
+        let replacement = await session.accounts.authorization(.bilibili)
+        XCTAssertNotEqual(try XCTUnwrap(replacement?.accountID), grant?.accountID)
+        session.showVideos()
+        session.joinVideos(download: true)
+        session.refreshHistory()
+        try await waitFor { !session.historyBusy }
+        XCTAssertTrue(session.history.isEmpty)
+        XCTAssertTrue(session.tasks.isEmpty)
+        XCTAssertNil(session.videoList)
+        XCTAssertEqual(try biliRequests(), beforeLock)
     }
 }

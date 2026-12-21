@@ -1,4 +1,4 @@
-"""Synthetic public favorites. Only the HTTP responses replace the site."""
+"""Synthetic Bilibili lists. Only the HTTP responses replace the site."""
 import json
 import os
 import subprocess
@@ -8,7 +8,7 @@ from macos.tests import offline_http
 from macos.tests.media_samples import FFMPEG
 
 
-def install(work):
+def install(work, *, personal=False):
     samples = work / 'samples'
     high = work / 'high.mp4'
     if not high.exists():
@@ -25,10 +25,21 @@ def install(work):
             print(value, file=output)
 
     def respond(request):
-        if request.headers.get('Cookie'):
-            os._exit(78)
         url = urlsplit(request.url)
         query = parse_qs(url.query)
+        site = url.hostname in ('api.bilibili.com', 'www.bilibili.com')
+        expected = 'SESSDATA=synthetic-first' if personal and site else None
+        if request.headers.get('Cookie') != expected:
+            os._exit(78)
+        if personal and site:
+            trace('authorized')
+            if url.path == '/x/v3/fav/folder/created/list-all' and query.get('up_mid') == ['42']:
+                return payload(dict(list=[dict(id=123, title='私人示例', attr=1), dict(id=91, title='公开示例')]))
+            if url.path == '/x/v3/fav/folder/collected/list':
+                rows = [dict(type=21, mid=42, id=7, title='专题'), dict(type=11, id=300, title='他人收藏')]
+                return payload(dict(list=rows, has_more=False))
+            if url.path == '/x/v2/history/toview':
+                return payload(dict(list=[], count=0))
         if url.hostname == 'api.bilibili.com' and url.path == '/x/v3/fav/resource/list':
             if query.get('media_id') == ['91']:
                 rows = [dict(type=2, bvid='BV1' + n * 9, title='同名' if n != '7' else '多分集') for n in '567']
@@ -71,7 +82,7 @@ def install(work):
             return 200, {'Content-Type': 'text/html'}, body.encode()
         if url.hostname == 'api.bilibili.com':
             if url.path == '/x/web-interface/nav':
-                return payload(dict(wbi_img=dict(img_url='a' * 32, sub_url='b' * 32)))
+                return payload(dict(isLogin=personal, mid=42, wbi_img=dict(img_url='a' * 32, sub_url='b' * 32)))
             if url.path == '/x/space/wbi/arc/search' and query.get('mid') == ['42']:
                 trace('posts')
                 posts = [dict(bvid='BV1111111111', title='投稿'), dict(bvid='BV1222222222', title='共有')]

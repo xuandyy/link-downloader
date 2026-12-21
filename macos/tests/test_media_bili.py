@@ -299,3 +299,74 @@ class ListTests(unittest.TestCase):
             self.assertTrue(page['entries'][1]['invalid'])
             self.assertFalse(page['more'])
             self.assertTrue(page['note'])
+
+    def account(self):
+        core = SimpleNamespace(access=AccessStore())
+        revision = str(uuid4())
+        core.access.install('bilibili', revision, [
+            dict(name='SESSDATA', value='fictional-session', domain='bilibili.com', secure=True, path='/', hostOnly=False)])
+        return core, revision
+
+    def test_personal_directory_only_then_authorized_selection(self):
+        core, revision = self.account()
+        reader = bili.Reader(core, 'mine', revision)
+        self.assertFalse(self.calls)
+        directory = [
+            dict(isLogin=True, mid=123, uname='测试名'),
+            dict(list=[dict(id=1, title='公开'), dict(id=2, title='仅自己', attr=1)]),
+            dict(list=[dict(type=21, id=3, mid=789, title='教学')], has_more=True),
+            dict(list=[dict(type=11, id=4, title='精选')], has_more=False),
+            dict(count=1),
+        ]
+        self.answers = [(200, {}, dict(code=0, data=d)) for d in directory]
+        menu = reader.read('', 1, set(), stop=self.stop)
+        self.assertEqual([s['key'] for s in menu['sources']],
+                         ['fav:1', 'fav:2', 'season:789:3', 'fav:4', 'watchlater'])
+        self.assertIn('私密', menu['sources'][1]['label'])
+        self.assertNotIn('测试名', str(menu))
+        self.assertEqual(menu['entries'], [])
+        self.assertNotIn('source', menu)
+        self.assertIn('ps=1', self.calls[-1][0])
+        item = dict(bvid='BV1111111111', type=2)
+        for url, key, data in [
+            ('mine', 'watchlater', dict(list=[item], count=1)),
+            ('https://www.bilibili.com/watchlater/', '', dict(list=[item], count=1)),
+            ('mine', 'fav:2', dict(medias=[item], info=dict(attr=1))),
+            (FAV, '', dict(medias=[item], info=dict(attr=1))),
+        ]:
+            self.answers.append((200, {}, dict(code=0, data=data)))
+            current = reader if key else bili.Reader(core, url, revision)
+            self.assertEqual(current.read(key, 1, set(), stop=self.stop)['entries'][0]['url'], VIDEO)
+        self.assertTrue(all(h.get('Cookie') == 'SESSDATA=fictional-session' for _, h, _ in self.calls))
+        core.access.revoke_all()
+        with self.assertRaisesRegex(MediaError, 'access_expired'):
+            reader.read('watchlater', 1, set(), stop=self.stop)
+
+    def test_personal_access_and_site_denials_stop_subsequent_calls(self):
+        for url in ('mine', 'https://www.bilibili.com/list/watchlater'):
+            with self.assertRaisesRegex(MediaError, 'access_denied'):
+                bili.Reader(None, url, None).read('', 1, set(), stop=self.stop)
+        self.assertFalse(self.calls)
+        core, revision = self.account()
+        reader = bili.Reader(core, 'mine', revision)
+        self.answers = [(200, {}, dict(code=0, data=dict(isLogin=False)))]
+        with self.assertRaisesRegex(MediaError, 'access_expired'):
+            reader.read('', 1, set(), stop=self.stop)
+        self.answers = [(200, {}, dict(code=0, data=dict(isLogin=True, mid=123))),
+                        (200, {}, dict(code=0, data=dict(list=[dict(id=1)]))),
+                        (200, {}, dict(code=-403))]
+        menu = reader.read('', 1, set(), stop=self.stop)
+        self.assertEqual([s['key'] for s in menu['sources']], ['fav:1'])
+        self.assertTrue(menu['note'])
+        self.assertEqual(len(self.calls), 4)
+
+    def test_collected_network_error_leaves_watch_later_available(self):
+        core, revision = self.account()
+        reader = bili.Reader(core, 'mine', revision)
+        self.answers = [(200, {}, dict(code=0, data=dict(isLogin=True, mid=123))),
+                        (200, {}, dict(code=0, data=dict(list=[]))),
+                        (503, {}, b''),
+                        (200, {}, dict(code=0, data=dict(count=1)))]
+        result = reader.read('', 1, set(), stop=self.stop)
+        self.assertEqual(result['sources'], [dict(key='watchlater', label='稍后再看')])
+        self.assertTrue(result['note'])

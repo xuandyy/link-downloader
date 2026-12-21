@@ -136,7 +136,11 @@ public final class WindowSession: ObservableObject {
     @Published public private(set) var accountSnapshot = AccountSnapshot(lockState: .unavailable, sites: [:])
     public var accountsUnlocked: Bool { accountSnapshot.lockState == .unlocked }
     var accountStates: [AccountSite: AccountStatus] { accountSnapshot.sites.mapValues(\.status) }
-    @Published public var useLogin = true
+    @Published public var useLogin = true {
+        didSet {
+            if oldValue != useLogin, videoList != nil { releaseVideos() }
+        }
+    }
     @Published public private(set) var supportsGrants = false
     private var resolvingAccount: Task<Void, Never>?
     private var browserRefreshLoop: Task<Void, Never>?
@@ -179,6 +183,11 @@ public final class WindowSession: ObservableObject {
             .appendingPathComponent("链接解析下载器", isDirectory: true)
         defaultFolder = url
         self.directory = url
+        grants.onRevoke = { [weak self] version in
+            guard let self, self.videoList?.revision == version else { return }
+            self.releaseVideos()
+            self.notice = "B 站登录已变化，请重新打开列表。"
+        }
     }
 
     public func makeLoginCode(mode: BilibiliLoginMode = .tv) -> LoginCode {
@@ -427,10 +436,15 @@ public final class WindowSession: ObservableObject {
         route(url, kind: (frame["result"] as? [String: String])?["kind"] ?? "")
     }
 
-    func resolveAccount(_ url: String) {
-        guard accountsUnlocked, useLogin, let host = URL(string: url)?.host,
+    func resolveAccount(_ url: String, listKind: String? = nil) {
+        let accountURL = listKind == "mine" ? "https://api.bilibili.com" : url
+        guard accountsUnlocked, useLogin, let host = URL(string: accountURL)?.host,
               let site = AccountSite.forHost(host), let state = accountStates[site],
-              state != .signedOut, state != .clearFailed, state != .clearUnrecorded else { begin(url); return }
+              state != .signedOut, state != .clearFailed, state != .clearUnrecorded else {
+            if let listKind { openVideos(url, kind: listKind, revision: nil) }
+            else { begin(url) }
+            return
+        }
         guard supportsGrants else {
             notice = "引擎不支持登录，请关闭使用登录后匿名解析。"
             return
@@ -445,7 +459,10 @@ public final class WindowSession: ObservableObject {
                 notice = "本站登录暂不可用。请复查登录，或关闭使用登录后匿名解析。"
                 return
             }
-            begin(url, revision: grant.version)
+            if let listKind {
+                guard useLogin, grants.current(.bilibili, grant.version) else { return }
+                openVideos(url, kind: listKind, revision: grant.version)
+            } else { begin(url, revision: grant.version) }
         }
     }
 
@@ -473,7 +490,11 @@ public final class WindowSession: ObservableObject {
         snapshotRequest += 1
         let request = snapshotRequest
         let result = await accounts.snapshot()
-        if request == snapshotRequest { accountSnapshot = result }
+        if request == snapshotRequest {
+            accountSnapshot = result
+            if let revision = videoList?.revision,
+               !accountsUnlocked || !grants.current(.bilibili, revision) { releaseVideos() }
+        }
     }
 
     public func refreshAccounts() async {

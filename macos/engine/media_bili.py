@@ -83,6 +83,8 @@ def _request(network, url, stop):
             proxies = network.proxies(request.url)
         except Exception:
             raise MediaError('proxy_unsupported') from None
+        if network.access and not network.access.has_cookie(request.url, 'SESSDATA'):
+            raise MediaError('access_denied')
         authorized = network.authorize(request)
         try:
             _check(stop)
@@ -275,7 +277,7 @@ def _posts(network, mid, page, seen, alt, stop):
                 more=bool(state['next']), note=state['note'], alt=state['alt'])
 
 
-_KINDS = {'up': '投稿视频', 'season': '合集', 'series': '系列', 'fav': '收藏夹'}
+_KINDS = {'up': '投稿视频', 'season': '合集', 'series': '系列', 'fav': '收藏夹', 'watchlater': '稍后再看'}
 
 
 def _items(data, key):
@@ -338,12 +340,63 @@ def _space(network, mid, stop):
     return sources, '部分来源暂时无法读取' if failure else ''
 
 
+def _mine(network, stop):
+    # Same order and five-page limit as my_sources, without desktop login state.
+    nav = _get(network, '/x/web-interface/nav', {}, stop)
+    if nav.get('isLogin') is not True:
+        raise MediaError('access_expired')
+    mid = str(nav.get('mid'))
+    if not re.fullmatch(_ID, mid):
+        raise MediaError('list_failed')
+    sources = _folders(network, mid, stop, private=True)
+    note = ''
+    try:
+        for pn in range(1, 6):
+            data = _get(network, '/x/v3/fav/folder/collected/list',
+                        dict(up_mid=mid, pn=pn, ps=20, platform='web'), stop)
+            for item in _items(data, 'list'):
+                fid = str(item.get('id'))
+                owner = str(item.get('mid') or 0)
+                title = _text(item.get('title'), 128) or fid
+                if not re.fullmatch(_ID, fid):
+                    continue
+                if item.get('type') == 21 and (owner == '0' or re.fullmatch(_ID, owner)):
+                    sources.setdefault(f'season:{owner}:{fid}', '收藏的合集 · ' + title)
+                elif item.get('type') == 11:
+                    sources.setdefault('fav:' + fid, '收藏的收藏夹 · ' + title)
+            if not data.get('has_more'):
+                break
+        else:
+            note = '收藏的合集和收藏夹仅读取前 5 页'
+    except MediaError as exc:
+        if exc.code in ('access_expired', 'cancelled'):
+            raise
+        if exc.code in ('site_restricted', 'access_denied'):
+            if not sources:
+                raise
+            return sources, '部分个人来源访问受限'
+        note = '暂时无法完整读取收藏的合集和收藏夹'
+    try:
+        _get(network, '/x/v2/history/toview', dict(ps=1), stop)
+        sources['watchlater'] = '稍后再看'
+    except MediaError as exc:
+        if not sources or exc.code in ('access_expired', 'cancelled'):
+            raise
+        note = '部分个人来源暂时无法读取'
+    return sources, note
+
+
 def _collection(network, key, page, seen, stop):
     from app import bili_lists
     kind, *ids = key.split(':')
     favorite = kind == 'fav'
     size = 20 if favorite else 100
-    if favorite:
+    later = kind == 'watchlater'
+    if later:
+        size = bili_lists.MAX_ENTRIES
+        path = '/x/v2/history/toview'
+        params = dict(ps=size)
+    elif favorite:
         path = '/x/v3/fav/resource/list'
         params = dict(media_id=ids[0], pn=page, ps=size, platform='web')
     elif kind == 'season':
@@ -358,10 +411,14 @@ def _collection(network, key, page, seen, stop):
     if not isinstance(meta, dict) or not isinstance(counts, dict):
         raise MediaError('list_failed')
     name = _text(meta.get('title' if favorite else 'name'), 128)
-    total = counts.get('media_count' if favorite else 'total')
+    if favorite and type(meta.get('attr')) is int and meta['attr'] & 1:
+        if not network.access:
+            raise MediaError('access_denied')
+        name = (name or ids[0]) + '（私密）'
+    total = data.get('count') if later else counts.get('media_count' if favorite else 'total')
     if type(total) is not int or not 0 <= total < 2**63:
         total = None
-    media = _items(data, 'medias' if favorite else 'archives')
+    media = _items(data, 'list' if later else 'medias' if favorite else 'archives')
     if len(media) > size or favorite and page == 1 and total and data['medias'] is None:
         raise MediaError('list_failed')
     added = {}
@@ -370,7 +427,8 @@ def _collection(network, key, page, seen, stop):
         bvid = item.get('bvid')
         if not isinstance(bvid, str) or not re.fullmatch(r'BV[a-zA-Z0-9]{10}', bvid):
             continue
-        row = bili_lists._video_entry(bvid, _text(item.get('title')), invalid=item.get('attr', 0) != 0)
+        invalid = item.get('state' if later else 'attr', 0) != 0
+        row = bili_lists._video_entry(bvid, _text(item.get('title')), invalid=invalid)
         if row['url'] not in seen:
             added.setdefault(row['url'], dict(url=row['url'], title=row['title'], invalid=bool(row.get('invalid'))))
     more = len(seen) + len(added) < total if total is not None else len(media) == size
@@ -379,7 +437,9 @@ def _collection(network, key, page, seen, stop):
         if not isinstance(more, bool):
             raise MediaError('list_failed')
     note = ''
-    if more and page * size >= bili_lists.MAX_ENTRIES:
+    if later and more:
+        more, note = False, f'稍后再看仅读取站点返回的前 {len(media)} 项'
+    elif more and page * size >= bili_lists.MAX_ENTRIES:
         more, note = False, f'仅显示前 {bili_lists.MAX_ENTRIES} 项中的视频'
     elif more and not added and (not media or videos):
         more, note = False, '本页没有新视频，已停止读取'
@@ -388,27 +448,34 @@ def _collection(network, key, page, seen, stop):
 
 class Reader:
     def __init__(self, core, url, revision):
-        match = classify(url)
-        if not match or match['type'] == 'watchlater':
+        self.mine = url == 'mine'
+        match = dict(type='mine') if self.mine else classify(url)
+        if not match:
             raise MediaError('unsupported_url')
+        if (self.mine or match['type'] == 'watchlater') and revision is None:
+            raise MediaError('access_denied')
         kind = 'up' if match['type'] == 'space' else match['type']
         self.mid = match.get('mid') if kind == 'up' else None
-        if kind == 'up':
+        if kind in ('mine', 'watchlater'):
+            key = kind
+        elif kind == 'up':
             key = f'up:{self.mid}'
         elif kind == 'fav':
             key = 'fav:' + match['fid']
         else:
             key = f'{kind}:{match["mid"]}:{match["sid"]}'
-        self.sources = {key: _KINDS[kind]}
-        self.access = core.access.lookup(url, revision) if revision is not None else None
+        self.sources = {} if self.mine else {key: _KINDS[kind]}
+        site = 'https://api.bilibili.com/' if self.mine else url
+        self.access = core.access.lookup(site, revision) if revision is not None else None
 
     def read(self, key, page, seen, alt=False, *, stop):
         _check(stop)
         network = Network(access=self.access)
         sources = self.sources.copy()
-        key = key or next(iter(sources))
-        if key == '@sources' and self.mid:
-            catalog, note = _space(network, self.mid, stop)
+        if not key:
+            key = '@sources' if self.mine else next(iter(sources))
+        if key == '@sources' and (self.mid or self.mine):
+            catalog, note = _mine(network, stop) if self.mine else _space(network, self.mid, stop)
             sources = {**sources, **catalog}
             result = dict(entries=[], note=note)
         elif key not in sources:
@@ -417,7 +484,7 @@ class Reader:
             result = _posts(network, self.mid, page, seen, alt, stop)
         else:
             name, result = _collection(network, key, page, seen, stop)
-            if name and not self.mid:
+            if name and not (self.mid or self.mine):
                 sources[key] = f'{_KINDS[key.split(":")[0]]} · {name}'
         if key != '@sources':
             result['source'] = dict(key=key, label=sources[key])
