@@ -17,9 +17,9 @@ APP_MODULES = (
     'ffprog', 'fragfix', 'fsutil', 'help_guide', 'login_check', 'proc_job', 'runtime_update',
     'secure_store', 'site_login', 'task_files',
 )
-MEDIA_MODULES = ('access', 'bili', 'core', 'download', 'engine', 'fragments', 'process', 'proxy', 'requests',
+MEDIA_MODULES = ('access', 'bili', 'lists', 'core', 'download', 'engine', 'fragments', 'process', 'proxy', 'requests',
                  'storage', 'subtitles', 'transfer', 'validation', 'library', 'selection', 'jobs', 'workspace')
-HELPER_MODULES = ('mac_browser', 'mac_auth', 'video_lists')
+HELPER_MODULES = ('mac_browser', 'mac_auth')
 # Match yt-dlp[default,curl-cffi] and requests from the pinned development wheels.
 PACKAGES = ('yt-dlp', 'yt-dlp-ejs', 'requests', 'certifi', 'urllib3', 'charset-normalizer',
             'idna', 'brotli', 'pycryptodomex', 'mutagen', 'websockets', 'curl-cffi', 'cffi', 'pycparser')

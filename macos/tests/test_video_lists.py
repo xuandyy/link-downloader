@@ -2,7 +2,7 @@
 import threading
 import unittest
 from unittest.mock import Mock
-from macos.engine.video_lists import VideoLists
+from macos.engine.media_lists import VideoLists
 
 
 class VideoListTests(unittest.TestCase):
@@ -25,3 +25,24 @@ class VideoListTests(unittest.TestCase):
         self.assertTrue(lists.slots.acquire(timeout=2))
         self.assertTrue(lists.slots.acquire(timeout=2))
         self.assertEqual([m.args[0].get('code') for m in events.update.call_args_list], ['cancelled'])
+
+    def test_page_only_advances_after_client_commits(self):
+        events, reader = Mock(), Mock()
+        end = threading.Event()
+        events.update.side_effect = lambda m: end.set() if m['event'] == 'list_end' else None
+        reader.read.side_effect = lambda *args, **kw: dict(
+            source=dict(key='up:1', label='投稿'), entries=[dict(url='a')], more=True)
+        lists = VideoLists(None, events, reader_factory=lambda *args: reader)
+        params = dict(url='https://space.bilibili.com/1', handle='a')
+        lists.start(1, params)
+        self.assertTrue(end.wait(3))
+        lists.stop()
+        end.clear()
+        lists.start(2, params)
+        self.assertTrue(end.wait(3))
+        lists.confirm(2)
+        end.clear()
+        lists.start(3, dict(params, key='up:1'))
+        self.assertTrue(end.wait(3))
+        self.assertEqual([call.args[1] for call in reader.read.call_args_list], [1, 1, 2])
+        self.assertEqual(reader.read.call_args.args[2], {'a'})

@@ -8,6 +8,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import requests
@@ -175,3 +176,74 @@ class ListTests(unittest.TestCase):
             self.answers = [(200, {}, dict(code=0, data=data))]
             with self.subTest(data=data), self.assertRaisesRegex(MediaError, 'list_failed'):
                 reader.read('', 1, set(), stop=self.stop)
+
+    def posts(self):
+        from app import bili_lists
+        self.enterContext(patch.object(bili_lists, '_mixin', dict(at=0, key='')))
+        self.answers = [(200, {}, dict(code=0, data=dict(wbi_img=dict(img_url='a'*32, sub_url='b'*32))))]
+        return bili.Reader(None, SPACE, None)
+
+    def test_posts_continue_across_limit_and_retry_the_requested_page(self):
+        reader = self.posts()
+        seen = set()
+        for page in range(1, 22):
+            if page == 21:
+                self.answers.append((200, {}, dict(code=-400)))
+                with self.assertRaisesRegex(MediaError, 'list_failed'):
+                    reader.read('up:123', page, seen, stop=self.stop)
+            rows = [dict(bvid=f'BV1{n:09}') for n in range((page-1)*50, min(1001, page*50))]
+            total = None if page < 10 else 1001 if page >= 20 else 1000
+            data = dict(page=dict(count=total), list=dict(vlist=rows))
+            self.answers.append((200, {}, dict(code=0, data=data)))
+            result = reader.read('up:123' if seen else '', page, seen, stop=self.stop)
+            self.assertEqual(result['source']['key'], 'up:123')
+            self.assertEqual((result['total'], result['more'], result['alt']), (total, page < 21, False))
+            seen.update(e['url'] for e in result['entries'])
+        self.assertEqual(len(seen), 1001)
+        numbers = []
+        for url, _, _ in self.calls[1:]:
+            self.assertEqual(urlsplit(url).path, '/x/space/wbi/arc/search')
+            query = parse_qs(urlsplit(url).query)
+            self.assertEqual(set(query), {'mid', 'ps', 'pn', 'order', 'platform', 'wts', 'w_rid'})
+            numbers.append(int(query['pn'][0]))
+        self.assertEqual(numbers, [*range(1, 22), 21])
+
+    def test_posts_only_first_compatibility_failure_uses_alternate_source(self):
+        reader = self.posts()
+        self.answers.append((200, {}, dict(code=-400)))
+        for page in (1, 2):
+            data = dict(archives=[dict(bvid='BV1111111111')], page=dict(total=15))
+            self.answers.append((200, {}, dict(code=0, data=data)))
+            result = reader.read('', page, {VIDEO} if page == 2 else set(), page == 2, stop=self.stop)
+            self.assertTrue(result['alt'])
+            self.assertEqual(result['more'], page == 1)
+            self.assertEqual(bool(result['note']), page == 2)
+            self.assertEqual(urlsplit(self.calls[-1][0]).path, '/x/series/recArchivesByKeywords')
+
+    def test_posts_stop_on_nav_denial_limits_or_network_failure(self):
+        for status, body, expected in [
+            (200, dict(code=-101), 'access_denied'), (200, dict(code=-412), 'site_restricted'),
+            (200, dict(code=-352), 'site_restricted'), (200, dict(code=-400, message='验证'), 'site_restricted'),
+            (412, b'', 'site_restricted'), (403, b'', 'access_denied'), (503, b'', 'network_failed'),
+        ]:
+            with self.subTest(status=status, body=body):
+                reader = self.posts()
+                self.calls.clear()
+                if status == 200 and body['code'] == -101:
+                    self.answers.clear()
+                self.answers.append((status, {}, body))
+                limit = len(self.answers)
+                with self.assertRaisesRegex(MediaError, expected):
+                    reader.read('', 1, set(), stop=self.stop)
+                self.assertEqual(len(self.calls), limit)
+
+    def test_empty_post_page_and_inconsistent_totals(self):
+        reader = self.posts()
+        for rows, reported, total in [([], 2, 2), ([dict(bvid='BV1222222222')], 0, None)]:
+            data = dict(list=dict(vlist=rows), page=dict(count=reported))
+            self.answers.append((200, {}, dict(code=0, data=data)))
+            page = reader.read('up:123', 2, {VIDEO}, stop=self.stop)
+            self.assertFalse(page['more'])
+            self.assertEqual(page['total'], total)
+            if not rows:
+                self.assertTrue(page['note'])

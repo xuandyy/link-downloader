@@ -290,8 +290,8 @@ public struct MediaClient {
                     guard attempt.valid else { throw ClientError.invalidMessage }
                     attempts[task] = attempt
                 }
-            case "shutdown", "release", "stopList", "clearHistory", "removeHistory":
-                guard openedLibrary || request.method == "stopList" || request.method == "shutdown" || request.method == "release" else {
+            case "shutdown", "release", "stopList", "confirmList", "clearHistory", "removeHistory":
+                guard openedLibrary || request.method == "confirmList" || request.method == "stopList" || request.method == "shutdown" || request.method == "release" else {
                     throw ClientError.invalidMessage
                 }
                 guard try decoder.decode(Reply<Bool>.self, from: line).result else {

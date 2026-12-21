@@ -16,6 +16,9 @@ public struct VideoList {
     let url: String
     var revision: UUID?
     public internal(set) var presented = true
+    var continuation: Task<Void, Never>?
+    public internal(set) var more = false
+    public internal(set) var total: Int?
     public internal(set) var loading = false
     public internal(set) var message = ""
     public internal(set) var source: VideoSource?
@@ -26,7 +29,7 @@ public struct VideoList {
 
 struct ListRead {
     let id: Int
-    let short: Bool
+    let short, all: Bool
     var entries: [VideoEntry] = []
 }
 
@@ -53,16 +56,17 @@ extension WindowSession {
         }
     }
 
-    public func readVideos(short: String? = nil) {
+    public func readVideos(all: Bool = false, short: String? = nil) {
         guard ready, listRead == nil, let url = short ?? videoList?.url else { return }
         var fields = ["url": url, "handle": videoList?.handle ?? UUID().uuidString]
+        if short == nil { fields["key"] = videoList?.source?.key }
         fields["accessRevision"] = videoList?.revision?.uuidString
         guard let id = request("videoList", fields) else {
             if short != nil { parsing = false }
             notice = "无法打开列表，请检查链接。"
             return
         }
-        listRead = ListRead(id: id, short: short != nil)
+        listRead = ListRead(id: id, short: short != nil, all: all)
         if short == nil {
             videoList?.message = ""
             videoList?.loading = true
@@ -74,7 +78,8 @@ extension WindowSession {
             var event, code, url, kind, note: String?
             var source: VideoSource?
             var entries: [VideoEntry]?
-            var count: Int?
+            var count, total: Int?
+            var more: Bool?
         }
         guard let page = try? JSONDecoder().decode(Page.self, from: data) else {
             stopReading()
@@ -105,12 +110,28 @@ extension WindowSession {
             }
             return
         }
-        videoList?.source = source
-        videoList?.entries = read.entries
-        videoList?.message = read.entries.isEmpty ? "列表中没有视频。" : page.note ?? ""
+        _ = request("confirmList", ["request": read.id])
+        if videoList?.source == nil { videoList?.source = source }
+        videoList?.entries += read.entries
+        videoList?.total = page.total
+        videoList?.more = page.more == true
+        videoList?.message = page.note ?? ""
+        if videoList?.entries.isEmpty == true && page.more != true && page.note?.isEmpty != false {
+            videoList?.message = "列表中没有视频。"
+        }
+        if read.all && page.more == true {
+            videoList?.loading = true
+            videoList?.continuation = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.readVideos(all: true)
+            }
+        }
     }
 
     public func stopReading() {
+        videoList?.continuation?.cancel()
+        videoList?.loading = false
         guard let read = listRead else { return }
         if read.short { parsing = false }
         listRead = nil
@@ -119,6 +140,7 @@ extension WindowSession {
     }
 
     func releaseVideos() {
+        videoList?.continuation?.cancel()
         if listRead?.short == true { parsing = false }
         if listRead != nil || videoList != nil { _ = request("stopList", ["release": true]) }
         listRead = nil

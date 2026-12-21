@@ -1,4 +1,5 @@
 """One window list. A stopped request can unwind but cannot publish or advance."""
+import copy
 import json
 import threading
 
@@ -11,7 +12,17 @@ class VideoLists:
         self.factory = reader_factory
         self.lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(2)
-        self.active = self.handle = self.reader = None
+        self.active = self.handle = self.reader = self.pending = None
+        self.cursors = {}
+
+    def confirm(self, rid):
+        # A page queued shortly before Stop might never be displayed.
+        with self.lock:
+            if not self.pending or self.pending[0] != rid:
+                raise MediaError('invalid_request')
+            _, self.reader, key, cursor = self.pending
+            self.cursors[key] = cursor
+            self.pending = None
 
     def stop(self, *, release=False, rid=None, code='cancelled'):
         with self.lock:
@@ -20,24 +31,31 @@ class VideoLists:
                 stop.set()
                 self.active = None
                 self.events.update(dict(id=current, event='list_end', code=code))
+            if rid is None:
+                self.pending = None
             if release:
                 self.reader = self.handle = None
+                self.cursors.clear()
 
     def start(self, rid, params):
-        from macos.engine import media_bili
+        key = params.get("key", "")
         url, handle = params.get('url'), params.get('handle')
         revision = params.get('accessRevision')
-        if (not isinstance(url, str) or not isinstance(handle, str) or not 1 <= len(handle) <= 64
+        if (not isinstance(key, str) or not isinstance(url, str) or not isinstance(handle, str) or not 1 <= len(handle) <= 64
                 or revision is not None and not isinstance(revision, str)):
             raise MediaError('invalid_request')
         with self.lock:
-            if self.active or not self.slots.acquire(False):
+            if key and handle != self.handle:
+                raise MediaError('invalid_request')
+            if self.active or self.pending or not self.slots.acquire(False):
                 raise MediaError('busy')
             stop = threading.Event()
             self.active = rid, stop
-        threading.Thread(target=self._run, args=(rid, stop, url, handle, revision), daemon=True).start()
+            reader = copy.copy(self.reader) if key else None
+            cursor = self.cursors.get(key, (1, set(), False))
+        threading.Thread(target=self._run, args=(rid, stop, url, handle, revision, reader, key, cursor), daemon=True).start()
 
-    def _run(self, rid, stop, url, handle, revision):
+    def _run(self, rid, stop, url, handle, revision, reader, key, cursor):
         from macos.engine import media_bili
         timer = threading.Timer(60, self.stop, kwargs=dict(rid=rid, code='timeout'))
         timer.start()
@@ -47,8 +65,11 @@ class VideoLists:
                 result = dict(url=final, kind=(media_bili.classify(final) or {}).get('type', ''))
                 reader = None
             else:
-                reader = (self.factory or media_bili.Reader)(self.core, url, revision)
-                result = reader.read('', 1, set(), stop=stop)
+                reader = reader or (self.factory or media_bili.Reader)(self.core, url, revision)
+                page, seen, alt = cursor
+                if not page:
+                    raise MediaError('invalid_request')
+                result = reader.read(key, page, seen, alt, stop=stop)
             entries = result.pop('entries', [])
             frames = [dict(id=rid, event='list_items', entries=entries[i:i+40])
                       for i in range(0, len(entries), 40)]
@@ -59,7 +80,12 @@ class VideoLists:
                 if stop.is_set():
                     return
                 if reader:
-                    self.handle, self.reader = handle, reader
+                    if handle != self.handle:
+                        self.cursors.clear()
+                        self.handle = handle
+                    next_page = page + 1 if result['more'] else 0
+                    cursor = next_page, seen.union(row['url'] for row in entries), result.get('alt', False)
+                    self.pending = rid, reader, result['source']['key'], cursor
                 for frame in frames:
                     self.events.update(frame)
                 self.active = None

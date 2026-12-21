@@ -13,7 +13,17 @@ struct VideosView: View {
                     Button("关闭", action: session.closeVideos).keyboardShortcut(.cancelAction)
                 }
                 Text(list.title).lineLimit(1)
-                if list.loading { ProgressView("正在读取…") }
+                HStack {
+                    Text("已读 \(list.entries.count)" + (list.total.map { " / \($0)" } ?? ""))
+                    Spacer()
+                    if list.loading {
+                        ProgressView().controlSize(.small)
+                        Button("停止读取", action: session.stopReading)
+                    } else if list.more {
+                        Button("继续读") { session.readVideos() }
+                        Button("读取剩余全部") { session.readVideos(all: true) }
+                    }
+                }
                 if !list.message.isEmpty { Text(list.message).foregroundColor(.secondary) }
                 List(list.entries) { entry in
                     Toggle(isOn: Binding(get: { list.selected.contains(entry.url) },

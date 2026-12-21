@@ -166,11 +166,13 @@ def _body(reply, network, stop):
     return result
 
 
-def _get(network, path, params, stop):
+def _get(network, path, params, stop, *, posts=False):
     from app import bili_lists
-    url = bili_lists.API + path + '?' + urlencode(params)
+    url = bili_lists.API + path + ('?' + urlencode(params) if params else '')
     for delay in (2, 5, 0):
         with _request(network, url, stop) as reply:
+            if posts and reply.status_code == 412:
+                raise MediaError('site_restricted')
             if reply.status_code not in (200, 412):
                 raise MediaError('list_failed')
             payload = _body(reply, network, stop)
@@ -181,6 +183,8 @@ def _get(network, path, params, stop):
             raise MediaError('access_expired' if network.access else 'access_denied')
         if code in (-403, 403, 53013):
             raise MediaError('access_denied')
+        if posts and code == -412:
+            raise MediaError('site_restricted')
         if code == -412 or reply.status_code == 412 and code in (None, 0):
             # Retry only temporary throttling, never an explicit challenge.
             message = str(payload.get('message') or payload.get('msg') or '')
@@ -197,6 +201,8 @@ def _get(network, path, params, stop):
             bili_lists._response(SimpleNamespace(json=lambda: payload))
         except bili_lists.Restricted:
             raise MediaError('site_restricted') from None
+        if posts and code == -400:
+            raise bili_lists.ListError('unsupported query')
         if code or not isinstance(payload.get('data'), dict):
             raise MediaError('list_failed')
         return payload['data']
@@ -209,19 +215,95 @@ def _text(value, limit=512):
     return ' '.join(value.split())[:limit].encode('utf-8', 'replace').decode()
 
 
+class _Posts:
+    """Adapter for upstream post_page, including its nav lookup and first-page fallback."""
+
+    def __init__(self, network, stop):
+        self.network, self.stop = network, stop
+        self.total = None
+
+    def get(self, url, params=None, timeout=None):
+        from app import bili_lists
+        path = url.removeprefix(bili_lists.API)
+        try:
+            if path == '/x/space/wbi/arc/search':
+                # Upstream signs a hard-coded browser fingerprint. Only send
+                # the actual query, signed again with the same WBI helper.
+                query = {k: params[k] for k in ('mid', 'ps', 'pn', 'order', 'platform')}
+                params = bili_lists._wbi(self, query)
+            elif path not in ('/x/web-interface/nav', '/x/series/recArchivesByKeywords'):
+                raise MediaError('unsupported_url')
+            data = _get(self.network, path, params, self.stop, posts=True)
+            if path == '/x/web-interface/nav':
+                images = data.get('wbi_img')
+                if not isinstance(images, dict) or any(not isinstance(images.get(k), str)
+                                                       for k in ('img_url', 'sub_url')):
+                    raise MediaError('list_failed')
+            else:
+                alt = path == '/x/series/recArchivesByKeywords'
+                rows = data.get('archives') if alt else (data.get('list') or {}).get('vlist')
+                if (not isinstance(rows, list) or len(rows) > (100 if alt else 50)
+                        or any(not isinstance(v, dict) for v in rows)):
+                    raise MediaError('list_failed')
+                count = (data.get('page') or {}).get('total' if alt else 'count')
+                if type(count) is int and 0 <= count < 2**63:
+                    self.total = count
+        except (MediaError, AttributeError) as exc:
+            # The upstream transport retries generic errors and may switch
+            # sources. Only an ordinary API compatibility error may do that.
+            raise bili_lists.Restricted('stop') from exc
+        return SimpleNamespace(status_code=200, json=lambda: dict(code=0, data=data))
+
+
+def _posts(network, mid, page, seen, alt, stop):
+    from app import bili_lists
+    client = _Posts(network, stop)
+    try:
+        rows, state = bili_lists.post_page(dict(mid=mid), dict(next=page, alt=alt), seen, s=client)
+    except bili_lists.ListError as exc:
+        if isinstance(exc.__cause__, MediaError):
+            raise exc.__cause__ from None
+        raise MediaError('list_failed') from None
+    source = dict(key=f'up:{mid}', label='投稿视频')
+    entries = [dict(url=row['url'], title=_text(row['title']) or row['id'], invalid=False)
+               for row in rows if re.fullmatch(r'BV[a-zA-Z0-9]{10}', str(row['id']))]
+    if rows and not entries:
+        raise MediaError('list_failed')
+    total = client.total
+    if total is not None and total < len(seen) + len(entries):
+        total = None
+    return dict(source=source, sources=[source], entries=entries, total=total,
+                more=bool(state['next']), note=state['note'], alt=state['alt'])
+
+
 class Reader:
     def __init__(self, core, url, revision):
         self.match = classify(url)
-        if not self.match or self.match['type'] != 'fav':
+        if not self.match or self.match['type'] not in ('fav', 'space'):
             raise MediaError('unsupported_url')
         self.access = core.access.lookup(url, revision) if revision is not None else None
 
     def read(self, key, page, seen, alt=False, *, stop):
+        _check(stop)
+        network = Network(access=self.access)
+        if self.match['type'] == 'space':
+            mid = self.match['mid']
+            if key and key != f'up:{mid}':
+                raise MediaError('invalid_request')
+            result = _posts(network, mid, page, seen, alt, stop)
+        else:
+            result = self._favorites(network, key, page, seen, stop)
+        _check(stop)
+        if self.access:
+            self.access.guard(*result['source'].values(), *(v for row in result['entries'] for v in row.values()))
+        return result
+
+    def _favorites(self, network, key, page, seen, stop):
         from app import bili_lists
         fid = self.match['fid']
         if key and key != f'fav:{fid}':
             raise MediaError('invalid_request')
-        data = _get(Network(access=self.access), '/x/v3/fav/resource/list',
+        data = _get(network, '/x/v3/fav/resource/list',
                     dict(media_id=fid, pn=page, ps=20, platform='web'), stop)
         info = data.get('info') or {}
         media = data.get('medias')
@@ -253,9 +335,5 @@ class Reader:
             more, note = False, f'仅显示前 {bili_lists.MAX_ENTRIES} 项中的视频'
         elif more and not added and (not media or any(m.get('type') == 2 for m in media)):
             more, note = False, '本页没有新视频，已停止读取'
-        result = dict(source=source, sources=[source], entries=list(added.values()),
-                      total=total, more=more, note=note, alt=False)
-        _check(stop)
-        if self.access:
-            self.access.guard(*source.values(), *(v for row in added.values() for v in row.values()))
-        return result
+        return dict(source=source, sources=[source], entries=list(added.values()),
+                    total=total, more=more, note=note, alt=False)

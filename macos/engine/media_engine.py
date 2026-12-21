@@ -314,7 +314,7 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
     os.set_blocking(replies.fileno(), False)
     from macos.engine.media_core import MediaError
     ready = False
-    from macos.engine.video_lists import VideoLists
+    from macos.engine.media_lists import VideoLists
     lists = VideoLists(core, events)
     covers = Covers(core, events)
     # One active parser plus at most one still unwinding after timeout.
@@ -451,6 +451,12 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
             try:
                 lists.start(rid, params)
                 reply['result'] = dict(accepted=True)
+            except MediaError as exc:
+                error = exc.code
+        elif method == 'confirmList':
+            try:
+                lists.confirm(params.get('request'))
+                reply['result'] = True
             except MediaError as exc:
                 error = exc.code
         elif method == 'stopList':
