@@ -26,6 +26,8 @@ CORE = [*REQUIRED["core_offline"],
 # Independent of discovery: missing modules or renamed safety cases must fail.
 MAC_REQUIRED = {
     "test_media_access": (
+        "AccessTest.test_only_bilibili_stream_expiry_and_signature_may_rotate",
+        "AccessTest.test_bilibili_expiry_during_transfer_requires_confirmation",
         "AccessTest.test_revocation_during_request_preparation",
         "AccessTest.test_short_lived_cookie_is_not_a_login",
         "TrafficTest.test_member_and_anonymous_downloads",
