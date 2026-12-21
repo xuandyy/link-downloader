@@ -71,6 +71,7 @@ def _request(network, url, stop):
     import requests
     from app import APP_VERSION
 
+    network.list_status = network.list_code = None
     _check(stop)
     with single_hop_session() as session:
         session.headers['User-Agent'] = f'LinkDownloader/{APP_VERSION} (macOS)'
@@ -112,6 +113,14 @@ def resolve_short(url, stop):
     if not is_short(url):
         return url
     network = Network()
+    try:
+        return _follow_short(network, url, stop)
+    except MediaError as exc:
+        exc.details.update(stage='short', httpStatus=network.list_status)
+        raise
+
+
+def _follow_short(network, url, stop):
     url = urlsplit(url)._replace(scheme='https', netloc=_host(url)).geturl()
     for _ in range(5):
         with _request(network, url, stop) as reply:
@@ -161,7 +170,11 @@ _SITE_CODES = {-101, -105, -111, -351, -352, -353, -400, -403, -404, -412, -509,
 def _get(network, path, params, *, stop, posts=False, sign=False, tries=1):
     from app import bili_lists
     if sign:
-        params = bili_lists._wbi(None, params, get=partial(_get, network, stop=stop))
+        try:
+            params = bili_lists._wbi(None, params, get=partial(_get, network, stop=stop))
+        except bili_lists.ListError:
+            # A malformed nav response isn't a compatibility error from page 1.
+            raise MediaError('list_failed', stage='account') from None
     try:
         return _read(network, path, params, stop, posts=posts)
     except MediaError as exc:
@@ -178,7 +191,6 @@ def _read(network, path, params, stop, *, posts=False):
     from app import bili_lists
     url = bili_lists.API + path + ('?' + urlencode(params) if params else '')
     for delay in (2, 5, 0):
-        network.list_status = network.list_code = None
         with _request(network, url, stop) as reply:
             if posts and reply.status_code == 412:
                 raise MediaError('site_restricted')
@@ -217,11 +229,20 @@ def _read(network, path, params, stop, *, posts=False):
             raise MediaError('list_failed')
         data = payload['data']
         if path.endswith('/list-all') or path.endswith('/collected/list'):
-            _items(data, 'list')
+            data['list'] = [f for f in _items(data, 'list') if type(f.get('attr', 0)) is int]
         elif path.endswith('/seasons_series_list'):
-            if not isinstance(data.get('items_lists'), dict):
+            groups = data.get('items_lists')
+            if not isinstance(groups, dict):
                 raise MediaError('list_failed')
-        elif posts and not path.endswith('/nav'):
+            for key in ('seasons_list', 'series_list'):
+                if key in groups:
+                    _items(groups, key)
+        elif posts and path.endswith('/nav'):
+            images = data.get('wbi_img')
+            if not isinstance(images, dict) or not all(isinstance(images.get(k), str) and images[k]
+                                                       for k in ('img_url', 'sub_url')):
+                raise MediaError('list_failed')
+        elif posts:
             alt = path.endswith('/recArchivesByKeywords')
             rows = _items(data if alt else data.get('list'), 'archives' if alt else 'vlist')
             if len(rows) > (100 if alt else 50):

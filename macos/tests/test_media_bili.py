@@ -112,6 +112,10 @@ class ListTests(unittest.TestCase):
                 self.answers = [(302, {'Location': location}, b'')]
                 with self.assertRaisesRegex(MediaError, 'unsupported_url'):
                     bili.resolve_short(start, self.stop)
+        self.answers = [(429, {}, b'')]
+        with self.assertRaisesRegex(MediaError, 'site_restricted') as caught:
+            bili.resolve_short(start, self.stop)
+        self.assertEqual(caught.exception.details, dict(stage='short', httpStatus=429))
         self.assertEqual(bili.resolve_short(VIDEO, self.stop), VIDEO)
         self.stop.set()
         with self.assertRaisesRegex(MediaError, 'cancelled'):
@@ -251,6 +255,16 @@ class ListTests(unittest.TestCase):
             self.assertEqual(bool(result['note']), page == 2)
             self.assertEqual(urlsplit(self.calls[-1][0]).path, '/x/series/recArchivesByKeywords')
 
+    def test_malformed_nav_is_not_a_compatible_first_page(self):
+        for data in ({}, dict(wbi_img=dict(img_url='a'*64)), dict(wbi_img=dict(img_url='x', sub_url='y'))):
+            reader = self.posts()
+            self.calls.clear()
+            self.answers = [(200, {}, dict(code=0, data=data)),
+                            (200, {}, dict(code=0, data=dict(archives=[])))]
+            with self.subTest(data=data), self.assertRaisesRegex(MediaError, 'list_failed'):
+                reader.read('', 1, set(), stop=self.stop)
+            self.assertEqual(len(self.calls), 1)
+
     def test_posts_stop_on_nav_denial_limits_or_network_failure(self):
         for status, body, expected in [
             (200, dict(code=-101), 'access_denied'), (200, dict(code=-412), 'site_restricted'),
@@ -304,6 +318,16 @@ class ListTests(unittest.TestCase):
             self.assertEqual(page['source'], sources[index])
             self.assertEqual(page['entries'], [dict(url=VIDEO, title='示例', invalid=False)])
             self.assertFalse(page['more'])
+
+    def test_malformed_sources_never_expose_uncertain_privacy_or_hide_valid_folders(self):
+        for attr in (None, '1', False):
+            reader = bili.Reader(None, SPACE, None)
+            folder = dict(list=[dict(id=1, attr=attr), dict(id=2, attr=0)])
+            self.answers = [(200, {}, dict(code=0, data=dict(items_lists=dict(seasons_list=[None])))),
+                            (200, {}, dict(code=0, data=folder))]
+            result = reader.read('@sources', 1, set(), stop=self.stop)
+            self.assertEqual([s['key'] for s in result['sources']], ['up:123', 'fav:2'])
+            self.assertTrue(result['note'])
 
     def test_partial_directory_and_restricted_directory(self):
         reader = bili.Reader(None, SPACE, None)

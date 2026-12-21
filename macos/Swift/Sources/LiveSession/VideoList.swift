@@ -12,7 +12,7 @@ public struct VideoSource: Decodable, Identifiable {
 }
 
 public struct VideoList {
-    let handle = UUID().uuidString
+    public let handle = UUID().uuidString
     let url: String
     var revision: UUID?
     public internal(set) var presented = true

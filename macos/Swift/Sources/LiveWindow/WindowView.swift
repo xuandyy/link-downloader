@@ -32,7 +32,7 @@ struct WindowView: View {
                 } else {
                     if !navigation.history {
                         if session.videoList?.presented == true && !navigation.downloads {
-                            VideosView(session: session)
+                            VideosView(session: session).id(session.videoList?.handle)
                         } else { items }
                     }
                 }
