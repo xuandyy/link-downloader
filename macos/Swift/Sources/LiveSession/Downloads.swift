@@ -390,13 +390,12 @@ extension WindowSession {
         case let .delivered(taskID, path), let .deliveredWithGaps(taskID, path, _, _):
             guard let i = index(taskID) else { return }
             engineTasks.removeValue(forKey: taskID)
-            let file = URL(fileURLWithPath: path)
             var task = tasks[i]
             task.subtitles = details?.subtitles ?? task.subtitles
             task.subtitleResults = details?.subtitleResults ?? []
             task.reconciling = false
             task.path = path
-            if file.deletingLastPathComponent().path == task.directory.path {
+            if DirectoryIdentity.isDirectChild(path, of: task.directory.path) {
                 // Never adopt a same-name replacement while this frame waits for the main thread.
                 task.receipt = details?.identity
                 task.sha256 = details?.sha256
@@ -526,4 +525,13 @@ extension WindowSession {
 struct DirectoryIdentity: Equatable {
     let device: dev_t
     let inode: ino_t
+
+    // Python's Path collapses repeated separators. Do not resolve aliases or '..'.
+    static func isDirectChild(_ path: String, of directory: String) -> Bool {
+        guard directory.unicodeScalars.first == "/", path.unicodeScalars.first == "/", path.unicodeScalars.last != "/",
+              !path.contains("\0") else { return false }
+        let parts = path.unicodeScalars.split(separator: "/").map(String.init)
+        return !parts.contains(".") && !parts.contains("..")
+            && parts.dropLast().elementsEqual(directory.unicodeScalars.split(separator: "/").map(String.init))
+    }
 }

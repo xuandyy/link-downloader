@@ -2,6 +2,15 @@ import XCTest
 @testable import LiveSession
 
 extension WindowSessionTests {
+    func testDeliveryDirectoryOnlyIgnoresRepeatedSeparators() {
+        XCTAssertTrue(DirectoryIdentity.isDirectChild("/work/a/file", of: "/work//a"))
+        XCTAssertTrue(DirectoryIdentity.isDirectChild("/work/a/\u{301}x", of: "/work/a"))
+        XCTAssertFalse(DirectoryIdentity.isDirectChild("/work/a/\u{301}x", of: "/work"))
+        for path in ["/work/ab/file", "/work/a/b/file", "/work/a/../file", "/work/a/.", "work/a/file"] {
+            XCTAssertFalse(DirectoryIdentity.isDirectChild(path, of: "/work/a"))
+        }
+    }
+
     @MainActor
     func testHistoryLoadsOnlyOnRequestAndRemovalKeepsFiles() async throws {
         let s = try await session("""
@@ -14,7 +23,8 @@ extension WindowSessionTests {
             identity = dict(device=st.st_dev, inode=st.st_ino, size=st.st_size, modified=st.st_mtime_ns,
                             changed=st.st_ctime_ns)
             item = dict(jobId=path.stem, taskId=tid, version=2, title='作品', label='高清', status='delivered',
-                        basename=path.stem, directory=str(path.parent), directoryDevice=str(st.st_dev),
+                        basename=path.stem, directory=str(path.parent).replace('/', '//', 2) if p else str(path.parent),
+                        directoryDevice=str(st.st_dev),
                         directoryInode=str(path.parent.stat().st_ino), path=str(path), identity=identity,
                         sha256='DKsclhdAT68rJOIh4YnKWUWBPhTT92Y0WwnKE7vij/w=', deliveredAt=1700000000,
                         missingFragments=2, missingSeconds=1.5, code='ownership_changed')

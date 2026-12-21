@@ -86,8 +86,8 @@ extension WindowSession {
 
     private func historicalTask(_ record: JobRecord) -> DownloadTask? {
         guard record.status == .delivered, !record.jobId.isEmpty, let directory = record.destination,
-              let date = record.deliveredAt, date.isFinite, let path = record.path, path.hasPrefix("/"),
-              !path.contains("\0"), URL(fileURLWithPath: path).deletingLastPathComponent().path == record.directory,
+              let date = record.deliveredAt, date.isFinite, let path = record.path,
+              DirectoryIdentity.isDirectChild(path, of: record.directory),
               let receipt = record.identity, let digest = record.sha256, digest.count == 32 else { return nil }
         var item = DownloadTask(cardID: UUID(), title: record.title, formatID: "", label: record.label,
                                 directory: URL(fileURLWithPath: record.directory, isDirectory: true),

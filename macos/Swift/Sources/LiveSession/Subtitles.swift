@@ -32,9 +32,8 @@ public struct SubtitleResult: Decodable {
 
 extension WindowSession {
     public func revealSubtitle(_ track: SubtitleResult, for task: DownloadTask) {
-        guard track.status == "delivered", let path = track.path, path.hasPrefix("/"),
-              !path.contains("\0"), path.hasSuffix(".srt"),
-              URL(fileURLWithPath: path).deletingLastPathComponent().path == task.directory.path,
+        guard track.status == "delivered", let path = track.path, path.hasSuffix(".srt"),
+              DirectoryIdentity.isDirectChild(path, of: task.directory.path),
               let digest = track.sha256, digest.count == 32, let identity = track.identity,
               originalDirectoryMatches(task),
               task.subtitleResults.contains(where: { $0.path == path && $0.identity == identity && $0.sha256 == digest })
