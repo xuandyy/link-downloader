@@ -49,6 +49,7 @@ class Network:
     def __init__(self, *, access=None):
         self.access = access
         self.failure = None
+        self.xiaohongshu_hint = None
         try:
             self.settings = None if self.loopback_only else system_settings()
         except Exception:
@@ -156,6 +157,17 @@ def install(runtime):
                 return addr.scheme, addr.hostname, addr.port
 
             def remember(response, **kwargs):
+                # A short link may land on an error page before the extractor
+                # sees a note ID. Keep only advice for the final response.
+                self.network.xiaohongshu_hint = None
+                if response.status_code in (200, 404):
+                    page = urlsplit(response.url)
+                    if (page.scheme == 'https' and page.port in (None, 443)
+                            and page.hostname in ('www.xiaohongshu.com', 'xiaohongshu.com')):
+                        if response.status_code == 404 or page.path in ('/404', '/404/'):
+                            self.network.xiaohongshu_hint = 'share_required'
+                        elif page.path in ('/login', '/login/'):
+                            self.network.xiaohongshu_hint = 'site_restricted'
                 if response.status_code == 407:
                     self.network.failure = 'proxy_unsupported'
                     response.close()

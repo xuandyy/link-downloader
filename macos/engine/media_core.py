@@ -160,6 +160,8 @@ class MediaCore:
                 from urllib.parse import parse_qs, urlsplit
                 if core.needs_login(str(exc)):
                     reason = 'site_restricted'
+                elif network.xiaohongshu_hint:
+                    reason = network.xiaohongshu_hint
                 elif ('小红书没有返回笔记内容' in str(exc)
                       and not parse_qs(urlsplit(url).query).get('xsec_token')):
                     reason = 'share_required'

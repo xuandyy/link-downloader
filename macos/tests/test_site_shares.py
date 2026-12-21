@@ -30,12 +30,21 @@ def install_sites(data, high, observe, problem=lambda: None):
         header = request.headers.get('Cookie')
         observe(host, header, expected)
         if host in ('xhslink.cn', 'xhslink.com'):
+            if problem() == 'foreign':
+                return 302, {'Location': 'https://www.xiaohongshu.com.invalid/404'}, b''
             return 302, {'Location': PUBLIC + '?xsec_token=synthetic-query'}, b''
         if host == 'v.douyin.com':
             return 302, {'Location': share}, b''
         if host == 'media.invalid':
             return 200, {'Content-Type': 'video/mp4'}, high if request.url == premium else data
         if host == 'www.xiaohongshu.com':
+            if problem() in ('404', 'login_page', 'denied'):
+                if urlsplit(request.url).path.startswith('/explore/'):
+                    page = '/login' if problem() == 'login_page' else '/404'
+                    return 302, {'Location': page + '?reason=synthetic-query'}, b''
+                return 403 if problem() == 'denied' else 200, {}, b'<html></html>'
+            if problem() == 'http404':
+                return 404, {}, b''
             if problem() == 'login':
                 return 200, {}, b'<html><meta property="og:title" content="Login"></html>'
             if problem() == 'missing':
@@ -128,6 +137,14 @@ def controlled(home, data, high):
                     Path(event['path']).read_bytes() == expected,
                     private=all(s not in payload for s in ('synthetic-query', 'synthetic-identity')),
                     requests=observed.copy())
+        for suffix in ('com', 'cn'):
+            source = resolve(f'分享视频 https://xhslink.{suffix}/o/fixture 查看')
+            for problem in ('404', 'login_page', 'http404', 'denied', 'foreign', None):
+                try:
+                    (display, _, _), = core.parse(source)
+                    results[suffix + (problem or '')] = display['title']
+                except MediaError as exc:
+                    results[suffix + (problem or '')] = exc.code
         for problem in ('login', 'missing'):
             try:
                 list(core.parse(PUBLIC))
@@ -185,6 +202,14 @@ class SiteShareTests(unittest.TestCase):
         self.assertEqual(self.results['missing'], 'share_required')
         self.assertEqual(self.results['missing_with_query'], 'parse_failed')
         self.assertEqual(self.results['login'], 'site_restricted')
+
+    def test_short_link_landing_page_advice(self):
+        for suffix in ('com', 'cn'):
+            for case, expected in (('404', 'share_required'), ('http404', 'share_required'),
+                                   ('login_page', 'site_restricted'), ('denied', 'site_restricted'),
+                                   ('foreign', 'parse_failed'), ('', 'Sample')):
+                with self.subTest(domain=suffix, case=case):
+                    self.assertEqual(self.results[suffix + case], expected)
 
 
 if __name__ == '__main__':
