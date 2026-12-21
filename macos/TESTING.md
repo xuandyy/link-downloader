@@ -147,7 +147,9 @@ open -R "$app"
 1. 从已初始化的候选树运行 `swift test -j 3 --package-path macos/Swift --disable-swift-testing --filter 'WindowIntegrationTests|LoginCodeTests|SiteLoginTests|CookieImportTests|CredentialVaultTests|SiteAccountTests'`。用例在临时目录内模拟认证和站点，核对分集、降档、撤销、重启、成品和字幕。旧会话与断连还须保留完整套件覆盖。
 2. 运行 `./macos/check test_media_access test_media_library test_media_workspace test_site_shares test_media_subtitles` 核对提取、权限、签名轮换、断点和换入物。受控响应不会证明真实站点一定提供这些格式。选定候选后按完整触发条件运行一次 `GOMAXPROCS=3 nice -n 10 ./macos/check full`。
 3. 运行 `.venv-macos/bin/python -I -B macos/tests/vault_probe.py`。该探针生成两个同标识、不同版本的临时签名小应用，验证专用口令跨更新读写、错口令、篡改、争用和清除。再构建并移包，分别记录系统启动、窗口会话联验和 Finder 实操。
-4. 启动 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`，在独立应用用它输出的 `captions.html` 验证关闭与开启字幕、重名、历史定位、清历史保留文件。本阶段由维护者按[亲验清单](README.md#phase-4-亲验清单)操作界面，领队负责准备、技术复核和排障。认证由维护者独立完成，不在截图、工单或归档中保存二维码、登录资料或完整分享文本。
+4. 启动 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`，在独立应用用它输出的 `captions.html` 验证关闭与开启字幕、重名、历史定位、清历史保留文件。按[最新分工](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7905130087)，领队用 Computer Use 处理可独立完成的界面步骤。按[清单](README.md#phase-4-亲验清单)将口令、扫码和网页登录交本人，关闭认证界面后再继续。认证由维护者独立完成，不在截图、工单或归档中保存二维码、登录资料或完整分享文本。
+
+本轮补验可在候选树运行 `./macos/check test_media_access test_media_subtitles test_media_network test_media_transfer test_media_checkpoint`。另用上述窗口测试或 `swift test -j 3 --package-path macos/Swift --disable-swift-testing --filter 'testBilibiliSubtitleLoginIsDistinctFromFetchFailure|testBilibiliCCAfterScanMatchesAccountAndEpisode'`。B 站区分没有轨道、站点明确要求登录和索引读取失败。重定向传输核对完整首响应、普通直链并发和补段换落点拒绝。只需复验公开样本时，在长期树 `build/macos/Phase4-5c5e112/核验记录` 执行 `/bin/zsh anonymous.sh 'BV1VY411d7mc?p=10' low`。仅用包内引擎与临时空库，观察双解析、首传匹配、合并前后轨道和实际字幕结果。匿名探针单独调用首次比对函数，不代表登录传输已通过。
 
 单独复验字幕中断时，运行 `./macos/check test_check test_media_subtitles test_media_storage test_media_workspace`。在[字幕用例](tests/test_media_subtitles.py)中，B 站双轨用回环服务提供分集 CC。对第二轨注入读取超时，通用用例另保留真实套接字超时。取消用例等待请求到达，取消后再放行有效字幕并核对正文。强制中断只作用于临时引擎，重开核对视频和首轨的文件身份、内容、历史及未写的第二轨。内联 SRT 另走同一中断点。无需真实登录。
 
