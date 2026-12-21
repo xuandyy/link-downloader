@@ -28,6 +28,7 @@ MAC_REQUIRED = {
     "test_media_access": (
         "AccessTest.test_only_bilibili_stream_expiry_and_signature_may_rotate",
         "AccessTest.test_bilibili_refresh_uses_only_verified_cdn_routes",
+        "AccessTest.test_player_candidates_do_not_copy_member_urls_to_new_hosts",
         "AccessTest.test_bilibili_expiry_during_transfer_requires_confirmation",
         "AccessTest.test_revocation_during_request_preparation",
         "AccessTest.test_short_lived_cookie_is_not_a_login",
@@ -43,6 +44,7 @@ MAC_REQUIRED = {
         "SubtitleTest.test_bilibili_cc_cancel_before_late_second_track",
         "SubtitleTest.test_bilibili_and_inline_crash_after_first_srt",
         "SubtitleTest.test_inlined_and_decoded_login_echo_never_reaches_publication",
+        "SubtitleTest.test_failed_subtitle_does_not_echo_a_private_language_tag",
         "SubtitleTest.test_receipt_loss_inspects_each_file_without_republishing",
         "SubtitleTest.test_first_receipt_rechecked_before_reporting_second",
         "SubtitleTest.test_shutdown_during_second_save_drains_then_confirms_history",
@@ -52,6 +54,7 @@ MAC_REQUIRED = {
     "test_site_shares": (
         "SiteShareTests.test_anonymous_and_scoped_share_links",
         "SiteShareTests.test_missing_note_does_not_imply_expired_login",
+        "SiteShareTests.test_short_link_landing_page_advice",
     ),
     "test_build_app": (
         "BuildAppTest.test_signed_bundle", "BuildAppTest.test_refuse_foreign_outputs",

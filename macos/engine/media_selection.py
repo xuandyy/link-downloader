@@ -82,6 +82,18 @@ def bilibili_cid(info):
     return None
 
 
+def install_player_routes(extractors):
+    # Keep the upstream preference order, but never copy a signed playback
+    # URL (which may include the viewer ID) to a generated mirror.
+    candidates = extractors.bili_url_candidates
+
+    def supplied_routes(base, backups):
+        supplied = {base, *backups}
+        return [url for url in candidates(base, backups) if url in supplied]
+
+    extractors.bili_url_candidates = supplied_routes
+
+
 def same_bilibili_stream(before, after, cid, fid, *, pin_common=False):
     """Verify all routes, or pin the fresh first transfer to verified routes only."""
     if not cid or not re.fullmatch('[1-9][0-9]*', cid) or not re.fullmatch('[0-9]+', fid):

@@ -35,14 +35,18 @@ extension WindowIntegrationTests {
         // The simulated passport confirms the code in a temporary vault.
         // Reopen through the window so it selects the site and installs grants.
         let store = work.resolvingSymlinksInPath().appendingPathComponent("library.accounts")
-        let accounts = SiteAccounts(directory: store, verify: { _, _ in .valid(identity: "sample") })
+        let accounts = SiteAccounts(directory: store, verify: { _, _ in .valid(identity: "873410265") })
         let passphrase = UUID().uuidString
         try await accounts.create(passphrase: passphrase, confirmation: passphrase)
         var polls = 0
         let scan = LoginCode(accounts: accounts, generate: { LoginChallenge(key: "sample", payload: "TEST") },
                              poll: { _ in
             polls += 1
-            return polls == 1 ? .scanned : .confirmed([fixtureCookie("synthetic-session")])
+            return polls == 1 ? .scanned : .confirmed([
+                fixtureCookie("synthetic-session"),
+                fixtureCookie("873410265", name: "DedeUserID"),
+                fixtureCookie("synthetic-auxiliary", name: "bili_jct")
+            ])
         }, pause: {})
         await scan.start().value
         XCTAssertEqual(scan.phase, .saved)
@@ -52,6 +56,8 @@ extension WindowIntegrationTests {
         try await session.accounts.unlock(passphrase: passphrase)
         await session.refreshAccounts()
         XCTAssertEqual(session.accountStates[.bilibili], .pending)
+        let grant = await session.accounts.authorization(.bilibili)
+        XCTAssertTrue(grant?.cookies == [fixtureCookie("synthetic-session")])
         session.saveSubtitles = true
 
         for episode in [2, 1, 3, 4, 5] {

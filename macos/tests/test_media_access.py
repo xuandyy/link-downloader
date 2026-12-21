@@ -156,6 +156,29 @@ class AccessTest(unittest.TestCase):
         changed['formats'][0]['url'] += '?changed'
         self.assertFalse(_same_selection(old, changed, option, initial_bili=True))
 
+    def test_player_candidates_do_not_copy_member_urls_to_new_hosts(self):
+        # Exercise the installed adapter without patching this test process.
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = f"""
+import sys
+sys.path.insert(0, {str(ROOT)!r})
+from macos.engine.media_core import MediaCore
+engine = MediaCore()
+try:
+    from app import extractors
+    base = 'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/02/01/102/102-1-32.m4s?mid=873410265'
+    backup = base.replace('mirrorali', 'mirrorcos')
+    print(extractors.bili_url_candidates(base, [backup]) == [base, backup])
+    print(extractors.bili_url_candidates(base, []) == [base])
+finally:
+    engine.close()
+"""
+            result = subprocess.run([sys.executable, '-I', '-B', '-c', probe], cwd=tmp,
+                                    env=dict(HOME=tmp, APPDATA=tmp, TMPDIR=tmp, NO_PROXY='*'),
+                                    capture_output=True, check=True, timeout=20)
+            self.assertEqual(result.stdout.splitlines(), [b'True', b'True'])
+            self.assertEqual(result.stderr, b'')
+
     def test_bilibili_expiry_during_transfer_requires_confirmation(self):
         # Exercise upstream's second _reparse after a CDN 403. A third pair
         # would be usable, but only the pre-transfer refresh may rotate it.

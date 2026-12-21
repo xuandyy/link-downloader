@@ -66,7 +66,7 @@ def install(work, *, expire_second=False, lower_on_retry=False):
                     refresh += 1
                     version = signature_version()
                     url = ('https://upos-sz-mirrorali.bilivideo.com' + high_path +
-                           f'?deadline={2000000000 + version}&platform=pc&upsig={version:032x}')
+                           f'?deadline={2000000000 + version}&platform=pc&mid=873410265&upsig={version:032x}')
                     tier = 64 if lower_on_retry and refresh < 3 else 32
                     video.append(dict(id=tier, baseUrl=url,
                                       mimeType='video/mp4', width=640, height=360, codecs='avc1.64001e'))
@@ -74,7 +74,7 @@ def install(work, *, expire_second=False, lower_on_retry=False):
             if url.path == '/x/player/wbi/v2' and member and query.get('bvid') == [bvid]:
                 cid = int(query['cid'][0])
                 tracks = [] if cid == 101 else [dict(lan='zh', subtitle_url=f'/cc/{cid}')]
-                return payload(dict(cid=cid, subtitle=dict(subtitles=tracks)))
+                return payload(dict(cid=cid, login_mid=873410265, subtitle=dict(subtitles=tracks)))
             if url.path.startswith('/cc/') and member:
                 return 302, dict(Location='https://captions.invalid' + url.path), b''
         if url.hostname == 'captions.invalid':
@@ -86,7 +86,7 @@ def install(work, *, expire_second=False, lower_on_retry=False):
             if expire_second and refresh == 2:
                 return 403, {}, b''
             version = signature_version()
-            if refresh < 2 or query != dict(deadline=[str(2000000000 + version)], platform=['pc'],
+            if refresh < 2 or query != dict(deadline=[str(2000000000 + version)], platform=['pc'], mid=['873410265'],
                                            upsig=[f'{version:032x}']):
                 return 403, {}, b''
             return 200, {'Content-Type': 'video/mp4'}, high.read_bytes()

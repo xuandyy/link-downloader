@@ -134,7 +134,11 @@ public actor SiteAccounts {
               let login = try? read(site), let cookies = live(login) else { return nil }
         let version = versions[site] ?? UUID()
         versions[site] = version
-        return AccountAuthorization(accountID: login.accountID, version: version, cookies: cookies)
+        // Bilibili also sets profile and CSRF cookies. Its player echoes
+        // profile fields in media URLs and CC metadata. Only the session
+        // cookie is needed for read-only playback. Keep its original scope.
+        let playback = site == .bilibili ? cookies.filter { $0.name == site.requiredCookie } : cookies
+        return AccountAuthorization(accountID: login.accountID, version: version, cookies: playback)
     }
 
     func begin(_ site: AccountSite) -> AccountOperation? {

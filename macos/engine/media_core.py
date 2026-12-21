@@ -85,9 +85,11 @@ class MediaCore:
         from app import core, config
         from macos.engine import media_requests, media_subtitles
         from macos.engine.media_access import AccessStore
+        from macos.engine.media_selection import install_player_routes
         self.access = AccessStore(loopback_only=loopback_only)
         media_requests.Network.loopback_only = loopback_only
         media_requests.install(core.yt())
+        install_player_routes(core.yt().extractors)
         media_subtitles.install()
         core.folder_cookies = lambda: []
         core.browser_mode_cookies = _disabled
