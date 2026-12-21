@@ -10,74 +10,130 @@ struct SiteLoginView: View {
     private let title: String
     private let done: (AccountChange?) -> Void
 
-    init(accounts: SiteAccounts, site: AccountSite, done: @escaping (AccountChange?) -> Void) {
-        _login = StateObject(wrappedValue: WebLogin(accounts: accounts, site: site))
-        title = site == .douyin ? "抖音" : site == .xiaohongshu ? "小红书" : "网站"
+    init(login: WebLogin, site: AccountSite, done: @escaping (AccountChange?) -> Void) {
+        _login = StateObject(wrappedValue: login)
+        title = site.title
         self.done = done
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("登录\(title)").font(.title2.weight(.semibold))
-                Spacer()
-                if login.state == .ready, let host = login.host {
-                    Label(host, systemImage: "lock").foregroundStyle(.secondary)
-                }
-            }
-            Text("请在网站内完成验证，再点「确认保存」。关闭窗口将清除本次临时网页资料。")
+        VStack(alignment: .leading, spacing: 14) {
+            Text("使用 \(login.browserName) 登录\(title)")
+                .font(.title2.weight(.semibold))
+            Text("将使用本应用专属的独立配置目录打开 \(login.browserName)，不影响你日常浏览器账号。登录完成后直接关闭该浏览器窗口，或点击下方「我已登录，读取保存」。")
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Divider()
-            Group {
-                if login.state == .restricted {
-                    Text("已阻止登录主页跳到其他站点或打开不支持的内容。未保存本次登录，可继续匿名下载。")
-                } else if case .httpError(let status) = login.state {
-                    Text("网站返回 HTTP \(status)，未能打开登录页面。未保存本次登录，请稍后再试。")
-                } else if login.state == .loadFailed {
-                    Text("登录页面未能载入。请检查网络或稍后再试。未保存本次登录，原登录不变。")
-                } else if login.state == .unavailable {
-                    Text("当前无法安全保存此站登录。请先匿名使用。")
-                } else if let page = login.page {
-                    LoginPage(page: page).disabled(login.state == .verifying)
-                } else {
-                    ProgressView()
+            statusContent
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+            Divider()
+            footerButtons
+        }
+        .padding(22)
+        .frame(width: 480)
+        .task { await login.start() }
+        .onChange(of: login.outcome) { change in
+            guard let change, !finished else { return }
+            if change == .saved {
+                finished = true
+                done(.saved)
+            } else if change == .invalid && login.state == .waitingForBrowser {
+                needsLogin = true
+                confirming = false
+            } else {
+                confirming = false
+            }
+        }
+        .onDisappear { cancel() }
+    }
+
+    @ViewBuilder private var statusContent: some View {
+        switch login.state {
+        case .initial, .launching:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("正在启动独立浏览器…")
+            }
+        case .waitingForBrowser:
+            VStack(alignment: .leading, spacing: 8) {
+                Label("请在打开的 \(login.browserName) 窗口中完成登录…", systemImage: "globe")
+                    .font(.headline)
+                if needsLogin || !login.detail.isEmpty {
+                    Text(login.detail.isEmpty ? "尚未检测到有效登录。请点「重新打开」继续登录，或改用手动导入。" : login.detail)
+                        .foregroundStyle(.orange)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            HStack {
-                if login.state == .loading || login.state == .verifying {
-                    ProgressView().controlSize(.small)
-                    Text(login.state == .loading ? "正在打开网站…" : "正在验证登录…")
-                } else if needsLogin && login.state == .ready {
-                    Text("尚未检测到登录。请完成网站验证后再次确认保存。")
+        case .extracting, .verifying:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("正在读取并核实登录信息…")
+            }
+        case .browserNotFound:
+            VStack(alignment: .leading, spacing: 6) {
+                Label("未找到可用浏览器", systemImage: "exclamationmark.triangle")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+                Text("未检测到 Chrome（或 Edge / Brave）浏览器。请先安装 Google Chrome，或返回使用「导入 Cookie 文件…」。")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .failed:
+            VStack(alignment: .leading, spacing: 6) {
+                Label("登录未完成", systemImage: "exclamationmark.circle")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+                Text(login.detail.isEmpty ? "未能完成登录，请重试或改用手动导入。" : login.detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .closed:
+            Text("正在关闭…").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var footerButtons: some View {
+        HStack {
+            if login.state == .waitingForBrowser || login.state == .failed {
+                Button("重新打开") {
+                    needsLogin = false
+                    confirming = false
+                    Task { await login.reopen() }
                 }
-                Spacer()
-                Button("取消") { cancel() }.keyboardShortcut(.cancelAction)
-                Button("确认保存") {
-                    guard login.state == .ready, !confirming, !finished else { return }
+                .disabled(confirming || finished)
+            }
+            Spacer()
+            Button(login.state == .browserNotFound || login.state == .failed ? "关闭" : "取消") {
+                cancel()
+            }
+            .keyboardShortcut(.cancelAction)
+            if login.state == .waitingForBrowser {
+                Button("我已登录，读取保存") {
+                    guard login.state == .waitingForBrowser, !confirming, !finished else { return }
                     needsLogin = false
                     confirming = true
                     Task {
                         let result = await login.confirm()
                         guard !finished else { return }
-                        if result == .invalid && login.state == .ready {
+                        if result == .invalid && login.state == .waitingForBrowser {
                             needsLogin = true
                             confirming = false
                             return
                         }
-                        finished = true
-                        done(result)
+                        if result == .saved {
+                            finished = true
+                            done(.saved)
+                            return
+                        }
+                        confirming = false
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(login.state != .ready || finished || confirming)
+                .disabled(confirming || finished)
             }
         }
-        .padding(20)
-        .frame(minWidth: 640, idealWidth: 780, minHeight: 500, idealHeight: 620)
-        .task { await login.start() }
-        .onDisappear { cancel() }
     }
 
     private func cancel() {
@@ -88,10 +144,4 @@ struct SiteLoginView: View {
             done(nil)
         }
     }
-}
-
-private struct LoginPage: NSViewRepresentable {
-    let page: NSView
-    func makeNSView(context: Context) -> NSView { page }
-    func updateNSView(_ nsView: NSView, context: Context) {}
 }

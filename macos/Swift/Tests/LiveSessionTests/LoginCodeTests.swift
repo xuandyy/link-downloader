@@ -1,5 +1,70 @@
+import os
 import XCTest
 @testable import LiveSession
+
+private final class StubQRSession: BilibiliQRSession, Sendable {
+    struct State {
+        var receivedSeed: [SessionCookie] = []
+        var polls: [LoginPoll]
+        var cancelled = false
+    }
+    let challenge: LoginChallenge
+    let state: OSAllocatedUnfairLock<State>
+
+    init(challenge: LoginChallenge, polls: [LoginPoll]) {
+        self.challenge = challenge
+        self.state = OSAllocatedUnfairLock(initialState: State(polls: polls))
+    }
+
+    func generate(existingCookies: [SessionCookie]) async throws -> LoginChallenge {
+        state.withLock { $0.receivedSeed = existingCookies }
+        return challenge
+    }
+
+    func poll() async throws -> LoginPoll {
+        state.withLock { state in
+            if state.polls.isEmpty { return .expired }
+            return state.polls.removeFirst()
+        }
+    }
+
+    func cancel() async {
+        state.withLock { $0.cancelled = true }
+    }
+}
+
+private final class StubQRTransport: AuthTransport, Sendable {
+    let sessions: OSAllocatedUnfairLock<[(BilibiliLoginMode, StubQRSession)]>
+    private let factory: @Sendable (BilibiliLoginMode) -> StubQRSession
+
+    init(factory: @escaping @Sendable (BilibiliLoginMode) -> StubQRSession) {
+        self.sessions = OSAllocatedUnfairLock(initialState: [])
+        self.factory = factory
+    }
+
+    func startBilibiliQR(mode: BilibiliLoginMode) -> any BilibiliQRSession {
+        let session = factory(mode)
+        sessions.withLock { $0.append((mode, session)) }
+        return session
+    }
+
+    func refreshBilibili(cookies: [SessionCookie], meta: BilibiliLoginMeta?, force: Bool) async -> BilibiliRefreshResult {
+        BilibiliRefreshResult(
+            state: .offline, refreshed: false, refreshStatus: "failed",
+            identity: nil, name: nil, vip: false, vipLabel: nil, cookies: cookies, meta: meta
+        )
+    }
+
+    func logoutBilibili(cookies: [SessionCookie]) async {}
+    func browserInfo(profileRoot: URL) async -> BrowserInfo { BrowserInfo(available: false, browsers: [], selected: nil, used: false) }
+    func openBrowser(profileRoot: URL, site: AccountSite) async -> BrowserOpenResult { BrowserOpenResult(ok: false) }
+    func browserStatus(profileRoot: URL, browser: String?) async -> (running: Bool, pids: [Int32]) { (false, []) }
+    func closeBrowser(profileRoot: URL, browser: String?) async -> Bool { true }
+    func readBrowserCookies(profileRoot: URL, sites: [AccountSite], browser: String?) async -> BrowserReadResult { BrowserReadResult(ok: false) }
+    func logoutBrowserSite(profileRoot: URL, site: AccountSite, browser: String?) async -> Bool { true }
+    func clearBrowserProfiles(profileRoot: URL) async -> Bool { true }
+    func hasVisibleWindow(pids: [Int32]) -> Bool { false }
+}
 
 @MainActor
 final class LoginCodeTests: XCTestCase {
@@ -50,6 +115,32 @@ final class LoginCodeTests: XCTestCase {
         ]
         for (index, invalid) in rejected.enumerated() {
             XCTAssertThrowsError(try LoginService.challenge(from: response(invalid)), "case \(index)")
+        }
+    }
+
+    func testTvScanPageRequiresTrustedDestinationAndOneMatchingAuthCode() throws {
+        let valid = [
+            "https://passport.snm0516.aisee.tv/x/passport-tv-login/h5/qrcode/auth?auth_code=tv_code_1234",
+            "https://passport.bilibili.com/x/passport-tv-login/h5/qrcode/auth?auth_code=tv_code_1234",
+            "https://account.bilibili.com/h5/account-h5/auth/scan-tv?auth_code=tv_code_1234"
+        ]
+        for url in valid {
+            let challenge = try LoginService.validateChallenge(key: "tv_code_1234", payload: url, mode: .tv)
+            XCTAssertEqual(challenge.payload, url)
+        }
+        let rejected = [
+            "http://passport.snm0516.aisee.tv/x/passport-tv-login/h5/qrcode/auth?auth_code=tv_code_1234",
+            "https://evil.example/x/passport-tv-login/h5/qrcode/auth?auth_code=tv_code_1234",
+            "https://passport.bilibili.com/x/passport-tv-login/h5/qrcode/auth?qrcode_key=tv_code_1234",
+            "https://passport.bilibili.com/x/passport-tv-login/h5/qrcode/auth?auth_code=wrong_code",
+            "https://passport.bilibili.com/x/passport-tv-login/h5/qrcode/auth?auth_code=tv_code_1234&auth_code=tv_code_1234",
+            "https://account.bilibili.com/other?auth_code=tv_code_1234"
+        ]
+        for (index, invalid) in rejected.enumerated() {
+            XCTAssertThrowsError(
+                try LoginService.validateChallenge(key: "tv_code_1234", payload: invalid, mode: .tv),
+                "case \(index)"
+            )
         }
     }
 
@@ -105,5 +196,86 @@ final class LoginCodeTests: XCTestCase {
         await attempt.value
         XCTAssertNil(other.image)
         XCTAssertTrue(store.values.withLock { $0.isEmpty })
+    }
+
+    func testTvQrLoginSavesMetadataAndPreservesFingerprintSeed() async throws {
+        let store = FixtureVault()
+        let tvMeta = BilibiliLoginMeta(
+            loginType: "tv",
+            refreshToken: nil,
+            tvRefreshToken: "tv-refresh-fixture",
+            tvExpiresAt: 4_102_444_800
+        )
+        let transport = StubQRTransport { mode in
+            XCTAssertEqual(mode, .tv)
+            return StubQRSession(
+                challenge: LoginChallenge(
+                    key: "tv_auth_code_01",
+                    payload: "https://passport.snm0516.aisee.tv/x/passport-tv-login/h5/qrcode/auth?auth_code=tv_auth_code_01"
+                ),
+                polls: [
+                    .scanned,
+                    .confirmed([
+                        fixtureCookie("tv-sessdata", expires: 4_102_444_800),
+                        fixtureCookie("existing-buvid3", name: "buvid3"),
+                        fixtureCookie("csrf-token", name: "bili_jct")
+                    ], tvMeta)
+                ]
+            )
+        }
+        let accounts = SiteAccounts(vault: store, verify: { _, _ in .valid(identity: "10001") }, auth: transport)
+        // Seed an earlier login containing buvid3/buvid4 + unrelated cookie.
+        let rawSeedOp = await accounts.begin(.bilibili)
+        let seedOp = try XCTUnwrap(rawSeedOp)
+        let seeded = await accounts.complete(seedOp, cookies: [
+            fixtureCookie("old-sess"),
+            fixtureCookie("existing-buvid3", name: "buvid3"),
+            fixtureCookie("existing-buvid4", name: "buvid4"),
+            fixtureCookie("unrelated-token", name: "other")
+        ])
+        XCTAssertEqual(seeded, .saved)
+
+        let flow = LoginCode(accounts: accounts, mode: .tv, auth: transport, pause: {})
+        await flow.start().value
+        XCTAssertEqual(flow.phase, .saved)
+        XCTAssertEqual(flow.mode, .tv)
+        let session = try XCTUnwrap(transport.sessions.withLock { $0.first?.1 })
+        let seedNames = Set(session.state.withLock { $0.receivedSeed.map(\.name) })
+        XCTAssertEqual(seedNames, ["buvid3", "buvid4"])
+        let source = await accounts.loginSource(.bilibili)
+        XCTAssertEqual(source, .biliTv)
+        let savedMeta = await accounts.bilibiliMeta()
+        XCTAssertEqual(savedMeta, tvMeta)
+    }
+
+    func testWebQrLoginSavesRefreshTokenAndMode() async throws {
+        let store = FixtureVault()
+        let webMeta = BilibiliLoginMeta(loginType: "web", refreshToken: "web-refresh-token-fixture")
+        let transport = StubQRTransport { mode in
+            XCTAssertEqual(mode, .web)
+            return StubQRSession(
+                challenge: LoginChallenge(
+                    key: "web_qr_key_01",
+                    payload: "https://passport.bilibili.com/x/passport-login/web/qrcode?qrcode_key=web_qr_key_01"
+                ),
+                polls: [
+                    .waiting,
+                    .confirmed([
+                        fixtureCookie("web-sessdata", expires: 4_102_444_800),
+                        fixtureCookie("web-jct", name: "bili_jct"),
+                        fixtureCookie("web-buvid3", name: "buvid3")
+                    ], webMeta)
+                ]
+            )
+        }
+        let accounts = SiteAccounts(vault: store, verify: { _, _ in .valid(identity: "20002") }, auth: transport)
+        let flow = LoginCode(accounts: accounts, mode: .web, auth: transport, pause: {})
+        await flow.start().value
+        XCTAssertEqual(flow.phase, .saved)
+        XCTAssertEqual(flow.mode, .web)
+        let source = await accounts.loginSource(.bilibili)
+        XCTAssertEqual(source, .biliWeb)
+        let savedMeta = await accounts.bilibiliMeta()
+        XCTAssertEqual(savedMeta, webMeta)
     }
 }

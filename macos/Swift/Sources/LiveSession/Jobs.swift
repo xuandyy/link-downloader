@@ -137,6 +137,13 @@ extension WindowSession {
         guard preparingAttempts.insert(current.id).inserted else { return }
         Task {
             defer { preparingAttempts.remove(current.id) }
+            if !hasActiveWebLogin {
+                if await accounts.needsBrowserRefresh(site) {
+                    _ = await accounts.refreshBrowserSites(force: false)
+                } else if site == .bilibili, await accounts.needsBilibiliRefresh() {
+                    _ = await accounts.refreshBilibili(force: false)
+                }
+            }
             guard let grant = await accounts.authorization(site), await grants.install(key, grant) else {
                 notice = advice("access_expired")
                 return

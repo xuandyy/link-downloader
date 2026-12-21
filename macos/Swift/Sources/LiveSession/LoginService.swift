@@ -58,15 +58,37 @@ enum LoginService {
 
     static func challenge(from data: Data) throws -> LoginChallenge {
         let body = try payload(data)
-        // The phone opens this page. Generation and polling stay on passport.
-        let scanPage = "https://account.bilibili.com/h5/account-h5/auth/scan-web?"
-        guard let key = body["qrcode_key"] as? String, key.range(of: "^[a-zA-Z0-9_-]{8,128}$", options: .regularExpression) != nil,
-              let text = body["url"] as? String, text.utf8.count <= 2048, let url = URLComponents(string: text),
+        guard let key = body["qrcode_key"] as? String,
+              let text = body["url"] as? String else {
+            throw URLError(.badServerResponse)
+        }
+        return try validateChallenge(key: key, payload: text, mode: .web)
+    }
+
+    static func validateChallenge(key: String, payload text: String, mode: BilibiliLoginMode) throws -> LoginChallenge {
+        guard key.range(of: "^[a-zA-Z0-9_-]{8,128}$", options: .regularExpression) != nil,
+              text.utf8.count <= 2048, let url = URLComponents(string: text),
               url.scheme == "https", url.port == nil, url.fragment == nil,
-              url.user == nil, url.password == nil,
-              url.host == "passport.bilibili.com" || text.hasPrefix(scanPage),
-              url.queryItems?.filter({ $0.name == "qrcode_key" }) == [URLQueryItem(name: "qrcode_key", value: key)]
-        else { throw URLError(.badServerResponse) }
+              url.user == nil, url.password == nil else {
+            throw URLError(.badServerResponse)
+        }
+        switch mode {
+        case .web:
+            // The phone opens this page. Generation and polling stay on passport.
+            let scanPage = "https://account.bilibili.com/h5/account-h5/auth/scan-web?"
+            guard url.host?.lowercased() == "passport.bilibili.com" || text.hasPrefix(scanPage),
+                  url.queryItems?.filter({ $0.name == "qrcode_key" }) == [URLQueryItem(name: "qrcode_key", value: key)]
+            else { throw URLError(.badServerResponse) }
+        case .tv:
+            let host = url.host?.lowercased()
+            let trustedHost = host == "passport.bilibili.com"
+                || host == "passport.snm0516.aisee.tv"
+                || (host == "account.bilibili.com" && url.path.hasPrefix("/h5/account-h5/auth/"))
+            guard trustedHost,
+                  url.queryItems?.filter({ $0.name == "auth_code" }) == [URLQueryItem(name: "auth_code", value: key)],
+                  url.queryItems?.contains(where: { $0.name == "qrcode_key" }) != true
+            else { throw URLError(.badServerResponse) }
+        }
         return LoginChallenge(key: key, payload: text)
     }
 

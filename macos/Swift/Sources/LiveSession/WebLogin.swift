@@ -1,220 +1,279 @@
 import Combine
-import WebKit
+import Foundation
 
-/// One disposable browser per login attempt. Only the account actor can commit a result.
+/// Interactive Chrome-based login for sites requiring a real browser (Douyin, Xiaohongshu, X).
+/// Uses an isolated browser profile managed by mac_auth.py. Only SiteAccounts can commit a result.
 @MainActor
-public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+public final class WebLogin: ObservableObject {
     public enum State: Equatable {
-        case initial, loading, ready, verifying, restricted, httpError(Int), loadFailed, unavailable, closed
+        case initial, launching, waitingForBrowser, extracting, verifying, browserNotFound, failed, closed
     }
-    @Published public private(set) var state: State = .initial
-    public var page: NSView? { view }
-    public var host: String? { view?.url?.host }
-    private(set) var view: WKWebView?
-    private let accounts: SiteAccounts
-    private let site: AccountSite
-    private var operation: AccountOperation?
-    private var verification: Task<AccountChange, Never>?
 
-    public init(accounts: SiteAccounts, site: AccountSite) {
+    @Published public private(set) var state: State = .initial
+    @Published public private(set) var browserName: String = "Chrome"
+    @Published public private(set) var detail: String = ""
+    @Published public private(set) var outcome: AccountChange?
+
+    public let site: AccountSite
+    private let accounts: SiteAccounts
+    private let auth: any AuthTransport
+    private let profileRoot: URL
+    private let pollPause: @Sendable () async throws -> Void
+    private let now: @Sendable () -> Double
+    private var operation: AccountOperation?
+    private var watcher: Task<Void, Never>?
+    private var extraction: Task<AccountChange, Never>?
+    private var verification: Task<AccountChange, Never>?
+    private var browserLaunched = false
+
+    init(
+        accounts: SiteAccounts,
+        site: AccountSite,
+        auth: any AuthTransport,
+        profileRoot: URL,
+        pollPause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(800)) },
+        now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }
+    ) {
         self.accounts = accounts
         self.site = site
-    }
-
-    private var entry: URL? {
-        switch site {
-        case .douyin: return URL(string: "https://www.douyin.com/")
-        case .xiaohongshu: return URL(string: "https://www.xiaohongshu.com/explore")
-        default: return nil
-        }
-    }
-
-    // Navigation callbacks alone do not cover subresources. Block outside
-    // documents and never send cookies to external static asset hosts.
-    private func rules(for entry: URL) async throws -> WKContentRuleList {
-        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        guard let host = entry.host, host.hasPrefix("www.") else { throw URLError(.badURL) }
-        let domain = String(host.dropFirst(4)).replacingOccurrences(of: ".", with: #"\\."#)
-        let rules = #"""
-        [
-          {"trigger":{"url-filter":".*"},"action":{"type":"block-cookies"}},
-          {"trigger":{"url-filter":".*","resource-type":["document"]},"action":{"type":"block"}},
-          {"trigger":{"url-filter":"^https://([a-z0-9-]+\\.)*\#(domain)(:443)?/"},"action":{"type":"ignore-previous-rules"}}
-        ]
-        """#
-        guard let store = WKContentRuleListStore(url: folder),
-              let policy = try await store.compileContentRuleList(
-                forIdentifier: site.rawValue, encodedContentRuleList: rules)
-        else { throw URLError(.cannotLoadFromNetwork) }
-        return policy
+        self.auth = auth
+        self.profileRoot = profileRoot
+        self.pollPause = pollPause
+        self.now = now
     }
 
     public func start() async {
-        await start { view, url in view.load(URLRequest(url: url)) }
-    }
-
-    func start(load: (WKWebView, URL) -> Void) async {
         guard state == .initial else { return }
-        state = .loading
-        guard let entry, let attempt = await accounts.begin(site) else {
-            if state == .loading { state = .unavailable }
+        guard site == .douyin || site == .xiaohongshu || site == .x else {
+            detail = "该站点不支持浏览器登录。"
+            state = .failed
             return
         }
-        guard state == .loading, !Task.isCancelled else {
+        state = .launching
+        detail = ""
+        outcome = nil
+        guard let attempt = await accounts.begin(site) else {
+            if state == .launching {
+                detail = "当前无法安全保存此站登录。请先解锁账号或匿名使用。"
+                state = .failed
+            }
+            return
+        }
+        guard state == .launching, !Task.isCancelled else {
             await accounts.cancel(attempt)
             return
         }
         operation = attempt
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        do {
-            let policy = try await rules(for: entry)
-            guard self.operation == attempt, !Task.isCancelled else {
-                await cancel()
-                return
-            }
-            configuration.userContentController.add(policy)
-        } catch {
-            fail(.unavailable)
+        let info = await auth.browserInfo(profileRoot: profileRoot)
+        guard state == .launching, self.operation == attempt, !Task.isCancelled else {
+            await cancel()
             return
         }
-        let browser = WKWebView(frame: .zero, configuration: configuration)
-        browser.navigationDelegate = self
-        browser.uiDelegate = self
-        view = browser
-        load(browser, entry)
+        guard info.available else {
+            await accounts.cancel(attempt)
+            operation = nil
+            state = .browserNotFound
+            return
+        }
+        if let selected = info.selected, !selected.isEmpty {
+            browserName = selected
+        }
+        await launchBrowser(for: attempt)
+    }
+
+    public func reopen() async {
+        guard state == .waitingForBrowser || state == .failed else { return }
+        watcher?.cancel()
+        watcher = nil
+        detail = ""
+        outcome = nil
+        let attempt: AccountOperation
+        if let existing = operation {
+            attempt = existing
+        } else if let created = await accounts.begin(site) {
+            operation = created
+            attempt = created
+        } else {
+            detail = "当前无法安全保存此站登录。"
+            state = .failed
+            return
+        }
+        state = .launching
+        await launchBrowser(for: attempt)
     }
 
     public func confirm() async -> AccountChange {
-        guard state == .ready, let operation, let view, allows(view.url) else { return .stale }
-        state = .verifying
-        view.stopLoading()
-        let cookies = await view.configuration.websiteDataStore.httpCookieStore.allCookies()
-        guard state == .verifying, self.operation == operation else { return .stale }
-        let candidate = cookies.compactMap { cookie -> SessionCookie? in
-            let domain = cookie.domain.lowercased()
-            let host = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
-            guard AccountSite.cookieOwner(host) == site else { return nil }
-            return SessionCookie(name: cookie.name, value: cookie.value, domain: host, path: cookie.path,
-                                 secure: cookie.isSecure, hostOnly: !domain.hasPrefix("."),
-                                 expires: cookie.expiresDate?.timeIntervalSince1970)
+        if let existing = extraction {
+            return await existing.value
         }
-        // The page can finish loading long before the user signs in. Keep the
-        // isolated browser open on an early click. Never submit automatically.
-        guard candidate.contains(where: { $0.name == site.requiredCookie && !$0.value.isEmpty }) else {
-            state = .ready
-            return .invalid
-        }
-        let check = Task { await accounts.complete(operation, cookies: candidate) }
-        verification = check
-        let change = await check.value
-        verification = nil
-        guard state == .verifying else { return .stale }
-        await cancel()
-        return change
+        guard state == .waitingForBrowser, operation != nil else { return .stale }
+        return await finishAndExtract()
     }
 
     public func cancel() async {
+        let previousState = state
+        watcher?.cancel()
+        watcher = nil
+        extraction?.cancel()
+        extraction = nil
         verification?.cancel()
+        verification = nil
+        let shouldClose = browserLaunched || previousState == .extracting || previousState == .waitingForBrowser
+        browserLaunched = false
         state = .closed
-        await clear()
-    }
-
-    private func clear() async {
         let attempt = operation
         operation = nil
-        let browser = view
-        view = nil
-        browser?.navigationDelegate = nil
-        browser?.uiDelegate = nil
-        browser?.stopLoading()
-        if let attempt { await accounts.cancel(attempt) }
-        await browser?.configuration.websiteDataStore.removeData(
-            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-    }
-
-    private func fail(_ reason: State) {
-        guard state == .loading || state == .ready else { return }
-        state = reason
-        Task { await clear() }
-    }
-
-    private func allows(_ url: URL?) -> Bool {
-        guard let url, url.scheme == "https", url.user == nil, url.password == nil,
-              url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
-        return AccountSite.cookieOwner(host) == site
-    }
-
-    public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
-        -> WKNavigationActionPolicy {
-        guard view === webView, state == .loading || state == .ready else { return .cancel }
-        return actionPolicy(action.request.url, mainFrame: action.targetFrame?.isMainFrame,
-                            download: action.shouldPerformDownload)
-    }
-
-    func actionPolicy(_ url: URL?, mainFrame: Bool?, download: Bool) -> WKNavigationActionPolicy {
-        // A denied iframe (including about:blank) or popup must not retire the main page.
-        guard let mainFrame else { return .cancel }
-        guard allows(url), !download else {
-            if mainFrame { fail(.restricted) }
-            return .cancel
+        if shouldClose {
+            await accounts.suspendBrowserRefresh(site)
         }
-        if mainFrame { state = .loading }
-        return .allow
-    }
-
-    public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
-        -> WKNavigationResponsePolicy {
-        guard view === webView, state == .loading || state == .ready else { return .cancel }
-        return responsePolicy(response.response.url, mainFrame: response.isForMainFrame,
-                              displayable: response.canShowMIMEType,
-                              status: (response.response as? HTTPURLResponse)?.statusCode)
-    }
-
-    func responsePolicy(_ url: URL?, mainFrame: Bool, displayable: Bool, status: Int?) -> WKNavigationResponsePolicy {
-        guard allows(url) else {
-            if mainFrame { fail(.restricted) }
-            return .cancel
+        if let attempt {
+            await accounts.cancel(attempt)
         }
-        if let status, status >= 400 {
-            if mainFrame { fail(.httpError(status)) }
-            return .cancel
+        if shouldClose {
+            _ = await auth.closeBrowser(profileRoot: profileRoot, browser: browserName)
         }
-        guard displayable else {
-            if mainFrame { fail(.restricted) }
-            return .cancel
+    }
+
+    private func launchBrowser(for attempt: AccountOperation) async {
+        // Persist suspension before opening Chrome so a cancelled re-login or app crash
+        // mid-relogin can never cause 20-min silent refresh to overwrite the previous account.
+        await accounts.suspendBrowserRefresh(site)
+        let opened = await auth.openBrowser(profileRoot: profileRoot, site: site)
+        guard state == .launching, self.operation == attempt, !Task.isCancelled else {
+            if opened.ok {
+                _ = await auth.closeBrowser(profileRoot: profileRoot, browser: opened.browser ?? browserName)
+            }
+            return
         }
-        return .allow
+        guard opened.ok else {
+            if opened.error == "not_found" || opened.error == "browser_not_found" {
+                await accounts.cancel(attempt)
+                operation = nil
+                state = .browserNotFound
+            } else {
+                detail = opened.message ?? "未能启动独立浏览器，请重试或改用手动导入。"
+                state = .failed
+            }
+            return
+        }
+        browserLaunched = true
+        if let browser = opened.browser, !browser.isEmpty {
+            browserName = browser
+        }
+        state = .waitingForBrowser
+        startWatching()
     }
 
-    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard view === webView, state == .loading else { return }
-        if allows(webView.url) { state = .ready } else { fail(.restricted) }
+    private func startWatching() {
+        watcher?.cancel()
+        watcher = Task { [weak self] in
+            var sawWindow = false
+            while !Task.isCancelled {
+                guard let self, self.state == .waitingForBrowser else { return }
+                do {
+                    try await self.pollPause()
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, self.state == .waitingForBrowser else { return }
+                let status = await self.auth.browserStatus(profileRoot: self.profileRoot, browser: self.browserName)
+                guard !Task.isCancelled, self.state == .waitingForBrowser else { return }
+                let visible = status.running && self.auth.hasVisibleWindow(pids: status.pids)
+                if visible {
+                    sawWindow = true
+                }
+                if !status.running || (sawWindow && !visible) {
+                    _ = await self.finishAndExtract()
+                    return
+                }
+            }
+        }
     }
 
-    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        guard view === webView else { return }
-        fail(.loadFailed)
-    }
+    private func finishAndExtract() async -> AccountChange {
+        if let existing = extraction {
+            return await existing.value
+        }
+        guard state == .waitingForBrowser, let op = operation else { return .stale }
+        watcher?.cancel()
+        watcher = nil
+        state = .extracting
+        detail = ""
+        outcome = nil
 
-    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-                        withError error: Error) {
-        guard view === webView else { return }
-        fail(.loadFailed)
-    }
+        let task = Task<AccountChange, Never> { [weak self] in
+            guard let self else { return .stale }
+            // Gracefully close the isolated login browser so Chrome flushes its Cookie SQLite DB to disk.
+            // Keep browserLaunched = true throughout .extracting so cancel() always cleans up any browser.
+            let closed = await self.auth.closeBrowser(profileRoot: self.profileRoot, browser: self.browserName)
+            guard self.state == .extracting, self.operation == op, !Task.isCancelled else { return .stale }
 
-    public func webViewDidClose(_ webView: WKWebView) {
-        guard view === webView else { return }
-        // Synchronously retire a pending verifier before asynchronous WebKit cleanup.
-        verification?.cancel()
-        state = .closed
-        Task { await clear() }
-    }
+            let result = await self.auth.readBrowserCookies(
+                profileRoot: self.profileRoot,
+                sites: [self.site],
+                browser: self.browserName
+            )
+            guard self.state == .extracting, self.operation == op, !Task.isCancelled else { return .stale }
+            if closed && result.error != "browser_running" {
+                self.browserLaunched = false
+            }
 
-    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webViewDidClose(webView)
+            guard result.ok else {
+                self.detail = result.message ?? "未能读取浏览器登录信息。请点击「重新打开」重试，或改用手动导入。"
+                self.state = .waitingForBrowser
+                self.outcome = .invalid
+                return .invalid
+            }
+
+            let cookies = result.sites[self.site] ?? []
+            let loggedIn = (result.hasLogin[self.site] ?? false)
+                && cookies.contains(where: { $0.name == self.site.requiredCookie && !$0.value.isEmpty })
+            guard loggedIn else {
+                self.detail = "尚未检测到有效登录。请点「重新打开」继续登录，或改用手动导入。"
+                self.state = .waitingForBrowser
+                self.outcome = .invalid
+                return .invalid
+            }
+
+            self.state = .verifying
+            let browserLabel = result.browser ?? self.browserName
+            let readAt = self.now()
+            let check = Task {
+                await self.accounts.complete(
+                    op,
+                    cookies: cookies,
+                    source: .chrome,
+                    browserName: browserLabel,
+                    browserReadAt: readAt
+                )
+            }
+            self.verification = check
+            let change = await check.value
+            self.verification = nil
+            guard self.state == .verifying, self.operation == op, !Task.isCancelled else { return .stale }
+
+            if change == .saved {
+                self.operation = nil
+                self.state = .closed
+                self.outcome = .saved
+                return .saved
+            }
+
+            self.operation = nil
+            await self.accounts.cancel(op)
+            await self.accounts.suspendBrowserRefresh(self.site)
+            self.detail = change == .unavailable
+                ? "验证或保存未完成，请检查网络和权限后重试。"
+                : "登录信息未能通过核验，请点「重新打开」重试或改用手动导入。"
+            self.state = .failed
+            self.outcome = change
+            return change
+        }
+        extraction = task
+        let result = await task.value
+        if extraction == task {
+            extraction = nil
+        }
+        return result
     }
 }

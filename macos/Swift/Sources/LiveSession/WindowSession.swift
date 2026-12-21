@@ -127,17 +127,39 @@ public final class WindowSession: ObservableObject {
     @Published public var useLogin = true
     @Published public private(set) var supportsGrants = false
     private var resolvingAccount: Task<Void, Never>?
+    private var browserRefreshLoop: Task<Void, Never>?
+    private var bilibiliRefreshLoop: Task<Void, Never>?
+    private weak var activeWebLogin: WebLogin?
+    var hasActiveWebLogin: Bool {
+        guard let login = activeWebLogin else { return false }
+        return login.state != .closed && login.state != .initial && login.state != .browserNotFound
+    }
     var parseRevision: UUID?
     let root: URL
-    public init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil,
-                library: URL? = nil, allowLoopbackSamples: Bool = false) {
+    public convenience init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil,
+                            library: URL? = nil, allowLoopbackSamples: Bool = false) {
+        self.init(root: root, directory: directory, downloadsFolder: downloadsFolder,
+                  library: library, allowLoopbackSamples: allowLoopbackSamples, auth: nil)
+    }
+
+    init(root: URL, directory: URL? = nil, downloadsFolder: URL? = nil,
+         library: URL? = nil, allowLoopbackSamples: Bool = false, auth: (any AuthTransport)?) {
         let grants = SessionGrants()
         self.grants = grants
         let storage = library.map { $0.deletingLastPathComponent()
             .appendingPathComponent($0.lastPathComponent + ".accounts", isDirectory: true) }
+        let resolvedAuth: (any AuthTransport)?
+        if let auth {
+            resolvedAuth = auth
+        } else if library != nil,
+                  FileManager.default.fileExists(atPath: root.appendingPathComponent("macos/engine/mac_auth.py").path) {
+            resolvedAuth = PythonAuthTransport(root: root)
+        } else {
+            resolvedAuth = nil
+        }
         self.accounts = SiteAccounts(directory: storage, verify: { site, cookies in
             await LoginService.verify(site, cookies)
-        }, didRevoke: { site, version in grants.revoke(site.rawValue, version) })
+        }, didRevoke: { site, version in grants.revoke(site.rawValue, version) }, auth: resolvedAuth)
         self.library = library
         self.allowLoopbackSamples = allowLoopbackSamples
         self.root = root
@@ -145,6 +167,18 @@ public final class WindowSession: ObservableObject {
             .appendingPathComponent("链接解析下载器", isDirectory: true)
         defaultFolder = url
         self.directory = url
+    }
+
+    public func makeLoginCode(mode: BilibiliLoginMode = .tv) -> LoginCode {
+        LoginCode(accounts: accounts, mode: mode, auth: accounts.authTransport)
+    }
+
+    public func makeWebLogin(site: AccountSite) -> WebLogin? {
+        guard let auth = accounts.authTransport, let profileRoot = accounts.browserProfileRoot,
+              site == .douyin || site == .xiaohongshu || site == .x else { return nil }
+        let login = WebLogin(accounts: accounts, site: site, auth: auth, profileRoot: profileRoot)
+        activeWebLogin = login
+        return login
     }
 
     private var connection: EngineConnection?
@@ -188,10 +222,14 @@ public final class WindowSession: ObservableObject {
     }
 
     public func shutdown(_ completion: @escaping () -> Void) {
+        stopBackgroundRefresh()
         for check in checkingFiles.values { check.cancel() }
         checkingFiles.removeAll()
+        let webLogin = activeWebLogin
+        activeWebLogin = nil
         guard let connection else {
             Task {
+                await webLogin?.cancel()
                 await accounts.cancelPendingLogins()
                 completion()
             }
@@ -206,6 +244,7 @@ public final class WindowSession: ObservableObject {
             // Retire login attempts before waiting for the job queue. Existing
             // grants must remain usable until active downloads finish pausing.
             Task {
+                await webLogin?.cancel()
                 await accounts.cancelPendingLogins()
                 guard self.connection === connection, !closing.isEmpty else { return }
                 connection.write(Data(#"{"id":23,"method":"shutdown","params":{}}"#.utf8))
@@ -239,6 +278,11 @@ public final class WindowSession: ObservableObject {
     }
 
     private func stopped() {
+        stopBackgroundRefresh()
+        if let webLogin = activeWebLogin {
+            activeWebLogin = nil
+            Task { await webLogin.cancel() }
+        }
         resolvingAccount?.cancel()
         resolvingAccount = nil
         supportsGrants = false
@@ -368,6 +412,17 @@ public final class WindowSession: ObservableObject {
         }
         parsing = true
         resolvingAccount = Task {
+            if !hasActiveWebLogin {
+                if await accounts.needsBrowserRefresh(site) {
+                    if await accounts.refreshBrowserSites(force: false) {
+                        await reloadAccountStatesOnly()
+                    }
+                } else if site == .bilibili, await accounts.needsBilibiliRefresh() {
+                    _ = await accounts.refreshBilibili(force: false)
+                    await reloadAccountStatesOnly()
+                }
+            }
+            guard !Task.isCancelled, ready else { return }
             let grant = await accounts.authorization(site)
             var installed = false
             if let grant, !Task.isCancelled { installed = await grants.install(site.rawValue, grant) }
@@ -382,7 +437,7 @@ public final class WindowSession: ObservableObject {
         }
     }
 
-    public func refreshAccounts() async {
+    private func reloadAccountStatesOnly() async {
         var states = [AccountSite: AccountStatus]()
         let available = await accounts.lockState == .unlocked
         if available {
@@ -390,6 +445,74 @@ public final class WindowSession: ObservableObject {
         }
         accountsUnlocked = available
         accountStates = states
+    }
+
+    public func refreshAccounts() async {
+        await reloadAccountStatesOnly()
+        updateBackgroundRefresh()
+    }
+
+    private func updateBackgroundRefresh() {
+        guard accountsUnlocked, ready, accounts.authTransport != nil else {
+            stopBackgroundRefresh()
+            return
+        }
+        if browserRefreshLoop == nil {
+            browserRefreshLoop = Task { [weak self] in
+                // Non-blocking check on unlock if cookies are already >= 20 min old.
+                if let self, !Task.isCancelled, self.accountsUnlocked, self.ready, self.useLogin, !self.hasActiveWebLogin {
+                    if await self.accounts.refreshBrowserSites(force: false) {
+                        await self.reloadAccountStatesOnly()
+                    }
+                }
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: .seconds(Int(SiteAccounts.browserRefreshInterval)))
+                    } catch {
+                        return
+                    }
+                    guard let self, !Task.isCancelled, self.accountsUnlocked, self.ready else { return }
+                    guard self.useLogin, !self.hasActiveWebLogin else { continue }
+                    if await self.accounts.refreshBrowserSites(force: false) {
+                        await self.reloadAccountStatesOnly()
+                    }
+                }
+            }
+        }
+        if bilibiliRefreshLoop == nil {
+            bilibiliRefreshLoop = Task { [weak self] in
+                // Non-blocking startup/unlock check matching upstream app/bili_mixin.py.
+                if let self, !Task.isCancelled, self.accountsUnlocked, self.ready, self.useLogin {
+                    let current = await self.accounts.status(.bilibili)
+                    if current != .signedOut && current != .clearFailed && current != .clearUnrecorded && current != .expired {
+                        _ = await self.accounts.refreshBilibili(force: false)
+                        await self.reloadAccountStatesOnly()
+                    }
+                }
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: .seconds(Int(SiteAccounts.bilibiliRefreshInterval)))
+                    } catch {
+                        return
+                    }
+                    guard let self, !Task.isCancelled, self.accountsUnlocked, self.ready else { return }
+                    guard self.useLogin else { continue }
+                    let current = await self.accounts.status(.bilibili)
+                    guard current != .signedOut && current != .clearFailed && current != .clearUnrecorded && current != .expired else {
+                        continue
+                    }
+                    _ = await self.accounts.refreshBilibili(force: false)
+                    await self.reloadAccountStatesOnly()
+                }
+            }
+        }
+    }
+
+    private func stopBackgroundRefresh() {
+        browserRefreshLoop?.cancel()
+        browserRefreshLoop = nil
+        bilibiliRefreshLoop?.cancel()
+        bilibiliRefreshLoop = nil
     }
 
     public func select(_ card: ResultCard, formatID: String) {

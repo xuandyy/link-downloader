@@ -1,8 +1,64 @@
-import AppKit
 import Combine
-import WebKit
+import Foundation
 import XCTest
 @testable import LiveSession
+
+private final class ShareLoginTransport: AuthTransport, Sendable {
+    private let site: AccountSite
+
+    init(site: AccountSite) {
+        self.site = site
+    }
+
+    func startBilibiliQR(mode: BilibiliLoginMode) -> any BilibiliQRSession {
+        fatalError("unused")
+    }
+
+    func refreshBilibili(cookies: [SessionCookie], meta: BilibiliLoginMeta?, force: Bool) async -> BilibiliRefreshResult {
+        BilibiliRefreshResult(
+            state: .offline, refreshed: false, refreshStatus: "failed",
+            identity: nil, name: nil, vip: false, vipLabel: nil, cookies: cookies, meta: meta
+        )
+    }
+
+    func logoutBilibili(cookies: [SessionCookie]) async {}
+
+    func browserInfo(profileRoot: URL) async -> BrowserInfo {
+        BrowserInfo(available: true, browsers: ["Chrome"], selected: "Chrome", used: false)
+    }
+
+    func openBrowser(profileRoot: URL, site: AccountSite) async -> BrowserOpenResult {
+        BrowserOpenResult(ok: true, browser: "Chrome", pid: 4242)
+    }
+
+    func browserStatus(profileRoot: URL, browser: String?) async -> (running: Bool, pids: [Int32]) {
+        (true, [4242])
+    }
+
+    func closeBrowser(profileRoot: URL, browser: String?) async -> Bool { true }
+
+    func readBrowserCookies(profileRoot: URL, sites: [AccountSite], browser: String?) async -> BrowserReadResult {
+        let cookie = SessionCookie(
+            name: site == .douyin ? "sessionid" : "web_session",
+            value: "synthetic-browser-" + site.rawValue,
+            domain: site.rawValue + ".com",
+            path: "/",
+            secure: true,
+            hostOnly: false,
+            expires: nil
+        )
+        return BrowserReadResult(
+            ok: true,
+            browser: "Chrome",
+            sites: [site: [cookie]],
+            hasLogin: [site: true]
+        )
+    }
+
+    func logoutBrowserSite(profileRoot: URL, site: AccountSite, browser: String?) async -> Bool { true }
+    func clearBrowserProfiles(profileRoot: URL) async -> Bool { true }
+    func hasVisibleWindow(pids: [Int32]) -> Bool { true }
+}
 
 extension WindowIntegrationTests {
     @MainActor
@@ -40,37 +96,27 @@ extension WindowIntegrationTests {
 
         try await accounts.unlock(passphrase: passphrase)
         for site in [AccountSite.douyin, .xiaohongshu] {
-            try await saveWebLogin(accounts, site: site)
+            try await saveWebLogin(accounts, site: site, profileRoot: directory.appendingPathComponent("browser"))
         }
         await accounts.lock()
         try await verifyShares(passphrase, entry: "browser")
     }
 
     @MainActor
-    private func saveWebLogin(_ accounts: SiteAccounts, site: AccountSite) async throws {
-        _ = NSApplication.shared
-        let browser = WebLogin(accounts: accounts, site: site)
-        let ready = expectation(description: "isolated local page")
-        let observation = browser.$state.first { $0 == .ready || $0 == .restricted }.sink { _ in ready.fulfill() }
-        defer { observation.cancel() }
-        await browser.start { view, url in
-            view.loadHTMLString("""
-                <meta http-equiv="Content-Security-Policy" content="default-src 'none'">
-                <h1>测试页面</h1>
-                """, baseURL: url)
-        }
-        await fulfillment(of: [ready], timeout: 10)
-        XCTAssertEqual(browser.state, .ready)
-        let store = try XCTUnwrap(browser.view?.configuration.websiteDataStore)
-        XCTAssertFalse(store.isPersistent)
-        let cookie = try XCTUnwrap(HTTPCookie(properties: [
-            .domain: "." + site.rawValue + ".com", .path: "/", .secure: "TRUE",
-            .name: site == .douyin ? "sessionid" : "web_session", .value: "synthetic-browser-" + site.rawValue
-        ]))
-        await store.httpCookieStore.setCookie(cookie)
+    private func saveWebLogin(_ accounts: SiteAccounts, site: AccountSite, profileRoot: URL) async throws {
+        let transport = ShareLoginTransport(site: site)
+        let browser = WebLogin(
+            accounts: accounts,
+            site: site,
+            auth: transport,
+            profileRoot: profileRoot,
+            pollPause: { try await Task.sleep(for: .seconds(60)) }
+        )
+        await browser.start()
+        XCTAssertEqual(browser.state, .waitingForBrowser)
         let change = await browser.confirm()
         XCTAssertEqual(change, .saved)
-        XCTAssertNil(browser.view)
+        XCTAssertEqual(browser.state, .closed)
     }
 
     @MainActor

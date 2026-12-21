@@ -12,13 +12,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 # Headless app.core imports, including the lazily loaded format handlers.
 APP_MODULES = (
-    '__init__', 'bili_lists', 'bilibili', 'clip', 'collection', 'config', 'core_update',
+    '__init__', 'bili_lists', 'bilibili', 'browser', 'clip', 'collection', 'config', 'core_update',
     'danmaku', 'explain', 'extractors', 'fastdl', 'fastfd', 'ffdl', 'ffmpeg_runner',
     'ffprog', 'fragfix', 'fsutil', 'help_guide', 'login_check', 'proc_job', 'runtime_update',
-    'secure_store', 'task_files',
+    'secure_store', 'site_login', 'task_files',
 )
 MEDIA_MODULES = ('access', 'core', 'download', 'engine', 'fragments', 'process', 'proxy', 'requests',
                  'storage', 'subtitles', 'transfer', 'validation', 'library', 'selection', 'jobs', 'workspace')
+HELPER_MODULES = ('mac_browser', 'mac_auth')
 # Match yt-dlp[default,curl-cffi] and requests from the pinned development wheels.
 PACKAGES = ('yt-dlp', 'yt-dlp-ejs', 'requests', 'certifi', 'urllib3', 'charset-normalizer',
             'idna', 'brotli', 'pycryptodomex', 'mutagen', 'websockets', 'curl-cffi', 'cffi', 'pycparser')
@@ -82,6 +83,8 @@ def build(root):
         (root / folder).mkdir(parents=True)
     for name in MEDIA_MODULES:
         shutil.copy(ROOT / 'macos/engine' / f'media_{name}.py', root / 'macos/engine')
+    for name in HELPER_MODULES:
+        shutil.copy(ROOT / 'macos/engine' / f'{name}.py', root / 'macos/engine')
     for name in APP_MODULES:
         shutil.copy(ROOT / 'app' / f'{name}.py', root / 'app')
     for source in (ROOT / 'app/core').glob('*.py'):
@@ -107,9 +110,14 @@ with closing(Library(root)) as store:
     store.settings(dict(version=1, naming='title'))
 with closing(Library(root)) as store:
     assert store.settings() == dict(version=2, naming='title')
+import app.browser, app.site_login, app.bilibili
+from macos.engine import mac_browser, mac_auth
+os.environ['LD_TEST_DISABLE_HOST_BROWSER'] = '1'
+assert mac_browser.installed() == []
 import certifi
 ssl.create_default_context(cafile=certifi.where())
-'''], cwd=root, env=dict(HOME=home, APPDATA=home, TMPDIR=home, PATH='', VD_MEDIA_LOOPBACK_ONLY='1'),
+'''], cwd=root, env=dict(HOME=home, APPDATA=home, TMPDIR=home, PATH='',
+                         VD_MEDIA_LOOPBACK_ONLY='1', LD_TEST_DISABLE_HOST_BROWSER='1'),
                        capture_output=True, check=True, timeout=30)
 
 

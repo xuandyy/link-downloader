@@ -15,7 +15,10 @@ from macos.engine import media_fragments, media_subtitles, media_transfer
 from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
-from macos.engine.media_selection import bilibili_cid, same_bilibili_stream
+from macos.engine.media_selection import (
+    bilibili_cid, same_bilibili_stream, same_douyin_stream,
+    same_work_webpage, same_x_stream, same_xiaohongshu_stream,
+)
 from macos.engine.media_storage import Storage, publication
 from macos.engine.media_validation import failure_detail, validate_media
 
@@ -299,8 +302,8 @@ class _Manager(core.DownloadManager):
         # Only before the first transfer. Checkpoint and in-transfer retries
         # must still match exact URLs and pass the existing entity checks.
         access = task.network.access
-        initial = bool(task.refresh_source and access and access.site == 'bilibili')
-        task.media_settings.mac_selection = old, task.option, initial
+        initial_site = access.site if (task.refresh_source and access) else None
+        task.media_settings.mac_selection = old, task.option, initial_site
         return super()._reparse(task, old, logger)
 
     def _build_opts(self, task, logger):
@@ -326,14 +329,17 @@ class _Manager(core.DownloadManager):
             del _current.task
 
 
-def _same_selection(old, new, option, initial_bili=False):
+def _same_selection(old, new, option, initial_bili=False, *, initial_site=None):
     """Verify the selected tracks and restrict the new extraction before ranking."""
     # A generic page ID can just be its basename. Compare both the source and
     # every selected track, including the exact resource (query included).
+    site = initial_site or ('bilibili' if initial_bili else None)
     if not all(old.get(key) for key in ('extractor_key', 'webpage_url', 'id')):
         return False
     if any(old.get(key) != new.get(key) for key in (
-            'extractor_key', 'webpage_url', 'id', 'title', 'uploader_id', 'duration')):
+            'extractor_key', 'id', 'title', 'uploader_id', 'duration')):
+        return False
+    if not same_work_webpage(old, new, site):
         return False
     cid = bilibili_cid(old)
     if cid != bilibili_cid(new):
@@ -344,25 +350,38 @@ def _same_selection(old, new, option, initial_bili=False):
         matches = [fmt for fmt in info.get('formats') or [info] if fmt.get('format_id') == fid]
         return matches[0] if len(matches) == 1 else {}
 
+    extractor = old['extractor_key']
+
+    def same_initial_stream(before, after, fid):
+        if before.get('fragments') or before.get('manifest_url'):
+            return False
+        if site == 'bilibili' and extractor == 'BiliBili':
+            return same_bilibili_stream(before, after, cid, fid, pin_common=True)
+        if site == 'xiaohongshu' and extractor in ('XiaoHongShuNote', 'XiaoHongShu'):
+            return same_xiaohongshu_stream(before, after, pin_common=True)
+        if site == 'douyin' and extractor in ('DouyinShare', 'Douyin'):
+            return same_douyin_stream(before, after, pin_common=True)
+        if site == 'x' and extractor == 'Twitter':
+            return same_x_stream(before, after, pin_common=True)
+        return False
+
     for fid, _ in option.streams:
         before, after = selected(old, fid), selected(new, fid)
         if not fid or not before.get('url') or any(before.get(key) != after.get(key) for key in (
                 'protocol', 'manifest_url', 'fragments', 'ext', 'filesize',
                 'vcodec', 'acodec', 'width', 'height', 'fps', 'tbr', 'abr', 'language', 'audio_channels')):
             return False
-        if old['extractor_key'] == 'BiliBili' and any(
+        if extractor == 'BiliBili' and any(
                 before.get(key) != after.get(key) for key in ('dynamic_range', 'quality')):
             return False
         # Even an unchanged secondary track can have an unverified backup
         # that upstream would otherwise benchmark and promote to primary.
         changed = any(before.get(key) != after.get(key) for key in ('url', 'url_candidates'))
-        if initial_bili and old['extractor_key'] == 'BiliBili' and not changed:
+        if site and not changed:
             # If backups cannot be verified, use only the identical primary.
-            if after.get('url_candidates') and not same_bilibili_stream(before, after, cid, fid, pin_common=True):
+            if after.get('url_candidates') and not same_initial_stream(before, after, fid):
                 after.pop('url_candidates', None)
-        elif changed and (not initial_bili or old['extractor_key'] != 'BiliBili'
-                          or before.get('fragments') or before.get('manifest_url')
-                          or not same_bilibili_stream(before, after, cid, fid, pin_common=True)):
+        elif changed and not same_initial_stream(before, after, fid):
             return False
     return True
 
@@ -385,8 +404,8 @@ def _install_hooks():
         selection = opts.pop('mac_selection', None)
         info = extract(opts, *args, **kwargs)
         if selection is not None:
-            old, option, initial_bili = selection
-            if not _same_selection(old, info, option, initial_bili):
+            old, option, initial_site = selection
+            if not _same_selection(old, info, option, initial_site=initial_site):
                 network = opts['mac_network']
                 network.failure = 'selection_changed' if network.access else 'invalid_selection'
                 raise MediaError(network.failure)
@@ -501,7 +520,7 @@ class Downloads:
             raise MediaError('access_expired')
         task.network = task.media_settings.mac_network = network or Network(access=access)
         # Strict by default, even if upstream adds another extraction path.
-        task.media_settings.mac_selection = video.info, option, False
+        task.media_settings.mac_selection = video.info, option, None
         with self.lock:
             if len(self.active) >= 32:
                 raise MediaError('busy')

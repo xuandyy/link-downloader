@@ -109,7 +109,7 @@ extension SiteAccounts {
         for site in preview.sites where sites.contains(site) {
             guard !Task.isCancelled, pendingImport?.preview == preview,
                   let operation = pendingImport?.operations[site], let cookies = current.cookies[site] else { continue }
-            results[site] = await complete(operation, cookies: cookies)
+            results[site] = await complete(operation, cookies: cookies, source: .imported)
         }
         return results
     }

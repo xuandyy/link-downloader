@@ -31,33 +31,71 @@ private struct StoredLogin: Codable {
     var identity: String?
     var cookies: [SessionCookie]
     var expired = false
+    var source: LoginSource?
+    var biliMeta: BilibiliLoginMeta?
+    var browserName: String?
+    var lastBrowserRead: Double?
+    var browserRefreshSuspended: Bool?
 }
 
 public actor SiteAccounts {
+    public static let browserRefreshInterval: TimeInterval = 20 * 60
+    public static let bilibiliSoonThreshold: TimeInterval = 36 * 3600
+    static let bilibiliRefreshInterval: TimeInterval = 4 * 3600
+
     private let vault: any CredentialVault
     private var revocations: AccountRevocations
     private let verify: AccountVerifier
     private let didRevoke: AccountRevoker
+    private let now: @Sendable () -> Double
+    nonisolated let authTransport: (any AuthTransport)?
+    nonisolated let browserProfileRoot: URL?
     private var operations: [AccountSite: AccountOperation] = [:]
     private var versions: [AccountSite: UUID] = [:]
     private var checked: [AccountSite: AccountStatus] = [:]
+    private var lastBilibiliRefresh: Double?
+    private var refreshingBilibili = false
+    private var refreshingBrowser = false
     var pendingImport: CookieImport?
 
     public init() { self.init(directory: nil, verify: { _, _ in .unsupported }) }
     public init(directory: URL) { self.init(directory: directory, verify: { _, _ in .unsupported }) }
 
-    init(directory: URL? = nil, verify: @escaping AccountVerifier,
-         didRevoke: @escaping AccountRevoker = { _, _ in }) {
-        self.init(vault: PassphraseVault(directory: directory), revocationDirectory: directory,
-                  verify: verify, didRevoke: didRevoke)
+    init(
+        directory: URL? = nil,
+        verify: @escaping AccountVerifier,
+        didRevoke: @escaping AccountRevoker = { _, _ in },
+        auth: (any AuthTransport)? = nil,
+        now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }
+    ) {
+        self.init(
+            vault: PassphraseVault(directory: directory),
+            revocationDirectory: directory,
+            browserProfileRoot: directory?.appendingPathComponent("browser", isDirectory: true),
+            verify: verify,
+            didRevoke: didRevoke,
+            auth: auth,
+            now: now
+        )
     }
 
-    init(vault: any CredentialVault, revocationDirectory: URL? = nil, verify: @escaping AccountVerifier,
-         didRevoke: @escaping AccountRevoker = { _, _ in }) {
+    init(
+        vault: any CredentialVault,
+        revocationDirectory: URL? = nil,
+        browserProfileRoot: URL? = nil,
+        verify: @escaping AccountVerifier,
+        didRevoke: @escaping AccountRevoker = { _, _ in },
+        auth: (any AuthTransport)? = nil,
+        now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }
+    ) {
         self.vault = vault
-        revocations = AccountRevocations(directory: revocationDirectory)
+        self.revocations = AccountRevocations(directory: revocationDirectory)
+        self.browserProfileRoot = browserProfileRoot
+            ?? revocationDirectory?.appendingPathComponent("browser", isDirectory: true)
         self.verify = verify
         self.didRevoke = didRevoke
+        self.authTransport = auth
+        self.now = now
     }
 
     public var protection: CredentialProtection { vault.protection }
@@ -84,13 +122,20 @@ public actor SiteAccounts {
     public func lock() {
         cancelPendingLogins()
         checked.removeAll()
+        lastBilibiliRefresh = nil
         for site in AccountSite.allCases { revoke(site) }
         (vault as? PassphraseVault)?.lock()
     }
 
-    public func reset() throws {
+    public func reset() async throws {
         guard let local = vault as? PassphraseVault else { throw VaultAccessError.unavailable }
         lock()
+        if let auth = authTransport, let profileRoot = browserProfileRoot {
+            let cleared = await auth.clearBrowserProfiles(profileRoot: profileRoot)
+            if !cleared {
+                throw CredentialVaultError.clearFailed
+            }
+        }
         try local.reset()
         for site in AccountSite.allCases { try revocations.finish(site) }
     }
@@ -111,7 +156,7 @@ public actor SiteAccounts {
     }
 
     private func live(_ record: StoredLogin) -> [SessionCookie]? {
-        guard !record.expired, let cookies = record.site.usable(record.cookies, now: Date().timeIntervalSince1970)
+        guard !record.expired, let cookies = record.site.usable(record.cookies, now: now())
         else {
             revoke(record.site)
             return nil
@@ -134,6 +179,84 @@ public actor SiteAccounts {
         guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
               let login = try? read(site), let cookies = live(login) else { return nil }
         return site.loginExpiry(in: cookies)
+    }
+
+    public func loginSource(_ site: AccountSite) -> LoginSource? {
+        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
+              let login = try? read(site), live(login) != nil else { return nil }
+        return login.source
+    }
+
+    public func lastBrowserRefresh(_ site: AccountSite) -> Date? {
+        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
+              let login = try? read(site), live(login) != nil,
+              let timestamp = login.lastBrowserRead else { return nil }
+        return Date(timeIntervalSince1970: timestamp)
+    }
+
+    public func browserName(_ site: AccountSite) -> String? {
+        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
+              let login = try? read(site), live(login) != nil else { return nil }
+        return login.browserName
+    }
+
+    public func isBrowserRefreshSuspended(_ site: AccountSite) -> Bool {
+        guard lockState == .unlocked, revocations.failure(site) == nil, checked[site] != .expired,
+              let login = try? read(site), live(login) != nil,
+              login.source == .chrome else { return false }
+        return login.browserRefreshSuspended == true
+    }
+
+    func suspendBrowserRefresh(_ site: AccountSite) {
+        guard lockState == .unlocked, revocations.failure(site) == nil,
+              var login = try? read(site), live(login) != nil,
+              login.source == .chrome else { return }
+        guard login.browserRefreshSuspended != true else { return }
+        login.browserRefreshSuspended = true
+        _ = try? save(login)
+    }
+
+    public func bilibiliNeedsSoonWarning() -> Bool {
+        guard lockState == .unlocked, revocations.failure(.bilibili) == nil, checked[.bilibili] != .expired,
+              let login = try? read(.bilibili), let cookies = live(login),
+              let expiry = AccountSite.bilibili.loginExpiry(in: cookies) else { return false }
+        let remaining = expiry.timeIntervalSince1970 - now()
+        return remaining > 0 && remaining < Self.bilibiliSoonThreshold
+    }
+
+    func bilibiliMeta() -> BilibiliLoginMeta? {
+        guard lockState == .unlocked, let login = try? read(.bilibili) else { return nil }
+        return login.biliMeta
+    }
+
+    func storedCookiesForQRSeed(_ site: AccountSite) -> [SessionCookie] {
+        guard lockState == .unlocked, let login = try? read(site) else { return [] }
+        let keep: Set<String> = ["buvid3", "buvid4", "b_nut"]
+        return login.cookies.filter { keep.contains($0.name) && !$0.value.isEmpty }
+    }
+
+    func needsBrowserRefresh(_ site: AccountSite) -> Bool {
+        guard lockState == .unlocked, authTransport != nil, browserProfileRoot != nil,
+              revocations.failure(site) == nil, checked[site] != .expired,
+              let login = try? read(site), live(login) != nil,
+              login.source == .chrome,
+              login.browserRefreshSuspended != true else { return false }
+        let last = login.lastBrowserRead ?? 0
+        return now() - last >= Self.browserRefreshInterval
+    }
+
+    func needsBilibiliRefresh() -> Bool {
+        guard lockState == .unlocked, authTransport != nil,
+              revocations.failure(.bilibili) == nil, checked[.bilibili] != .expired,
+              let login = try? read(.bilibili), live(login) != nil else { return false }
+        if bilibiliNeedsSoonWarning() { return true }
+        let hasRefreshCapability = login.biliMeta?.refreshToken != nil
+            || login.biliMeta?.tvRefreshToken != nil
+            || login.source == .biliWeb
+            || login.source == .biliTv
+        guard hasRefreshCapability else { return false }
+        guard let last = lastBilibiliRefresh else { return true }
+        return now() - last >= Self.bilibiliRefreshInterval
     }
 
     func authorization(_ site: AccountSite) -> AccountAuthorization? {
@@ -160,15 +283,22 @@ public actor SiteAccounts {
         if operations[operation.site] == operation { operations[operation.site] = nil }
     }
 
-    func complete(_ operation: AccountOperation, cookies: [SessionCookie]) async -> AccountChange {
+    func complete(
+        _ operation: AccountOperation,
+        cookies: [SessionCookie],
+        source: LoginSource? = nil,
+        biliMeta: BilibiliLoginMeta? = nil,
+        browserName: String? = nil,
+        browserReadAt: Double? = nil
+    ) async -> AccountChange {
         let site = operation.site
         guard operations[site] == operation else { return .stale }
         defer { cancel(operation) }
-        guard let candidate = site.usable(cookies, now: Date().timeIntervalSince1970),
+        guard let candidate = site.usable(cookies, now: now()),
               SessionGrants.fits(site, candidate) else { return .invalid }
         let result = await verify(site, candidate)
         guard operations[site] == operation, !Task.isCancelled else { return .stale }
-        guard let live = site.usable(candidate, now: Date().timeIntervalSince1970) else { return .invalid }
+        guard let live = site.usable(candidate, now: now()) else { return .invalid }
         let identity: String?
         switch result {
         case .expired: return .invalid
@@ -178,19 +308,258 @@ public actor SiteAccounts {
         }
         do {
             let old = try read(site)
-            var login = StoredLogin(site: site, accountID: UUID(), identity: identity, cookies: live)
+            var login = StoredLogin(
+                site: site,
+                accountID: UUID(),
+                identity: identity,
+                cookies: live,
+                expired: false,
+                source: source,
+                biliMeta: biliMeta,
+                browserName: browserName,
+                lastBrowserRead: browserReadAt,
+                browserRefreshSuspended: nil
+            )
             if let old, identity != nil ? identity == old.identity : live == old.cookies {
                 login.accountID = old.accountID
                 login.identity = identity ?? old.identity
             }
             try save(login)
             revoke(site)
+            if site == .bilibili { lastBilibiliRefresh = now() }
             if case .valid = result { checked[site] = .valid } else { checked[site] = .pending }
             return .saved
         } catch { return .unavailable }
     }
 
+    public func refreshBilibili(force: Bool = false) async -> AccountStatus {
+        guard lockState == .unlocked, let auth = authTransport else { return status(.bilibili) }
+        guard revocations.failure(.bilibili) == nil else { return status(.bilibili) }
+        guard !refreshingBilibili else { return status(.bilibili) }
+        if !force && operations[.bilibili] != nil {
+            return status(.bilibili)
+        }
+        guard let operation = begin(.bilibili) else { return status(.bilibili) }
+        refreshingBilibili = true
+        defer {
+            refreshingBilibili = false
+            cancel(operation)
+        }
+        guard var login = try? read(.bilibili), let liveCookies = live(login) else {
+            return status(.bilibili)
+        }
+        let result = await auth.refreshBilibili(cookies: liveCookies, meta: login.biliMeta, force: force)
+        guard operations[.bilibili] == operation, !Task.isCancelled,
+              lockState == .unlocked, revocations.failure(.bilibili) == nil else {
+            return status(.bilibili)
+        }
+        var rotated = false
+        var needsSave = false
+        var shouldRevoke = false
+        if result.refreshed,
+           let refreshedCookies = AccountSite.bilibili.usable(result.cookies, now: now()),
+           SessionGrants.fits(.bilibili, refreshedCookies) {
+            login.cookies = refreshedCookies
+            if let meta = result.meta {
+                login.biliMeta = meta
+            }
+            rotated = true
+            needsSave = true
+            shouldRevoke = true
+        }
+        switch result.state {
+        case .offline:
+            if rotated {
+                do {
+                    try save(login)
+                } catch {
+                    return blockUnsavedLogin(.bilibili)
+                }
+                revoke(.bilibili)
+            }
+            checked[.bilibili] = .unavailable
+            return status(.bilibili)
+        case .expired:
+            login.expired = true
+            revoke(.bilibili)
+            checked[.bilibili] = .expired
+            do { try save(login) } catch { return blockUnsavedLogin(.bilibili) }
+            return status(.bilibili)
+        case .valid:
+            lastBilibiliRefresh = now()
+            var identitySwitched = false
+            if !rotated, let meta = result.meta, meta != login.biliMeta {
+                login.biliMeta = meta
+                needsSave = true
+            }
+            if let identity = result.identity, !identity.isEmpty, login.identity != identity {
+                if login.identity != nil {
+                    login.accountID = UUID()
+                    shouldRevoke = true
+                    identitySwitched = true
+                }
+                login.identity = identity
+                needsSave = true
+            }
+            if needsSave {
+                do {
+                    try save(login)
+                } catch {
+                    if rotated || identitySwitched { return blockUnsavedLogin(.bilibili) }
+                    checked[.bilibili] = .unavailable
+                    return status(.bilibili)
+                }
+                if shouldRevoke {
+                    revoke(.bilibili)
+                }
+            }
+            checked[.bilibili] = .valid
+            return status(.bilibili)
+        }
+    }
+
+    public func refreshBrowserSites(force: Bool = false) async -> Bool {
+        guard lockState == .unlocked, let auth = authTransport, let profileRoot = browserProfileRoot else {
+            return false
+        }
+        guard !refreshingBrowser else { return false }
+        let browserSites: [AccountSite] = [.douyin, .xiaohongshu, .x]
+        // Do not disturb an interactive login in progress on any Chrome site.
+        guard browserSites.allSatisfy({ operations[$0] == nil }) else { return false }
+        let candidates = browserSites.filter { site in
+            guard revocations.failure(site) == nil, checked[site] != .expired,
+                  let login = try? read(site), live(login) != nil,
+                  login.source == .chrome,
+                  login.browserRefreshSuspended != true else { return false }
+            return true
+        }
+        guard !candidates.isEmpty else { return false }
+        let currentTime = now()
+        if !force {
+            let anyStale = candidates.contains { site in
+                guard let login = try? read(site), login.browserRefreshSuspended != true else { return false }
+                let last = login.lastBrowserRead ?? 0
+                return currentTime - last >= Self.browserRefreshInterval
+            }
+            guard anyStale else { return false }
+        }
+        refreshingBrowser = true
+        defer { refreshingBrowser = false }
+        var ops: [AccountSite: AccountOperation] = [:]
+        for site in candidates {
+            guard let op = begin(site) else { continue }
+            ops[site] = op
+        }
+        let sitesToRead = browserSites.filter { ops[$0] != nil }
+        guard !sitesToRead.isEmpty else { return false }
+        defer {
+            for op in ops.values { cancel(op) }
+        }
+        // Group Chrome sites by saved browserName so Edge/Brave profiles are read with --browser.
+        var grouped: [(browser: String?, sites: [AccountSite])] = []
+        for site in sitesToRead {
+            let rawBrowser = (try? read(site))?.browserName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let browser = (rawBrowser?.isEmpty == false) ? rawBrowser : nil
+            if let idx = grouped.firstIndex(where: { $0.browser == browser }) {
+                grouped[idx].sites.append(site)
+            } else {
+                grouped.append((browser: browser, sites: [site]))
+            }
+        }
+        var refreshedAny = false
+        for group in grouped {
+            let result = await auth.readBrowserCookies(
+                profileRoot: profileRoot,
+                sites: group.sites,
+                browser: group.browser
+            )
+            guard !Task.isCancelled, lockState == .unlocked else { return refreshedAny }
+            guard result.ok else {
+                // Including error == "browser_running": keep existing saved cookies untouched.
+                continue
+            }
+            let readTime = now()
+            for site in group.sites {
+                guard let op = ops[site], operations[site] == op,
+                      revocations.failure(site) == nil,
+                      let initialLogin = try? read(site), live(initialLogin) != nil,
+                      initialLogin.source == .chrome,
+                      initialLogin.browserRefreshSuspended != true else { continue }
+                let newCookies = result.sites[site] ?? []
+                let loggedIn = result.hasLogin[site] ?? false
+                if !newCookies.isEmpty, loggedIn,
+                   let usable = site.usable(newCookies, now: readTime),
+                   SessionGrants.fits(site, usable) {
+                    let verification = await verify(site, usable)
+                    guard operations[site] == op, !Task.isCancelled,
+                          lockState == .unlocked, revocations.failure(site) == nil,
+                          var login = try? read(site), live(login) != nil,
+                          login.source == .chrome,
+                          login.browserRefreshSuspended != true else { continue }
+                    switch verification {
+                    case .expired:
+                        login.lastBrowserRead = readTime
+                        _ = try? save(login)
+                    case .offline:
+                        // Cannot confirm identity while offline; keep saved cookies intact.
+                        continue
+                    case .unsupported:
+                        let cookiesChanged = usable != login.cookies
+                        login.cookies = usable
+                        login.lastBrowserRead = readTime
+                        if let browser = result.browser, !browser.isEmpty {
+                            login.browserName = browser
+                        }
+                        if (try? save(login)) != nil {
+                            if cookiesChanged {
+                                revoke(site)
+                            }
+                            refreshedAny = true
+                        }
+                    case .valid(let identity):
+                        let cookiesChanged = usable != login.cookies
+                        var identitySwitched = false
+                        if let identity, !identity.isEmpty, login.identity != identity {
+                            if login.identity != nil {
+                                login.accountID = UUID()
+                                identitySwitched = true
+                            }
+                            login.identity = identity
+                        }
+                        login.cookies = usable
+                        login.lastBrowserRead = readTime
+                        if let browser = result.browser, !browser.isEmpty {
+                            login.browserName = browser
+                        }
+                        do {
+                            try save(login)
+                            if cookiesChanged || identitySwitched {
+                                revoke(site)
+                            }
+                            checked[site] = .valid
+                            refreshedAny = true
+                        } catch {
+                            if identitySwitched {
+                                _ = blockUnsavedLogin(site)
+                            }
+                        }
+                    }
+                } else {
+                    // Upstream safety rule: empty cookies or missing login cookie must not overwrite valid saved login.
+                    // Record lastBrowserRead so we do not spin every request for the next 20 minutes.
+                    var login = initialLogin
+                    login.lastBrowserRead = readTime
+                    _ = try? save(login)
+                }
+            }
+        }
+        return refreshedAny
+    }
+
     public func recheck(_ site: AccountSite) async -> AccountStatus {
+        if site == .bilibili, authTransport != nil {
+            return await refreshBilibili(force: false)
+        }
         guard let operation = begin(site) else { return status(site) }
         defer { cancel(operation) }
         guard var login = try? read(site), let cookies = live(login) else { return status(site) }
@@ -227,10 +596,14 @@ public actor SiteAccounts {
         return revocations.failure(site) ?? .clearUnrecorded
     }
 
-    public func logout(_ site: AccountSite) -> AccountStatus {
+    public func logout(_ site: AccountSite) async -> AccountStatus {
+        let existing = try? read(site)
+        let hadRevocationFailure = revocations.failure(site) != nil
+        let savedBrowser = existing?.browserName
         pendingImport?.cookies[site] = nil
         operations[site] = nil
         checked[site] = nil
+        if site == .bilibili { lastBilibiliRefresh = nil }
         revoke(site)
         if let local = vault as? PassphraseVault, !local.hasSession { return .unavailable }
         revocations.mark(site)
@@ -238,8 +611,29 @@ public actor SiteAccounts {
         revocations.persist(site)
         do {
             try vault.clear(site: site.rawValue)
+        } catch {
+            return revocations.failure(site) ?? .clearUnrecorded
+        }
+        if let auth = authTransport {
+            if site == .bilibili, let cookies = existing?.cookies, !cookies.isEmpty {
+                await auth.logoutBilibili(cookies: cookies)
+            } else if site != .bilibili, let profileRoot = browserProfileRoot,
+                      existing?.source == .chrome || hadRevocationFailure {
+                let cleared = await auth.logoutBrowserSite(
+                    profileRoot: profileRoot,
+                    site: site,
+                    browser: savedBrowser
+                )
+                if !cleared {
+                    return revocations.failure(site) ?? .clearFailed
+                }
+            }
+        }
+        do {
             try revocations.finish(site)
-            return .signedOut
-        } catch { return revocations.failure(site) ?? .clearUnrecorded }
+        } catch {
+            return revocations.failure(site) ?? .clearUnrecorded
+        }
+        return .signedOut
     }
 }

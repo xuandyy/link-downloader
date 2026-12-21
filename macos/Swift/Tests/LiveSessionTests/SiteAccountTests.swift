@@ -22,6 +22,80 @@ final class FixtureVault: CredentialVault, Sendable {
     }
 }
 
+final class AccountMockTransport: AuthTransport, Sendable {
+    struct State {
+        var biliRefreshHandler: (@Sendable ([SessionCookie], BilibiliLoginMeta?, Bool) -> BilibiliRefreshResult)?
+        var browserReadHandler: (@Sendable (URL, [AccountSite], String?) -> BrowserReadResult)?
+        var biliLogoutCalls: [[SessionCookie]] = []
+        var browserLogoutCalls: [(URL, AccountSite, String?)] = []
+        var browserReadBrowsers: [String?] = []
+        var browserClearCalls: [URL] = []
+        var browserLogoutResult = true
+        var browserClearResult = true
+        var browserReadCount = 0
+        var biliRefreshCount = 0
+    }
+    let state = OSAllocatedUnfairLock(initialState: State())
+
+    func startBilibiliQR(mode: BilibiliLoginMode) -> any BilibiliQRSession {
+        fatalError("unused in SiteAccountTests")
+    }
+
+    func refreshBilibili(cookies: [SessionCookie], meta: BilibiliLoginMeta?, force: Bool) async -> BilibiliRefreshResult {
+        let handler = state.withLock { state -> (@Sendable ([SessionCookie], BilibiliLoginMeta?, Bool) -> BilibiliRefreshResult)? in
+            state.biliRefreshCount += 1
+            return state.biliRefreshHandler
+        }
+        if let handler {
+            return handler(cookies, meta, force)
+        }
+        return BilibiliRefreshResult(
+            state: .offline, refreshed: false, refreshStatus: "failed",
+            identity: nil, name: nil, vip: false, vipLabel: nil, cookies: cookies, meta: meta
+        )
+    }
+
+    func logoutBilibili(cookies: [SessionCookie]) async {
+        state.withLock { $0.biliLogoutCalls.append(cookies) }
+    }
+
+    func browserInfo(profileRoot: URL) async -> BrowserInfo {
+        BrowserInfo(available: true, browsers: ["Chrome"], selected: "Chrome", used: true)
+    }
+
+    func openBrowser(profileRoot: URL, site: AccountSite) async -> BrowserOpenResult {
+        BrowserOpenResult(ok: true, browser: "Chrome", pid: 100)
+    }
+
+    func browserStatus(profileRoot: URL, browser: String?) async -> (running: Bool, pids: [Int32]) { (false, []) }
+    func closeBrowser(profileRoot: URL, browser: String?) async -> Bool { true }
+
+    func readBrowserCookies(profileRoot: URL, sites: [AccountSite], browser: String?) async -> BrowserReadResult {
+        let handler = state.withLock { state -> (@Sendable (URL, [AccountSite], String?) -> BrowserReadResult)? in
+            state.browserReadCount += 1
+            state.browserReadBrowsers.append(browser)
+            return state.browserReadHandler
+        }
+        return handler?(profileRoot, sites, browser) ?? BrowserReadResult(ok: false, error: "unconfigured")
+    }
+
+    func logoutBrowserSite(profileRoot: URL, site: AccountSite, browser: String?) async -> Bool {
+        state.withLock {
+            $0.browserLogoutCalls.append((profileRoot, site, browser))
+            return $0.browserLogoutResult
+        }
+    }
+
+    func clearBrowserProfiles(profileRoot: URL) async -> Bool {
+        state.withLock {
+            $0.browserClearCalls.append(profileRoot)
+            return $0.browserClearResult
+        }
+    }
+
+    func hasVisibleWindow(pids: [Int32]) -> Bool { false }
+}
+
 func fixtureCookie(_ value: String, name: String = "SESSDATA", domain: String = "bilibili.com",
                    expires: Double? = nil) -> SessionCookie {
     SessionCookie(name: name, value: value, domain: domain, path: "/", secure: true, hostOnly: false, expires: expires)
@@ -199,5 +273,545 @@ extension SiteAccountTests {
         XCTAssertEqual(saved, .saved)
         let unknown = await accounts.loginExpiry(.bilibili)
         XCTAssertNil(unknown)
+    }
+}
+
+extension SiteAccountTests {
+    func testBackwardCompatibleVaultRecordDecodesWithoutNewFields() async throws {
+        let vault = FixtureVault()
+        let accountID = UUID()
+        let legacyJSON = """
+        {
+          "site": "bilibili",
+          "accountID": "\(accountID.uuidString)",
+          "identity": "12345",
+          "cookies": [
+            {"name":"SESSDATA","value":"legacy-sess","domain":"bilibili.com","path":"/","secure":true,"hostOnly":false}
+          ],
+          "expired": false
+        }
+        """
+        try vault.save(Data(legacyJSON.utf8), site: "bilibili")
+        let accounts = SiteAccounts(vault: vault, verify: { _, _ in .unsupported })
+        let status = await accounts.status(.bilibili)
+        XCTAssertEqual(status, .pending)
+        let auth = await accounts.authorization(.bilibili)
+        XCTAssertEqual(auth?.accountID, accountID)
+        XCTAssertEqual(auth?.cookies.first?.value, "legacy-sess")
+        let source = await accounts.loginSource(.bilibili)
+        XCTAssertNil(source)
+        let refresh = await accounts.lastBrowserRefresh(.bilibili)
+        XCTAssertNil(refresh)
+        let browser = await accounts.browserName(.bilibili)
+        XCTAssertNil(browser)
+    }
+
+    func testBilibiliAutoRefreshRotatesCookiesPreservesAccountIDAndRevokesOldGrant() async throws {
+        let vault = FixtureVault()
+        let revoked = OSAllocatedUnfairLock(initialState: [UUID]())
+        let clock = OSAllocatedUnfairLock<Double>(initialState: 1_700_000_000)
+        let transport = AccountMockTransport()
+        let newMeta = BilibiliLoginMeta(loginType: "web", refreshToken: "refresh-token-v2")
+        let newCookies = [
+            fixtureCookie("rotated-sess", expires: 1_700_000_000 + 86_400 * 30),
+            fixtureCookie("rotated-jct", name: "bili_jct")
+        ]
+        transport.state.withLock {
+            $0.biliRefreshHandler = { cookies, meta, _ in
+                XCTAssertEqual(cookies.first(where: { $0.name == "SESSDATA" })?.value, "initial-sess")
+                XCTAssertEqual(meta?.refreshToken, "refresh-token-v1")
+                return BilibiliRefreshResult(
+                    state: .valid,
+                    refreshed: true,
+                    refreshStatus: "ok",
+                    identity: "55555",
+                    name: "Tester",
+                    vip: true,
+                    vipLabel: "大会员",
+                    cookies: newCookies,
+                    meta: newMeta
+                )
+            }
+        }
+        let accounts = SiteAccounts(
+            vault: vault,
+            verify: { _, _ in .valid(identity: "55555") },
+            didRevoke: { _, version in revoked.withLock { $0.append(version) } },
+            auth: transport,
+            now: { clock.withLock { $0 } }
+        )
+        let rawOp = await accounts.begin(.bilibili)
+        let op = try XCTUnwrap(rawOp)
+        let saved = await accounts.complete(
+            op,
+            cookies: [fixtureCookie("initial-sess", expires: 1_700_000_000 + 7200), fixtureCookie("old-jct", name: "bili_jct")],
+            source: .biliWeb,
+            biliMeta: BilibiliLoginMeta(loginType: "web", refreshToken: "refresh-token-v1")
+        )
+        XCTAssertEqual(saved, .saved)
+        let rawBefore = await accounts.authorization(.bilibili)
+        let before = try XCTUnwrap(rawBefore)
+        let soonBefore = await accounts.bilibiliNeedsSoonWarning()
+        XCTAssertTrue(soonBefore)
+
+        // Clicking recheck delegates to refreshBilibili when authTransport is present.
+        let status = await accounts.recheck(.bilibili)
+        XCTAssertEqual(status, .valid)
+        let rawAfter = await accounts.authorization(.bilibili)
+        let after = try XCTUnwrap(rawAfter)
+        XCTAssertEqual(after.accountID, before.accountID)
+        XCTAssertNotEqual(after.version, before.version)
+        XCTAssertEqual(revoked.withLock { $0 }, [before.version])
+        XCTAssertEqual(after.cookies.first?.value, "rotated-sess")
+        let meta = await accounts.bilibiliMeta()
+        XCTAssertEqual(meta, newMeta)
+        let soonAfter = await accounts.bilibiliNeedsSoonWarning()
+        XCTAssertFalse(soonAfter)
+    }
+
+    func testBilibiliRefreshOfflineKeepsSavedCookiesAndMarksUnavailable() async throws {
+        let vault = FixtureVault()
+        let clock = OSAllocatedUnfairLock<Double>(initialState: 1_700_000_000)
+        let transport = AccountMockTransport()
+        transport.state.withLock {
+            $0.biliRefreshHandler = { cookies, meta, _ in
+                BilibiliRefreshResult(
+                    state: .offline, refreshed: false, refreshStatus: "failed",
+                    identity: nil, name: nil, vip: false, vipLabel: nil, cookies: cookies, meta: meta
+                )
+            }
+        }
+        let accounts = SiteAccounts(
+            vault: vault,
+            verify: { _, _ in .valid(identity: "777") },
+            auth: transport,
+            now: { clock.withLock { $0 } }
+        )
+        let rawOp = await accounts.begin(.bilibili)
+        let op = try XCTUnwrap(rawOp)
+        _ = await accounts.complete(op, cookies: [fixtureCookie("keep-me", expires: 1_700_000_000 + 86_400)], source: .biliTv)
+        let offline = await accounts.refreshBilibili(force: false)
+        XCTAssertEqual(offline, .unavailable)
+        let auth = await accounts.authorization(.bilibili)
+        XCTAssertEqual(auth?.cookies.first?.value, "keep-me")
+    }
+
+    func testChromeTwentyMinuteSilentRefreshRespectsIntervalBusyAndSafetyRules() async throws {
+        let vault = FixtureVault()
+        let profileRoot = URL.temporaryDirectory.appending(component: "browser-profile-" + UUID().uuidString)
+        let revoked = OSAllocatedUnfairLock(initialState: [UUID]())
+        let clock = OSAllocatedUnfairLock<Double>(initialState: 1_700_000_000)
+        let transport = AccountMockTransport()
+        let accounts = SiteAccounts(
+            vault: vault,
+            browserProfileRoot: profileRoot,
+            verify: { _, _ in .unsupported },
+            didRevoke: { _, version in revoked.withLock { $0.append(version) } },
+            auth: transport,
+            now: { clock.withLock { $0 } }
+        )
+
+        let rawOp = await accounts.begin(.douyin)
+        let op = try XCTUnwrap(rawOp)
+        let initial = fixtureCookie("douyin-v1", name: "sessionid", domain: "douyin.com")
+        let saved = await accounts.complete(
+            op,
+            cookies: [initial],
+            source: .chrome,
+            browserName: "Chrome",
+            browserReadAt: 1_700_000_000
+        )
+        XCTAssertEqual(saved, .saved)
+        let rawFirstGrant = await accounts.authorization(.douyin)
+        let firstGrant = try XCTUnwrap(rawFirstGrant)
+
+        // 19m 59s -> skipped, no headless Chrome read.
+        clock.withLock { $0 = 1_700_000_000 + 19 * 60 + 59 }
+        let needsEarly = await accounts.needsBrowserRefresh(.douyin)
+        XCTAssertFalse(needsEarly)
+        let skipped = await accounts.refreshBrowserSites(force: false)
+        XCTAssertFalse(skipped)
+        XCTAssertEqual(transport.state.withLock { $0.browserReadCount }, 0)
+
+        // 20m 01s with browser_running -> skipped without touching saved cookies.
+        clock.withLock { $0 = 1_700_000_000 + 20 * 60 + 1 }
+        let needsDue = await accounts.needsBrowserRefresh(.douyin)
+        XCTAssertTrue(needsDue)
+        transport.state.withLock {
+            $0.browserReadHandler = { _, _, _ in
+                BrowserReadResult(ok: false, error: "browser_running")
+            }
+        }
+        let busyResult = await accounts.refreshBrowserSites(force: false)
+        XCTAssertFalse(busyResult)
+        let rawAfterBusy = await accounts.authorization(.douyin)
+        let afterBusy = try XCTUnwrap(rawAfterBusy)
+        XCTAssertEqual(afterBusy.version, firstGrant.version)
+        XCTAssertEqual(afterBusy.cookies.first?.value, "douyin-v1")
+
+        // Still due -> returns logged-out cookies (hasLogin=false): safety rule keeps old valid login, advances lastBrowserRead.
+        transport.state.withLock {
+            $0.browserReadHandler = { _, _, _ in
+                BrowserReadResult(
+                    ok: true,
+                    browser: "Chrome",
+                    sites: [.douyin: [fixtureCookie("anon", name: "ttwid", domain: "douyin.com")]],
+                    hasLogin: [.douyin: false]
+                )
+            }
+        }
+        let loggedOutRead = await accounts.refreshBrowserSites(force: false)
+        XCTAssertFalse(loggedOutRead)
+        let rawPreserved = await accounts.authorization(.douyin)
+        let preserved = try XCTUnwrap(rawPreserved)
+        XCTAssertEqual(preserved.cookies.first?.value, "douyin-v1")
+        let lastRefresh = await accounts.lastBrowserRefresh(.douyin)
+        XCTAssertEqual(lastRefresh?.timeIntervalSince1970, 1_700_000_000 + 20 * 60 + 1)
+
+        // Another 20m 01s -> returns fresh cookies -> saves, preserves accountID, revokes old grant!
+        clock.withLock { $0 = 1_700_000_000 + 40 * 60 + 2 }
+        let fresh = fixtureCookie("douyin-v2", name: "sessionid", domain: "douyin.com")
+        transport.state.withLock {
+            $0.browserReadHandler = { _, _, _ in
+                BrowserReadResult(
+                    ok: true,
+                    browser: "Chrome",
+                    sites: [.douyin: [fresh]],
+                    hasLogin: [.douyin: true]
+                )
+            }
+        }
+        let refreshed = await accounts.refreshBrowserSites(force: false)
+        XCTAssertTrue(refreshed)
+        let rawSecondGrant = await accounts.authorization(.douyin)
+        let secondGrant = try XCTUnwrap(rawSecondGrant)
+        XCTAssertEqual(secondGrant.accountID, firstGrant.accountID)
+        XCTAssertNotEqual(secondGrant.version, firstGrant.version)
+        XCTAssertEqual(revoked.withLock { $0 }, [firstGrant.version])
+        XCTAssertEqual(secondGrant.cookies.first?.value, "douyin-v2")
+    }
+
+    func testLogoutAndResetCleanExternalBilibiliAndBrowserState() async throws {
+        let root = URL.temporaryDirectory.resolvingSymlinksInPath().appending(component: UUID().uuidString)
+        let directory = root.appending(component: "accounts")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let transport = AccountMockTransport()
+        let accounts = SiteAccounts(directory: directory, verify: { _, _ in .unsupported }, auth: transport)
+        let phrase = "synthetic-reset-passphrase"
+        try await accounts.create(passphrase: phrase, confirmation: phrase)
+
+        let rawBiliOp = await accounts.begin(.bilibili)
+        let biliOp = try XCTUnwrap(rawBiliOp)
+        _ = await accounts.complete(biliOp, cookies: [fixtureCookie("bili-cookie"), fixtureCookie("csrf", name: "bili_jct")], source: .biliWeb)
+        let rawXOp = await accounts.begin(.x)
+        let xOp = try XCTUnwrap(rawXOp)
+        _ = await accounts.complete(xOp, cookies: [fixtureCookie("x-token", name: "auth_token", domain: "x.com")], source: .chrome, browserName: "Chrome")
+
+        let biliOut = await accounts.logout(.bilibili)
+        XCTAssertEqual(biliOut, .signedOut)
+        XCTAssertEqual(transport.state.withLock { $0.biliLogoutCalls.count }, 1)
+
+        let xOut = await accounts.logout(.x)
+        XCTAssertEqual(xOut, .signedOut)
+        let browserLogouts = transport.state.withLock { $0.browserLogoutCalls }
+        XCTAssertEqual(browserLogouts.count, 1)
+        XCTAssertEqual(browserLogouts.first?.1, .x)
+        XCTAssertEqual(browserLogouts.first?.2, "Chrome")
+        XCTAssertEqual(browserLogouts.first?.0, directory.appendingPathComponent("browser", isDirectory: true))
+
+        try await accounts.reset()
+        let clears = transport.state.withLock { $0.browserClearCalls }
+        XCTAssertEqual(clears, [directory.appendingPathComponent("browser", isDirectory: true)])
+    }
+
+    @MainActor
+    func testCancelledChromeReloginSuspendsSilentRefreshUntilConfirmed() async throws {
+        let vault = FixtureVault()
+        let profileRoot = URL.temporaryDirectory.appending(component: "suspend-refresh-" + UUID().uuidString)
+        let revoked = OSAllocatedUnfairLock(initialState: [UUID]())
+        let clock = OSAllocatedUnfairLock<Double>(initialState: 1_700_000_000)
+        let transport = AccountMockTransport()
+        let xhsIdentity = OSAllocatedUnfairLock<String?>(initialState: "xhs-user-A")
+        let accounts = SiteAccounts(
+            vault: vault,
+            browserProfileRoot: profileRoot,
+            verify: { site, _ in
+                if site == .xiaohongshu { return .valid(identity: xhsIdentity.withLock { $0 }) }
+                return .unsupported
+            },
+            didRevoke: { _, version in revoked.withLock { $0.append(version) } },
+            auth: transport,
+            now: { clock.withLock { $0 } }
+        )
+
+        // Save Account A via Chrome.
+        let rawOpA = await accounts.begin(.douyin)
+        let opA = try XCTUnwrap(rawOpA)
+        let savedA = await accounts.complete(
+            opA,
+            cookies: [fixtureCookie("account-A", name: "sessionid", domain: "douyin.com")],
+            source: .chrome,
+            browserName: "Chrome",
+            browserReadAt: 1_700_000_000
+        )
+        XCTAssertEqual(savedA, .saved)
+        let rawGrantA = await accounts.authorization(.douyin)
+        let grantA = try XCTUnwrap(rawGrantA)
+        let initiallySuspended = await accounts.isBrowserRefreshSuspended(.douyin)
+        XCTAssertFalse(initiallySuspended)
+
+        // Start a Chrome re-login (e.g. user logs into Account B in Chrome) then Cancel.
+        let relogin = WebLogin(
+            accounts: accounts,
+            site: .douyin,
+            auth: transport,
+            profileRoot: profileRoot,
+            pollPause: { try await Task.sleep(for: .seconds(60)) },
+            now: { clock.withLock { $0 } }
+        )
+        await relogin.start()
+        XCTAssertEqual(relogin.state, .waitingForBrowser)
+        await relogin.cancel()
+        XCTAssertEqual(relogin.state, .closed)
+
+        let suspendedAfterCancel = await accounts.isBrowserRefreshSuspended(.douyin)
+        XCTAssertTrue(suspendedAfterCancel)
+
+        // Even 25 minutes later (and even with force=true), silent refresh must skip Douyin and keep Account A!
+        clock.withLock { $0 = 1_700_000_000 + 25 * 60 }
+        transport.state.withLock {
+            $0.browserReadHandler = { _, _, _ in
+                BrowserReadResult(
+                    ok: true,
+                    browser: "Chrome",
+                    sites: [.douyin: [fixtureCookie("account-B", name: "sessionid", domain: "douyin.com")]],
+                    hasLogin: [.douyin: true]
+                )
+            }
+        }
+        let needsWhileSuspended = await accounts.needsBrowserRefresh(.douyin)
+        XCTAssertFalse(needsWhileSuspended)
+        let refreshedWhileSuspended = await accounts.refreshBrowserSites(force: true)
+        XCTAssertFalse(refreshedWhileSuspended)
+        XCTAssertEqual(transport.state.withLock { $0.browserReadCount }, 0)
+        let rawPreservedA = await accounts.authorization(.douyin)
+        let preservedA = try XCTUnwrap(rawPreservedA)
+        XCTAssertEqual(preservedA.accountID, grantA.accountID)
+        XCTAssertEqual(preservedA.cookies.first?.value, "account-A")
+
+        // Suspension persists across SiteAccounts reopen (same vault).
+        let reopened = SiteAccounts(
+            vault: vault,
+            browserProfileRoot: profileRoot,
+            verify: { _, _ in .unsupported },
+            auth: transport,
+            now: { clock.withLock { $0 } }
+        )
+        let reopenedSuspended = await reopened.isBrowserRefreshSuspended(.douyin)
+        XCTAssertTrue(reopenedSuspended)
+
+        // Explicit confirmation via WebLogin clears suspension and resumes silent refresh.
+        let confirmRelogin = WebLogin(
+            accounts: accounts,
+            site: .douyin,
+            auth: transport,
+            profileRoot: profileRoot,
+            pollPause: { try await Task.sleep(for: .seconds(60)) },
+            now: { clock.withLock { $0 } }
+        )
+        await confirmRelogin.start()
+        let changeB = await confirmRelogin.confirm()
+        XCTAssertEqual(changeB, .saved)
+        let suspendedAfterConfirm = await accounts.isBrowserRefreshSuspended(.douyin)
+        XCTAssertFalse(suspendedAfterConfirm)
+
+        clock.withLock { $0 = 1_700_000_000 + 50 * 60 }
+        let needsAfterConfirm = await accounts.needsBrowserRefresh(.douyin)
+        XCTAssertTrue(needsAfterConfirm)
+
+        // Also verify identity switch during silent refresh rotates accountID and revokes old grant when verifier provides identity.
+        let rawXhsOp = await accounts.begin(.xiaohongshu)
+        let xhsOp = try XCTUnwrap(rawXhsOp)
+        _ = await accounts.complete(
+            xhsOp,
+            cookies: [fixtureCookie("xhs-A", name: "web_session", domain: "xiaohongshu.com")],
+            source: .chrome,
+            browserName: "Chrome",
+            browserReadAt: 1_700_000_000
+        )
+        let rawXhsGrantA = await accounts.authorization(.xiaohongshu)
+        let xhsGrantA = try XCTUnwrap(rawXhsGrantA)
+        xhsIdentity.withLock { $0 = "xhs-user-B" }
+        transport.state.withLock {
+            $0.browserReadHandler = { _, _, _ in
+                BrowserReadResult(
+                    ok: true,
+                    browser: "Chrome",
+                    sites: [.xiaohongshu: [fixtureCookie("xhs-B", name: "web_session", domain: "xiaohongshu.com")]],
+                    hasLogin: [.xiaohongshu: true]
+                )
+            }
+        }
+        let refreshedXhs = await accounts.refreshBrowserSites(force: true)
+        XCTAssertTrue(refreshedXhs)
+        let rawXhsGrantB = await accounts.authorization(.xiaohongshu)
+        let xhsGrantB = try XCTUnwrap(rawXhsGrantB)
+        XCTAssertNotEqual(xhsGrantB.accountID, xhsGrantA.accountID)
+        XCTAssertTrue(revoked.withLock { $0.contains(xhsGrantA.version) })
+    }
+
+    func testLogoutAndResetReportResidualFailureWhenBrowserCleanupFails() async throws {
+        let root = URL.temporaryDirectory.resolvingSymlinksInPath().appending(component: UUID().uuidString)
+        let directory = root.appending(component: "accounts")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let transport = AccountMockTransport()
+        let accounts = SiteAccounts(directory: directory, verify: { _, _ in .unsupported }, auth: transport)
+        let phrase = "synthetic-residual-passphrase"
+        try await accounts.create(passphrase: phrase, confirmation: phrase)
+
+        let rawXOp = await accounts.begin(.x)
+        let xOp = try XCTUnwrap(rawXOp)
+        _ = await accounts.complete(
+            xOp,
+            cookies: [fixtureCookie("x-edge-tok", name: "auth_token", domain: "x.com")],
+            source: .chrome,
+            browserName: "Edge",
+            browserReadAt: 1_700_000_000
+        )
+
+        // refreshBrowserSites must pass saved browserName ("Edge") to readBrowserCookies.
+        transport.state.withLock {
+            $0.browserReadHandler = { _, _, _ in
+                BrowserReadResult(
+                    ok: true,
+                    browser: "Edge",
+                    sites: [.x: [fixtureCookie("x-edge-tok-2", name: "auth_token", domain: "x.com")]],
+                    hasLogin: [.x: true]
+                )
+            }
+        }
+        let didRefresh = await accounts.refreshBrowserSites(force: true)
+        XCTAssertTrue(didRefresh)
+        XCTAssertEqual(transport.state.withLock { $0.browserReadBrowsers }, ["Edge"])
+
+        // When logoutBrowserSite fails (e.g. browser_running), logout must report .clearFailed, NOT .signedOut!
+        transport.state.withLock { $0.browserLogoutResult = false }
+        let failedLogout = await accounts.logout(.x)
+        XCTAssertEqual(failedLogout, .clearFailed)
+        let statusAfterFail = await accounts.status(.x)
+        XCTAssertEqual(statusAfterFail, .clearFailed)
+        let firstCall = try XCTUnwrap(transport.state.withLock { $0.browserLogoutCalls.first })
+        XCTAssertEqual(firstCall.1, .x)
+        XCTAssertEqual(firstCall.2, "Edge")
+
+        // Retry after closing browser succeeds (passes browser: nil so Python cleans all used browser profiles).
+        transport.state.withLock { $0.browserLogoutResult = true }
+        let retriedLogout = await accounts.logout(.x)
+        XCTAssertEqual(retriedLogout, .signedOut)
+        let calls = transport.state.withLock { $0.browserLogoutCalls }
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertNil(calls[1].2)
+
+        // When clearBrowserProfiles fails, reset() must throw CredentialVaultError.clearFailed instead of silent success.
+        transport.state.withLock { $0.browserClearResult = false }
+        do {
+            try await accounts.reset()
+            XCTFail("Expected reset() to throw when browser profile cleanup fails")
+        } catch let error as CredentialVaultError {
+            XCTAssertEqual(error, .clearFailed)
+        }
+
+        // Retrying reset() once browser closes succeeds cleanly.
+        transport.state.withLock { $0.browserClearResult = true }
+        try await accounts.reset()
+        let lockStateAfterReset = await accounts.lockState
+        XCTAssertEqual(lockStateAfterReset, .empty)
+    }
+
+    func testBilibiliRefreshSavesRotatedCredentialsWhenPostRefreshNavIsOffline() async throws {
+        let vault = FixtureVault()
+        let revoked = OSAllocatedUnfairLock(initialState: [UUID]())
+        let clock = OSAllocatedUnfairLock<Double>(initialState: 1_700_000_000)
+        let transport = AccountMockTransport()
+        let rotatedMeta = BilibiliLoginMeta(loginType: "web", refreshToken: "refresh-token-v2")
+        let rotatedCookies = [
+            fixtureCookie("rotated-sess-offline", expires: 1_700_000_000 + 86_400 * 30),
+            fixtureCookie("rotated-jct-offline", name: "bili_jct")
+        ]
+        transport.state.withLock {
+            $0.biliRefreshHandler = { _, _, _ in
+                BilibiliRefreshResult(
+                    state: .offline,
+                    refreshed: true,
+                    refreshStatus: "ok",
+                    identity: nil,
+                    name: nil,
+                    vip: false,
+                    vipLabel: nil,
+                    cookies: rotatedCookies,
+                    meta: rotatedMeta
+                )
+            }
+        }
+        let accounts = SiteAccounts(
+            vault: vault,
+            verify: { _, _ in .valid(identity: "55555") },
+            didRevoke: { _, version in revoked.withLock { $0.append(version) } },
+            auth: transport,
+            now: { clock.withLock { $0 } }
+        )
+        let rawOp = await accounts.begin(.bilibili)
+        let op = try XCTUnwrap(rawOp)
+        let saved = await accounts.complete(
+            op,
+            cookies: [fixtureCookie("initial-sess", expires: 1_700_000_000 + 7200), fixtureCookie("old-jct", name: "bili_jct")],
+            source: .biliWeb,
+            biliMeta: BilibiliLoginMeta(loginType: "web", refreshToken: "refresh-token-v1")
+        )
+        XCTAssertEqual(saved, .saved)
+        let rawBefore = await accounts.authorization(.bilibili)
+        let before = try XCTUnwrap(rawBefore)
+
+        let status = await accounts.refreshBilibili(force: false)
+        XCTAssertEqual(status, .unavailable)
+        let rawAfter = await accounts.authorization(.bilibili)
+        let after = try XCTUnwrap(rawAfter)
+        XCTAssertEqual(after.accountID, before.accountID)
+        XCTAssertNotEqual(after.version, before.version)
+        XCTAssertEqual(revoked.withLock { $0 }, [before.version])
+        XCTAssertEqual(after.cookies.first?.value, "rotated-sess-offline")
+        let meta = await accounts.bilibiliMeta()
+        XCTAssertEqual(meta, rotatedMeta)
+    }
+
+    func testBackgroundBilibiliRefreshDoesNotInterruptActiveQrScan() async throws {
+        let vault = FixtureVault()
+        let transport = AccountMockTransport()
+        let accounts = SiteAccounts(
+            vault: vault,
+            verify: { _, _ in .valid(identity: "88888") },
+            auth: transport
+        )
+        let rawInitialOp = await accounts.begin(.bilibili)
+        let initialOp = try XCTUnwrap(rawInitialOp)
+        _ = await accounts.complete(initialOp, cookies: [fixtureCookie("old-sess")], source: .biliWeb)
+
+        // Start an interactive QR scan operation.
+        let rawQrOp = await accounts.begin(.bilibili)
+        let qrOp = try XCTUnwrap(rawQrOp)
+
+        // Background (non-forced) refresh must NOT steal or cancel the active QR operation.
+        _ = await accounts.refreshBilibili(force: false)
+        XCTAssertEqual(transport.state.withLock { $0.biliRefreshCount }, 0)
+
+        let qrResult = await accounts.complete(qrOp, cookies: [fixtureCookie("new-qr-sess")], source: .biliTv)
+        XCTAssertEqual(qrResult, .saved)
+        let rawAfter = await accounts.authorization(.bilibili)
+        let after = try XCTUnwrap(rawAfter)
+        XCTAssertEqual(after.cookies.first?.value, "new-qr-sess")
     }
 }

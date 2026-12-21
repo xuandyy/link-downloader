@@ -13,10 +13,14 @@ extension AccountSite {
 }
 
 private extension AccountStatus {
-    var label: String {
+    func label(for site: AccountSite) -> String {
         switch self {
         case .signedOut: return "未登录"
-        case .pending: return "已保存，待验证"
+        case .pending:
+            switch site {
+            case .douyin, .x: return "已保存（该站不支持在线复查）"
+            case .bilibili, .xiaohongshu: return "已保存，待验证"
+            }
         case .valid: return "登录有效"
         case .expired: return "登录已失效"
         case .unavailable: return "暂不可用，请稍后复查"
@@ -24,6 +28,12 @@ private extension AccountStatus {
         case .clearUnrecorded: return "无法记录撤销，重启前请重试清除"
         }
     }
+}
+
+private struct ActiveWebLogin: Identifiable {
+    let id = UUID()
+    let site: AccountSite
+    let login: WebLogin
 }
 
 @MainActor
@@ -39,8 +49,13 @@ struct AccountsView: View {
     @State private var preview: CookiePreview?
     @State private var selected = Set<AccountSite>()
     @State private var biliExpiry: Date?
+    @State private var biliSoon = false
+    @State private var sources: [AccountSite: LoginSource] = [:]
+    @State private var browserNames: [AccountSite: String] = [:]
+    @State private var browserRefreshes: [AccountSite: Date] = [:]
+    @State private var browserSuspended: [AccountSite: Bool] = [:]
     @State private var code: LoginCode?
-    @State private var website: AccountSite?
+    @State private var activeWebLogin: ActiveWebLogin?
     private var accounts: SiteAccounts { session.accounts }
 
     var body: some View {
@@ -59,13 +74,16 @@ struct AccountsView: View {
             }
             if !message.isEmpty { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
-        .padding(24).frame(width: 520)
+        .padding(24).frame(width: 580)
         .task { await refresh() }
         .onChange(of: session.ready) { ready in
             if !ready {
                 code?.cancel()
                 code = nil
-                website = nil
+                if let active = activeWebLogin {
+                    activeWebLogin = nil
+                    Task { await active.login.cancel() }
+                }
                 preview = nil
                 dismiss()
             }
@@ -76,21 +94,19 @@ struct AccountsView: View {
             confirmation = ""
             if let preview { Task { await accounts.cancel(preview) } }
         }
-        .sheet(isPresented: Binding(get: { website != nil }, set: { if !$0 { website = nil } })) {
-            if let website {
-                SiteLoginView(accounts: accounts, site: website) { change in
-                    self.website = nil
-                    message = change == nil ? "已取消，原登录不变。" :
-                        change == .saved ? "已保存，请查看当前状态。" : "未保存，请重试或手动导入。"
-                    Task { await refresh() }
-                }
+        .sheet(item: $activeWebLogin) { active in
+            SiteLoginView(login: active.login, site: active.site) { change in
+                activeWebLogin = nil
+                message = change == nil ? "已取消，原登录不变。" :
+                    change == .saved ? "已保存，请查看当前状态。" : "未保存，请重试或手动导入。"
+                Task { await refresh() }
             }
         }
         .alert("清除全部本机登录和专用口令？", isPresented: $reset) {
             Button("保留", role: .cancel) {}
             Button("清除并重设", role: .destructive) { perform { try await accounts.reset() } }
         } message: {
-            Text("这会清除所有站点在本机的登录，无法恢复。任务、历史与成品会保留，原登录任务可能需要重新建立。")
+            Text("这会清除所有站点在本机的登录和独立浏览器配置，无法恢复。任务、历史与成品会保留，原登录任务可能需要重新建立。")
         }
     }
 
@@ -138,17 +154,55 @@ struct AccountsView: View {
         }
     }
 
+    private func biliModeLabel(_ source: LoginSource?) -> String? {
+        switch source {
+        case .biliTv: return "电视端长效登录"
+        case .biliWeb: return "网页扫码（自动续期）"
+        case .imported: return "手动导入"
+        case .chrome, nil: return nil
+        }
+    }
+
     private func row(_ site: AccountSite) -> some View {
         let status = session.accountStates[site] ?? .signedOut
         let retry = status == .clearFailed || status == .clearUnrecorded
-        return HStack {
+        let source = sources[site]
+        return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(site.title).font(.headline)
-                Text(status.label).font(.callout).foregroundStyle(.secondary)
-                if site == .bilibili && (status == .valid || status == .pending || biliExpiry != nil && status == .unavailable) {
-                    Text(biliExpiry.map { "标注到期 " + $0.formatted(date: .numeric, time: .shortened) } ?? "未注明到期时间")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .help("登录可能提前失效，可点「复查」。当前版本不会自动续期。")
+                Text(status.label(for: site)).font(.callout).foregroundStyle(.secondary)
+                if site == .bilibili && (status == .valid || status == .pending || (biliExpiry != nil && status == .unavailable)) {
+                    let expiryText = biliExpiry.map { "标注到期 " + $0.formatted(date: .numeric, time: .shortened) } ?? "未注明到期时间"
+                    let caption = biliModeLabel(source).map { "\($0) · \(expiryText)" } ?? expiryText
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(biliSoon ? .orange : .secondary)
+                        .help("登录可能提前失效，可点「复查」。网页扫码和电视端长效登录支持后台核验与续期。")
+                    if biliSoon {
+                        Text("即将到期，建议点击复查或重新扫码")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                } else if site != .bilibili && (status == .valid || status == .pending || status == .unavailable) && !retry {
+                    if source == .chrome {
+                        let name = browserNames[site] ?? "Chrome"
+                        if browserSuspended[site] == true {
+                            Text("\(name) 登录 · 已暂停自动刷新，重新确认网页登录后恢复")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        } else {
+                            let refreshText = browserRefreshes[site].map {
+                                " · 上次刷新 " + $0.formatted(date: .omitted, time: .shortened)
+                            } ?? ""
+                            Text("\(name) 登录 · 每 20 分钟自动刷新\(refreshText)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if source == .imported {
+                        Text("手动导入")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             Spacer()
@@ -166,14 +220,18 @@ struct AccountsView: View {
             }
             if !retry {
                 if site == .bilibili {
-                    Button("网页扫码") {
-                        message = ""
-                        let login = LoginCode(accounts: accounts)
-                        code = login
-                        login.start()
+                    Button("电视端扫码") { startCode(.tv) }
+                        .buttonStyle(.borderedProminent)
+                    Button("网页扫码") { startCode(.web) }
+                } else if site == .douyin || site == .xiaohongshu || site == .x {
+                    Button("网页登录") {
+                        if let login = session.makeWebLogin(site: site) {
+                            message = ""
+                            activeWebLogin = ActiveWebLogin(site: site, login: login)
+                        } else {
+                            message = "当前运行环境不支持浏览器登录，请使用「导入 Cookie 文件…」。"
+                        }
                     }
-                } else if site == .douyin || site == .xiaohongshu {
-                    Button("网页登录") { website = site }
                 }
             }
             if status != .signedOut {
@@ -185,11 +243,18 @@ struct AccountsView: View {
                             return
                         }
                         message = result == .signedOut ? "已清除本站本机登录。其他设备不受影响。" :
-                            "本机清除未完成。请检查目录和可用空间，并在重启前重试。"
+                            "本机清除未完成。请先关闭登录浏览器并检查目录权限，并在重启前重试。"
                     }
                 }
             }
         }
+    }
+
+    private func startCode(_ mode: BilibiliLoginMode) {
+        message = ""
+        let login = session.makeLoginCode(mode: mode)
+        code = login
+        login.start()
     }
 
     private func chooseFile() {
@@ -277,7 +342,31 @@ struct AccountsView: View {
     private func refresh() async {
         state = await accounts.lockState
         await session.refreshAccounts()
-        biliExpiry = state == .unlocked ? await accounts.loginExpiry(.bilibili) : nil
+        if state == .unlocked {
+            biliExpiry = await accounts.loginExpiry(.bilibili)
+            biliSoon = await accounts.bilibiliNeedsSoonWarning()
+            var newSources: [AccountSite: LoginSource] = [:]
+            var newBrowsers: [AccountSite: String] = [:]
+            var newRefreshes: [AccountSite: Date] = [:]
+            var newSuspended: [AccountSite: Bool] = [:]
+            for site in AccountSite.allCases {
+                newSources[site] = await accounts.loginSource(site)
+                newBrowsers[site] = await accounts.browserName(site)
+                newRefreshes[site] = await accounts.lastBrowserRefresh(site)
+                newSuspended[site] = await accounts.isBrowserRefreshSuspended(site)
+            }
+            sources = newSources
+            browserNames = newBrowsers
+            browserRefreshes = newRefreshes
+            browserSuspended = newSuspended
+        } else {
+            biliExpiry = nil
+            biliSoon = false
+            sources.removeAll()
+            browserNames.removeAll()
+            browserRefreshes.removeAll()
+            browserSuspended.removeAll()
+        }
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
@@ -289,6 +378,7 @@ struct AccountsView: View {
             catch VaultAccessError.invalidPassphrase { message = "口令至少需要 12 个字符，不能全是空格。" }
             catch VaultAccessError.confirmationMismatch { message = "两次输入的口令不一致。" }
             catch VaultAccessError.wrongPassphraseOrDamaged { message = "口令不正确或资料已损坏。原文件已保留。" }
+            catch CredentialVaultError.clearFailed { message = "未能清除独立浏览器资料，请先关闭登录浏览器后重试清除。" }
             catch { message = "未完成，请检查资料目录和可用空间。" }
             await refresh()
             busy = false
@@ -300,6 +390,15 @@ private struct CodeView: View {
     @ObservedObject var code: LoginCode
     let close: () -> Void
 
+    private var waitingHint: String {
+        switch code.mode {
+        case .tv:
+            return "请用哔哩哔哩 App 扫码，手机端将显示登录「云视听小电视」（长效约 180 天）"
+        case .web:
+            return "请用哔哩哔哩 App 扫码确认网页登录（含浏览器指纹，支持后台自动续期）"
+        }
+    }
+
     var body: some View {
         VStack(spacing: 16) {
             if let image = code.image {
@@ -307,16 +406,20 @@ private struct CodeView: View {
                     .interpolation(.none).resizable().frame(width: 216, height: 216)
                     .padding(20).background(.white)
             }
-            switch code.phase {
-            case .requesting: ProgressView("正在获取二维码…")
-            case .requestFailed: Text("未能获取或显示二维码。请检查网络，再点「换一张」重试。")
-            case .waiting: Text("请用哔哩哔哩 App 扫码确认网页登录。当前版本不会自动续期。")
-            case .scanned: Text("已扫码，请在手机上确认")
-            case .expired: Text("二维码已过期，请换一张。")
-            case .failed: Text("验证或保存未完成。请检查网络和权限，原登录已保留。")
-            case .saved: Text("已保存登录。重新解析即可查看可选画质。")
-            case .cancelled: Text("已取消")
+            Group {
+                switch code.phase {
+                case .requesting: ProgressView("正在获取二维码…")
+                case .requestFailed: Text("未能获取或显示二维码。请检查网络，再点「换一张」重试。")
+                case .waiting: Text(waitingHint)
+                case .scanned: Text("已扫码，请在手机上确认")
+                case .expired: Text("二维码已过期，请换一张。")
+                case .failed: Text("验证或保存未完成。请检查网络和权限，原登录已保留。")
+                case .saved: Text("已保存登录。重新解析即可查看可选画质。")
+                case .cancelled: Text("已取消")
+                }
             }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(code.phase == .saved ? "返回账号" : "取消", action: close)
                 if code.phase != .saved { Button("换一张") { code.start() } }

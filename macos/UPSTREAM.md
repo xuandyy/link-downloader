@@ -152,7 +152,7 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 
 | [两端帮助](../使用文档/功能说明.md#网站登录)与行为 | 已有验证与 Mac 取舍 |
 |---|---|
-| Windows [B 站扫码](../app/bilibili.py)有电视和网页流程，轮询成功会保存。Android [桥接](../android/app/src/main/python/bridge_login.py)默认电视码，另有 WebView。Windows 独立浏览器，Android [站点窗口](../android/app/src/main/java/com/videodl/app/SiteLoginActivity.kt)可检测到登录后自动保存。 | [登录用例](../tools/offline/login.py)覆盖跨站重定向、登录检查、按站预览与导入回退，不能证明 Mac 签名或真实扫码。Mac 采用网页扫码状态与隔离的临时站点会话，网站登录须明确完成，只读取主动选择的文件。取消、失败或迟到结果不改旧值。 |
+| Windows [B 站扫码](../app/bilibili.py)有电视和网页流程，轮询成功会保存。Android [桥接](../android/app/src/main/python/bridge_login.py)默认电视码，另有 WebView。Windows 独立配置浏览器（[browser.py](../app/browser.py) + [site_login.py](../app/site_login.py)），每 20 分钟自动刷新。 | [登录用例](../tools/offline/login.py)覆盖跨站重定向、登录检查、按站预览与导入回退，不能证明 Mac 签名或真实扫码。2026-12-21 起 Mac 通过 [mac_auth.py](engine/mac_auth.py) 与 [mac_browser.py](engine/mac_browser.py) 直接复用上游 `app/bilibili.py`、`app/browser.py`（`Cdp`）和 `app/site_login.py`（零修改上游 `app/`）：B 站支持电视端扫码与带指纹的网页扫码自动续期；抖音/小红书/X 使用 `<library>.accounts/browser/` 独立配置目录的 Chrome/Edge/Brave 与 20 分钟后台静默刷新，仍以 Swift 专用口令库为唯一凭据真源，并保留手动导入。取消、失败或迟到结果不改旧值。 |
 | Windows 使用 DPAPI，Android 使用 Keystore。上游可收编原文件，按站检查有有效、失效和[未确认](../app/login_check.py)之分。 | Mac 不迁移或删除原文件，网络故障和无在线检查的站点保留未确认。保护不满足时保留匿名、禁用真实凭据。更换签名必须重验，不采用[其他移植](#klaragraff-的-mac-移植)的文件钥匙串调用作为保护证明。 |
 | [中文与原语言](../app/core/subtitles.py)优先人工，允许来源自动轨，原语言不明不猜，缺少匹配时可回退首条人工轨。Windows [调度器](../app/core/manager.py)支持转换、同目录交付和嵌入，约 30 秒无进展停止等待。Android [附件](../android/app/src/main/python/bridge_extras.py)独立下载，优先 SRT，跳过未完成文件，另存字幕目录。 | [桌面用例](../tools/offline/media.py)覆盖第二轨卡住、同名换入、暂停和取消，[手机用例](../tools/offline/phone.py)覆盖超时保视频及排除半成品。Mac 仅按需交付同目录外挂 SRT，逐轨核对正文、时间、文件身份和回执。不同端的选项和超时机制不使上游测试成为 Mac 交付证明。 |
 
@@ -171,7 +171,7 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 
 ### B 站登录与播放授权
 
-[上游 v2.9.2 帮助](../使用文档/功能说明.md#b站登录和大会员画质)将电视端扫码约 180 天、网页扫码约 7 天作为经验值。[电脑版](../app/bilibili.py)另记普通网页请求有时只有 24 小时，并有续期处理。[Mac](Swift/Sources/LiveSession/LoginService.swift)使用原生网页扫码、按返回的有效期和在线结果核实，未实现自动续期，不保证固定期限。网络失败不能判定过期。电视端已列为必需项，实际接入需有适用于本应用的客户端授权。目前[公开平台](https://open.bilibili.com/doc/)列出账号授权，尚未核实能为本 Mac 应用提供电视扫码及相应媒体权限。项目移植授权与站点客户端授权分别核实。
+[上游 v2.9.2 帮助](../使用文档/功能说明.md#b站登录和大会员画质)将电视端扫码约 180 天、网页扫码约 7 天作为经验值。[电脑版](../app/bilibili.py)通过 `TvQrLogin`（「云视听小电视」）、带 `curl_cffi` Chrome 指纹的 `QrLogin` 与 RSA-OAEP `refresh()` 实现长效登录与自动续期。2026-12-21 按维护者决定，Mac 通过 [mac_auth.py](engine/mac_auth.py) 内存适配层直接复用上游 `app/bilibili.py`（零修改上游 `app/`，零明文落盘），由 [AuthBridge.swift](Swift/Sources/LiveSession/AuthBridge.swift) 与 [LoginService.swift](Swift/Sources/LiveSession/LoginService.swift) 统一校验二维码目标地址（含 `passport.bilibili.com`、`passport.snm0516.aisee.tv` 与 `account.bilibili.com/h5/account-h5/auth/`），支持电视端扫码、网页扫码、后台自动续期与主动远端注销；网站登录（抖音 / 小红书 / X）同步通过 [mac_browser.py](engine/mac_browser.py) 复用上游 `app/browser.py`（`Cdp`）与 `app/site_login.py`。网络失败不判定过期，也不承诺固定期限。
 
 `814f987` 播放时仅向引擎传递 B 站主登录项，域、路径、有效期和撤销约束保留。原账号库与站点复查不变。上游可按媒体地址补算测速镜像，Mac 沿用其排序但只保留站点直接提供的候选，避免复制包含账号元数据的地址。可选节点可能减少。若实际下载无法核实共同节点，先复测并保留原选择，不降低档位。
 

@@ -15,7 +15,7 @@ public enum VaultAccessError: Error, Equatable {
     case unavailable, invalidPassphrase, confirmationMismatch, wrongPassphraseOrDamaged, writeFailed, alreadyExists
 }
 
-enum CredentialVaultError: Error {
+public enum CredentialVaultError: Error, Equatable {
     case readFailed, writeFailed, clearFailed
 }
 
