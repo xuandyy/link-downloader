@@ -30,7 +30,11 @@ struct WindowView: View {
                     }
                     .padding(.bottom, 12)
                 } else {
-                    if !navigation.history { items }
+                    if !navigation.history {
+                        if session.videoList?.presented == true && !navigation.downloads {
+                            VideosView(session: session)
+                        } else { items }
+                    }
                 }
                 if !navigation.history { composer }
                 if home { Spacer() }
@@ -40,10 +44,6 @@ struct WindowView: View {
         .foregroundColor(.ink)
         .buttonStyle(.plain)
         .background(Color.page)
-        .sheet(isPresented: Binding(get: { session.videoList?.presented == true },
-                                    set: { if !$0 { session.closeVideos() } })) {
-            VideosView(session: session)
-        }
         .sheet(isPresented: $showAccounts) {
             AccountsView(session: session)
         }
@@ -124,6 +124,7 @@ struct WindowView: View {
                                 Button("选择视频", action: session.showVideos).buttonStyle(DownloadButtonStyle())
                             }.padding(16).cardSurface()
                         }
+                        if let batch = session.videoBatch { VideoProgress(session: session, batch: batch) }
                         ForEach(session.cards) { card in
                             MediaCard(card: card, session: session)
                         }

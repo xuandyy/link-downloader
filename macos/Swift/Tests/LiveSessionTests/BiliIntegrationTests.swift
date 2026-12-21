@@ -93,4 +93,58 @@ extension WindowIntegrationTests {
         XCTAssertEqual(shown, [file])
         XCTAssertEqual(try biliRequests(), beforeRestart)
     }
+
+    @MainActor
+    func testOnlyTenChosenFavoritesAreParsedInListOrder() async throws {
+        let session = try await launchFavorites()
+        session.input = "https://www.bilibili.com/list/ml300"
+        session.parse()
+        try await waitFor { !session.parsing && session.videoList?.loading != true }
+        let page = try XCTUnwrap(session.videoList, session.notice)
+        XCTAssertEqual(page.entries.count, 20, page.message)
+        let first = try XCTUnwrap(page.entries.first)
+        let last = try XCTUnwrap(page.entries.last)
+        session.toggleVideo(last)
+        session.toggleVideo(first)
+        XCTAssertEqual(session.videoList?.selected, [first.url, last.url])
+        session.toggleVideo(last)
+
+        session.readVideos(all: true)
+        try await waitFor { session.videoList?.loading == false }
+        let list = try XCTUnwrap(session.videoList)
+        XCTAssertEqual(list.entries.count, 300, list.message)
+        session.toggleVideo(try XCTUnwrap(list.entries.last))
+        let endpoints = try XCTUnwrap(session.videoList?.selected)
+        XCTAssertEqual(endpoints.count, 2)
+        session.selectVideos(.all, matching: "精选")
+        XCTAssertEqual(session.videoList?.selected.count, 10)
+        session.selectVideos(.none, matching: "精选")
+        XCTAssertEqual(session.videoList?.selected, endpoints)
+        session.selectVideos(.invert, matching: "精选")
+        let ids = [1, 30, 60, 90, 120, 150, 180, 210, 240, 300].map { String(format: "BV1%09d", $0) }
+        let urls = ids.map { "https://www.bilibili.com/video/\($0)/" }
+        XCTAssertEqual(session.videoList?.orderedSelection.map(\.url), urls)
+        XCTAssertEqual(try Set(biliRequests()), ["favorites"])
+
+        let failure = work.appendingPathComponent("reject-" + ids[4])
+        try Data().write(to: failure)
+        session.joinVideos(download: false)
+        try await waitFor { session.videoBatch?.running == false }
+        XCTAssertTrue(session.tasks.isEmpty)
+        XCTAssertEqual(session.cards.count, 9)
+        let requests = try biliRequests()
+        XCTAssertEqual(requests.filter { $0.hasPrefix("BV") }, ids)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("quality ") },
+                       ids.filter { $0 != ids[4] }.map { "quality " + $0 })
+
+        let failed = try XCTUnwrap(session.videoBatch?.rows.first(where: \.canRetry))
+        XCTAssertEqual(failed.entry.url, urls[4])
+        try FileManager.default.removeItem(at: failure)
+        session.retryVideo(failed)
+        try await waitFor { session.videoBatch?.running == false }
+        XCTAssertEqual(Array(try biliRequests().dropFirst(requests.count)), [ids[4], "quality " + ids[4]])
+        XCTAssertEqual(Set(session.cards.map(\.source)), Set(urls))
+        XCTAssertTrue(session.cards.allSatisfy { $0.item.formats.count == 2 })
+        XCTAssertTrue(session.tasks.isEmpty)
+    }
 }

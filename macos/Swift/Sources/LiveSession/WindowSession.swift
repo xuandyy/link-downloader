@@ -72,6 +72,9 @@ public struct DownloadTask: Identifiable {
 @MainActor
 public final class WindowSession: ObservableObject {
     @Published public internal(set) var videoList: VideoList?
+    @Published public internal(set) var videoBatch: VideoBatch?
+    private var videoItems: [ResultCard] = []
+    var resultSlots: Int { 64 - retained.count }
     var listRead: ListRead?
     var supportsLists = false
     @Published public var saveSubtitles = false
@@ -382,9 +385,11 @@ public final class WindowSession: ObservableObject {
         source = url
         inserted = 0
         parsing = true
-        notice = "正在解析…"
+        if videoBatch?.running != true { notice = "正在解析…" }
+        discarded = false
         parseRevision = revision
-        var fields = ["url": url]
+        var fields: [String: Any] = ["url": url]
+        if videoBatch?.running == true { fields["listLimit"] = resultSlots }
         fields["accessRevision"] = revision?.uuidString
         parseID = request("parse", fields)
         if parseID == nil { finishParsing(code: "invalid_request") }
@@ -602,23 +607,35 @@ public final class WindowSession: ObservableObject {
                     return
                 }
                 let card = ResultCard(item: item, formatID: first.formatId, revision: parseRevision, source: source, parseID: id)
-                // The engine evicts the oldest result when its 64 slots are full.
-                if retained.count == 64, let i = cards.firstIndex(where: { $0.id == retained.first }) {
-                    expire(i)
-                }
-                retained.append(card.id)
-                cards.insert(card, at: inserted)
-                if item.hasCover == true, let id = request("cover", ["resultId": item.resultId]) {
-                    covers[id] = card.id
-                }
-                if inserted == 0 { focusCard = card.id }
-                inserted += 1
+                if videoBatch?.running == true { videoItems.append(card) }
+                else { insert(card) }
             case let .finished(_, count, code):
-                finishParsing(code: code ?? (count == 0 ? "empty" : nil))
+                let incomplete = videoBatch?.running == true && videoItems.count != count
+                finishParsing(code: code ?? (count == 0 || incomplete ? "empty" : nil))
             case let .rejected(_, code):
                 finishParsing(code: code)
             }
         }
+    }
+
+    private func insert(_ card: ResultCard) {
+        // The engine evicts the oldest result when its 64 slots are full.
+        if resultSlots == 0, let i = cards.firstIndex(where: { $0.id == retained.first }) {
+            expire(i)
+        }
+        retained.append(card.id)
+        cards.insert(card, at: inserted)
+        if card.item.hasCover == true, let id = request("cover", ["resultId": card.item.resultId]) {
+            covers[id] = card.id
+        }
+        if inserted == 0 { focusCard = card.id }
+        inserted += 1
+    }
+
+    func discardVideoParse() {
+        discarded = true
+        for card in videoItems { _ = request("release", ["resultId": card.item.resultId]) }
+        videoItems.removeAll()
     }
 
     func expire(_ index: Int) {
@@ -640,33 +657,47 @@ public final class WindowSession: ObservableObject {
         parsing = false
         parseID = nil
         guard !discarded else { return }
+        let batch = videoBatch?.running == true
+        let results = videoItems
+        videoItems.removeAll()
+        if let code {
+            if batch {
+                for card in results { _ = request("release", ["resultId": card.item.resultId]) }
+                finishVideo(code: code, cards: [])
+            } else { notice = parseError(code) }
+            return
+        }
+        results.forEach(insert)
+        if let completedID {
+            for i in cards.indices where cards[i].parseID == completedID {
+                cards[i].parseCompleted = true
+            }
+        }
+        // A refreshed playlist need not contain the same items or formats.
+        // Keep accepted tasks attached to their original cards.
+        var refreshed = false
+        for i in cards.indices where cards[i].parseID != completedID && cards[i].source == source {
+            refreshed = true
+            if !cards[i].expired {
+                _ = request("release", ["resultId": cards[i].item.resultId])
+                expire(i)
+            }
+        }
+        if batch { finishVideo(code: nil, cards: results) }
+        else { notice = "解析完成，共 \(inserted) 项。" + (refreshed ? "请重新确认格式后下载。" : "") }
+    }
+
+    func parseError(_ code: String) -> String {
         switch code {
-        case nil:
-            if let completedID {
-                for i in cards.indices where cards[i].parseID == completedID {
-                    cards[i].parseCompleted = true
-                }
-            }
-            // A refreshed playlist need not contain the same items or formats.
-            // Keep accepted tasks attached to their original cards.
-            var refreshed = false
-            for i in cards.indices where cards[i].parseID != completedID && cards[i].source == source {
-                refreshed = true
-                if !cards[i].expired {
-                    _ = request("release", ["resultId": cards[i].item.resultId])
-                    expire(i)
-                }
-            }
-            notice = "解析完成，共 \(inserted) 项。" + (refreshed ? "请重新确认格式后下载。" : "")
-        case "no_link": notice = "未找到链接，请粘贴一个网址或单独的 BV 号。"
-        case "unsupported_url": notice = "不支持此类型，请使用 HTTP 或 HTTPS 网址。"
-        case "multiple_links": notice = "发现多个链接，请一次只提交一个。"
-        case "empty", "empty_result": notice = "没有可下载的格式，请换一个链接。"
-        case "timeout": notice = "解析超时，请检查网络后重试。"
-        case "busy": notice = "引擎忙，请稍后重试。"
+        case "no_link": return "未找到链接，请粘贴一个网址或单独的 BV 号。"
+        case "unsupported_url": return "不支持此类型，请使用 HTTP 或 HTTPS 网址。"
+        case "multiple_links": return "发现多个链接，请一次只提交一个。"
+        case "empty", "empty_result": return "没有可下载的格式，请换一个链接。"
+        case "timeout": return "解析超时，请检查网络后重试。"
+        case "busy": return "引擎忙，请稍后重试。"
         case "access_expired", "access_denied", "share_required", "selection_changed", "proxy_failed", "proxy_unsupported", "network_failed", "site_restricted":
-            notice = advice(code ?? "")
-        default: notice = "解析失败，请检查链接是否支持匿名访问。"
+            return advice(code)
+        default: return "解析失败，请检查链接是否支持匿名访问。"
         }
     }
 }

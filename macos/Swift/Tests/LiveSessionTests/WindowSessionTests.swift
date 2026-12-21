@@ -9,7 +9,8 @@ final class WindowSessionTests: XCTestCase {
     // Only the remote end is scripted to reproduce event order and faults.
     @MainActor
     func session(_ commands: String = "", persistent: Bool = false,
-                 startupFailure: Bool = false, capability: Bool = true, scriptedJobs: Bool = false) async throws -> WindowSession {
+                 startupFailure: Bool = false, capability: Bool = true, scriptedJobs: Bool = false,
+                 parseCommands: String = "") async throws -> WindowSession {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: folder.appendingPathComponent("macos/engine"), withIntermediateDirectories: true)
@@ -37,7 +38,7 @@ final class WindowSessionTests: XCTestCase {
                 break
             elif method == 'resolve':
                 send(id=id, result=dict(url=p['text'].strip()))
-            elif method == 'release':
+            elif method in ('release', 'stopList'):
                 send(id=id, result=True)
             elif method == 'cover':
                 send(id=id, result=dict(accepted=True))
@@ -45,6 +46,7 @@ final class WindowSessionTests: XCTestCase {
                      data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
             elif method == 'parse':
                 send(id=id, result=dict(accepted=True))
+                \(parseCommands.replacingOccurrences(of: "\n", with: "\n        "))
                 if p['url'].endswith('/slow') and not pathlib.Path('partial').exists():
                     pathlib.Path('partial').touch()
                     send(id=id, event='item', title='partial', resultId='partial',

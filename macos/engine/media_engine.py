@@ -211,7 +211,7 @@ def frames(commands, replies, events):
 PARSE_TIMEOUT = 90
 
 
-def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer, access_revision=None):
+def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer, access_revision=None, list_limit=None):
     from macos.engine.media_core import MediaError
     # A timed-out extractor can return after the next request. Never let
     # its old items consume a result slot or reach the new session.
@@ -234,6 +234,13 @@ def parse_items(core, url, rid, events, slots, *, timer_factory=threading.Timer,
     timer.start()
     try:
         items = core.parse(url) if access_revision is None else core.parse(url, access_revision=access_revision)
+        if list_limit is not None:
+            # The upstream extractor already limits a parse to 64 items. Publish
+            # all of a selection or none, never evict an earlier preview.
+            items = list(items)
+            if len(items) > list_limit or len(core.results) + len(items) > 64:
+                finish('list_capacity')
+                return
         for item, video, formats in items:
             with lock:
                 if finished:
@@ -477,6 +484,8 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
                 error = 'unsupported_url'
             elif 'accessRevision' in params and not isinstance(params['accessRevision'], str):
                 error = 'invalid_request'
+            elif 'listLimit' in params and (type(params['listLimit']) is not int or not 1 <= params['listLimit'] <= 64):
+                error = 'invalid_request'
             elif not slots.acquire(blocking=False):
                 error = 'busy'
             elif not events.begin_parse(rid):
@@ -485,7 +494,8 @@ def serve(core, commands, replies, events, tools, library_path=None, samples=Fal
             else:
                 reply['result'] = {'accepted': True}
                 parser = threading.Thread(target=parse_items, args=(core, url, rid, events, slots),
-                                          kwargs={'access_revision': params.get('accessRevision')}, daemon=True)
+                                          kwargs={'access_revision': params.get('accessRevision'),
+                                                  'list_limit': params.get('listLimit')}, daemon=True)
                 parser.start()
         else:
             error = 'unknown_method'

@@ -46,3 +46,11 @@ class VideoListTests(unittest.TestCase):
         self.assertTrue(end.wait(3))
         self.assertEqual([call.args[1] for call in reader.read.call_args_list], [1, 1, 2])
         self.assertEqual(reader.read.call_args.args[2], {'a'})
+
+    def test_multi_result_overflow_keeps_existing_slots(self):
+        from macos.engine.media_engine import parse_items
+        core, events = Mock(), Mock()
+        core.parse.return_value = [(dict(resultId=str(i)), None, {}) for i in range(2)]
+        parse_items(core, 'url', 1, events, Mock(), list_limit=1)
+        core.retain.assert_not_called()
+        events.update.assert_called_once_with(dict(id=1, event='parse_end', count=0, code='list_capacity'))

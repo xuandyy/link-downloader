@@ -30,6 +30,17 @@ def install(work):
         url = urlsplit(request.url)
         query = parse_qs(url.query)
         if url.hostname == 'api.bilibili.com' and url.path == '/x/v3/fav/resource/list':
+            if query.get('media_id') == ['300']:
+                # The second page repeats a work from page one.
+                ids = list(range(1, 301))
+                ids.insert(20, 1)
+                start = (int(query['pn'][0]) - 1) * 20
+                rows = [dict(type=2, bvid=f'BV1{i:09d}', duration=2,
+                             title=('精选' if i % 30 == 0 and i <= 240 else '视频') + str(i))
+                        for i in ids[start:start + 20]]
+                info = dict(id=300, title='分页收藏夹', media_count=len(ids))
+                trace('favorites')
+                return payload(dict(info=info, medias=rows, has_more=start + 20 < len(ids)))
             if query.get('media_id') != ['123'] or query.get('pn') != ['1']:
                 return 404, {}, b''
             trace('favorites')
@@ -46,6 +57,8 @@ def install(work):
         if url.hostname == 'www.bilibili.com' and url.path.startswith('/video/'):
             bvid = url.path.strip('/').split('/')[-1]
             trace(bvid)
+            if (work / ('reject-' + bvid)).exists():
+                return 404, {}, b''
             state = dict(videoData=dict(bvid=bvid, title='视频 ' + bvid, pages=pages, cid=101))
             body = f'<html><script>window.__INITIAL_STATE__={json.dumps(state)}</script></html>'
             return 200, {'Content-Type': 'text/html'}, body.encode()

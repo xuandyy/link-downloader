@@ -24,6 +24,10 @@ public struct VideoList {
     public internal(set) var source: VideoSource?
     public internal(set) var entries: [VideoEntry] = []
     public internal(set) var selected: Set<String> = []
+    public var orderedSelection: [VideoEntry] { entries.filter { selected.contains($0.url) && !$0.invalid } }
+    public func filtered(_ query: String) -> [VideoEntry] {
+        query.isEmpty ? entries : entries.filter { $0.title.localizedCaseInsensitiveContains(query) }
+    }
     public var title: String { source?.label ?? "B 站列表" }
 }
 
@@ -140,6 +144,7 @@ extension WindowSession {
     }
 
     func releaseVideos() {
+        discardVideoBatch()
         videoList?.continuation?.cancel()
         if listRead?.short == true { parsing = false }
         if listRead != nil || videoList != nil { _ = request("stopList", ["release": true]) }
@@ -154,16 +159,24 @@ extension WindowSession {
 
     public func showVideos() { videoList?.presented = true }
 
-    public func toggleVideo(_ entry: VideoEntry) {
-        guard !entry.invalid, videoList?.entries.contains(entry) == true else { return }
-        let remove = videoList?.selected.contains(entry.url) == true
-        videoList?.selected = remove ? [] : [entry.url]
+    public enum VideoSelection { case all, none, invert }
+
+    public func selectVideos(_ action: VideoSelection, matching query: String) {
+        guard let list = videoList else { return }
+        let joined = joinedVideoURLs
+        let urls = list.filtered(query).filter { !$0.invalid && !joined.contains($0.url) }.map(\.url)
+        switch action {
+        case .all: videoList?.selected.formUnion(urls)
+        case .none: videoList?.selected.subtract(urls)
+        case .invert: videoList?.selected.formSymmetricDifference(urls)
+        }
     }
 
-    public func joinVideos(download: Bool) {
-        guard ready, !parsing, let url = videoList?.selected.first else { return }
-        closeVideos()
-        videoList?.selected = []
-        resolveAccount(url)
+    public func clearSelection() { videoList?.selected = [] }
+
+    public func toggleVideo(_ entry: VideoEntry) {
+        guard !entry.invalid, videoList?.entries.contains(entry) == true,
+              !joinedVideoURLs.contains(entry.url) else { return }
+        videoList?.selected.formSymmetricDifference([entry.url])
     }
 }
