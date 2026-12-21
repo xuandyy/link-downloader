@@ -2,7 +2,7 @@
 
 ## 当前交接
 
-**2026-12-21 · Phase 4 候选 `5c5e112` 正在真实验收，尚未合入日用版。** [最新分工](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7905130087)由领队操作可独立完成的界面，维护者本人认证。进度和停止点以[父单 #68](https://github.com/xuandyy/link-downloader/issues/68)为准。先看[候选证据与缺口](specs/04-login-subtitles.md#候选验证记录)、[现行口令决定](specs/04-login-subtitles.md#个人日用版凭据决定)与[原生依赖](https://github.com/xuandyy/link-downloader/milestone/7)。
+**2026-12-21 · Phase 4 候选 `814f987` 正在真实验收，尚未合入日用版。** [最新分工](https://github.com/xuandyy/link-downloader/issues/68#issuecomment-7905130087)由领队操作可独立完成的界面，维护者本人认证。进度和停止点以[父单 #68](https://github.com/xuandyy/link-downloader/issues/68)为准。先看[候选证据与缺口](specs/04-login-subtitles.md#候选验证记录)、[现行口令决定](specs/04-login-subtitles.md#个人日用版凭据决定)与[原生依赖](https://github.com/xuandyy/link-downloader/milestone/7)。
 
 **已验收基线**　[Phase 3](specs/03-tasks.md#验收记录) 已合入个人 `codex/macos`。Finder 本机版为 `36ad1e4`，阶段集成代码为 `1cf47e7`，[测试提速与覆盖复核](#测试提速与覆盖复核)后规划基线为 `b02d0c5`。上游基线为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[父单 #48](https://github.com/xuandyy/link-downloader/issues/48) 汇总 19 项已验收子任务。
 
@@ -11,17 +11,17 @@
 
 ## 维护者下一步
 
-**仅在核验过的新隔离副本认证。** 当前可使用已验收的 [Phase 3](#使用-phase-3-独立应用)。候选的本机隔离副本在长期工作树的 `build/macos/Phase4-5c5e112/隔离候选/链接解析下载器.app`，使用临时资料与下载目录，只供验收。不要存放日用资料或在未授权时输入真实凭据。新副本使用独立标识，在本地 `codex/p4-stage` 上修复了 [B 站二维码首次无法显示](https://github.com/xuandyy/link-downloader/issues/73#issuecomment-7904542430)。已修复首次复核误拒、[CC 索引与分集](https://github.com/xuandyy/link-downloader/issues/80#issuecomment-7905274226)和[抖音跳转下载](https://github.com/xuandyy/link-downloader/issues/81#issuecomment-7905274588)。保留 `27e3889`、`f5bf7e9`、`13e43d4` 副本与记录，不读取或迁移旧登录、重试旧任务。参见[外挂字幕怎么用](#外挂字幕怎么用)和[亲验清单](#phase-4-亲验清单)。用 `git worktree list` 定位，找不到临时工作树时先检查该分支、未提交改动和[本机归档](#phase-4-候选复验)。
+**仅在核验过的新隔离副本认证。** 当前可使用已验收的 [Phase 3](#使用-phase-3-独立应用)。候选的本机隔离副本在长期工作树的 `build/macos/Phase4-814f987/隔离候选/链接解析下载器.app`，使用临时资料与下载目录，只供验收。不要存放日用资料或在未授权时输入真实凭据。新副本使用独立标识，在本地 `codex/p4-stage` 上修复了 [B 站二维码首次无法显示](https://github.com/xuandyy/link-downloader/issues/73#issuecomment-7904542430)。已修复首次复核误拒、[CC 索引与分集](https://github.com/xuandyy/link-downloader/issues/80#issuecomment-7905274226)和[抖音跳转下载](https://github.com/xuandyy/link-downloader/issues/81#issuecomment-7905274588)。新版已收窄 B 站播放授权，见[登录后下载失败](https://github.com/xuandyy/link-downloader/issues/80#issuecomment-7905686204)与[小红书落地错误页](https://github.com/xuandyy/link-downloader/issues/81#issuecomment-7905686533)。保留 `27e3889`、`f5bf7e9`、`13e43d4`、`5c5e112` 副本与记录，不读取或迁移旧登录、重试旧任务。参见[外挂字幕怎么用](#外挂字幕怎么用)和[亲验清单](#phase-4-亲验清单)。用 `git worktree list` 定位，找不到临时工作树时先检查该分支、未提交改动和[本机归档](#phase-4-候选复验)。
 
 1. **接续时由领队核对**本次要求、[长期条件](../AGENTS.md#长期开发条件)、[父单](https://github.com/xuandyy/link-downloader/issues/68)、各树和候选摘要。已保留 [#69 上游评估](UPSTREAM.md#phase-4-登录与字幕对照)及原钥匙串失败依据。不要重复调查证书、自动启动真实登录或覆盖原样本。
-2. **维护者已授权三站真实验收，领队核对签名、隔离和保护证据后逐步指引 [#80](https://github.com/xuandyy/link-downloader/issues/80)、[#81](https://github.com/xuandyy/link-downloader/issues/81)。** 领队已用 Finder 实包核对两份 B 站视频、一份抖音视频和重开历史。维护者按[清单](#phase-4-亲验清单)在本机设置专用口令、扫码或完成网页登录，关闭认证界面后再交回领队核对同一作品的画质、分集、成品和字幕。证据只记脱敏结果，不在聊天或工单索取口令、二维码、Cookie 或完整私密链接。
-3. **停止点。** 两项均满足后才可开始 [#83](https://github.com/xuandyy/link-downloader/issues/83)，在同一候选完成 Finder 实包联验。通过后再按授权执行 [#84](https://github.com/xuandyy/link-downloader/issues/84) 集成、推送、合入后验证、冻结与关单。本轮未执行这些操作。保留旧版本和备份，不进入 Phase 5，不发布。
+2. **维护者已授权三站真实验收，领队核对签名、隔离和保护证据后逐步指引 [#80](https://github.com/xuandyy/link-downloader/issues/80)、[#81](https://github.com/xuandyy/link-downloader/issues/81)。** 旧包 `5c5e112` 本人网页扫码成功，三次下载提示无权访问，已退出并保留现场。新版匿名下载和分集实测已完成。维护者按[清单](#phase-4-亲验清单)在本机设置专用口令、扫码或完成网页登录，关闭认证界面后再交回领队核对同一作品的画质、分集、成品和字幕。证据只记脱敏结果，不在聊天或工单索取口令、二维码、Cookie 或完整私密链接。
+3. **停止点。** [电视端扫码](https://github.com/xuandyy/link-downloader/issues/73#issuecomment-7905745857)是本阶段必需项，接入授权未核实，网页扫码不抵扣。#80、#81 两项均满足后才可开始 [#83](https://github.com/xuandyy/link-downloader/issues/83)，在同一候选完成 Finder 实包联验。通过后再按授权执行 [#84](https://github.com/xuandyy/link-downloader/issues/84) 集成、推送、合入后验证、冻结与关单。本轮未执行这些操作。保留旧版本和备份，不进入 Phase 5，不发布。
 
 [使用本机版](#使用-phase-3-独立应用) · [开发环境](#在仓库根目录运行) · [构建](#构建独立应用) · [磁盘清理](#磁盘空间与清理) · [源码目录](#架构与源码入口) · [验收与回退](#phase-3-验收与集成) · [M1 原包](#重看-phase-2c-独立应用)
 
 ## Phase 4 候选复验
 
-- 在长期工作树的 `build/macos/Phase4-5c5e112/` 中运行 `shasum -a 256 -c SHA256`，再按[独立应用联验](TESTING.md#独立应用联验)核对隔离包签名。原始摘要清单仅包含固定材料，续验看同目录进度和新增记录。该副本用系统临时目录，可能被系统回收。本轮进度见同目录的 `真实验收/进度.md`。原候选归档保存首次回归、独审记录和离线探针。代码备份为基于 `cce928d` 的 Git bundle，使用前先在原仓库运行 `git bundle verify build/macos/Phase4-5c5e112/phase4.bundle`。不要用备份覆盖在用工作树。上轮停工备份 `build/macos/phase4-paused-4376c16.zip` 和 Phase 3 原包仍保留。已回收非活动工作树的 Go 和 Swift 编译缓存，复用这些树前按[环境手册](#在仓库根目录运行)补齐依赖。
+- 在长期工作树的 `build/macos/Phase4-814f987/` 中运行 `shasum -a 256 -c SHA256`，再按[独立应用联验](TESTING.md#独立应用联验)核对隔离包签名。原始摘要清单仅包含固定材料，续验看同目录进度和新增记录。该副本用系统临时目录，可能被系统回收。本轮进度见同目录的 `真实验收/进度.md`。原候选归档保存首次回归、独审记录和离线探针。代码备份为基于 `cce928d` 的 Git bundle，使用前先在原仓库运行 `git bundle verify build/macos/Phase4-814f987/phase4.bundle`。不要用备份覆盖在用工作树。上轮停工备份 `build/macos/phase4-paused-4376c16.zip` 和 Phase 3 原包仍保留。已回收非活动工作树的 Go 和 Swift 编译缓存，复用这些树前按[环境手册](#在仓库根目录运行)补齐依赖。
 - [外挂字幕](#外挂字幕怎么用)随视频独立保存。历史定位前复核文件，移除记录保留文件。原登录任务需解锁原账号，不能用另一身份续传。未能证明属于同一集或同一档位时应保留现场，重新解析另建任务。
 - 「网站账号」仅在主动设置或解锁后使用。专用口令至少 12 个字符，换包或重开后再解锁。网页需点「确认保存」。手选 Netscape 格式文件只处理勾选站点，文件原件由用户保管。待验证不代表站点已经认可。单站退出只清本机。若提示无法记录撤销，须恢复目录写入并在重启前重试，否则旧登录可能再次可用。
 - 回退先退出，保留原库、相邻的 `.accounts` 目录、未确认材料和成品。日用版继续使用 Phase 3 原资料，勿让旧版接管候选资料。旧 B 站记录若缺少分集或画质证据，仍可查看，无法确认原选择时另建。不要从其他版本迁移凭据。
@@ -40,7 +40,7 @@
 **由领队准备和核对副本，维护者仅执行本人步骤。** 领队先核对版本、签名、隔离目录和安全复核记录，给出本次使用的应用位置。请只在确认过的隔离副本操作，保留日用版和个人资料。
 
 - [ ] **准备作品。** 领队已在隔离包匿名实下载 B 站和抖音公开样本。小红书公开教程短链跳转到 404 提示页，未取得成品。本人另选的获准作品只在应用内粘贴，不发送私密链接。
-- [ ] **先匿名，再登录。** 在同一个副本中先匿名解析，记下可选画质或提示。本人打开「网站账号」，自设至少 12 个字符的专用口令。B 站点「扫码登录」并在手机确认。抖音和小红书分别点「网页登录」，完成验证后点「确认保存」。关闭认证界面并只反馈结果。领队重新解析同一作品，对比实际可选画质，无需购买会员。
+- [ ] **先匿名，再登录。** 在同一个副本中先匿名解析，记下可选画质或提示。本人打开「网站账号」，自设至少 12 个字符的专用口令。当前 B 站「扫码登录」是网页扫码，须本人在手机确认。登录期由站点决定，Mac 尚未自动续期。抖音和小红书分别点「网页登录」，完成验证后点「确认保存」。关闭认证界面并只反馈结果。领队重新解析同一作品，对比实际可选画质，无需购买会员。
 - [ ] **领队核对成品。** 选择有权下载的画质，B 站勾选「外挂字幕」。检查视频能播放、分集正确、字幕正文与声音时间对应。抖音和小红书分别检查分享文案能否解析到正确作品、下载后能否播放。站点限制或失败提示单独记录。
 - [ ] **重开与退出。** 退出应用并重开，查看「历史」和「定位字幕」，确认再次使用账号需要解锁。完成登录测试后，仅对本次隔离副本中的测试站点选「退出并清除」，再匿名解析。遇到清除失败时先不要重启，保留提示并联系领队。
 
