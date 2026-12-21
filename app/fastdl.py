@@ -699,14 +699,7 @@ class FastDownloader:
                         park_partial(self.path, self.state_path)
                     with open(self.path, 'xb' if self.bind_part else 'wb') as f:
                         self.check_part(f, create=True)
-                        while block:
-                            self._check_cancel()
-                            f.write(block)
-                            with self._lock:
-                                self.done += len(block)
-                                self.fetched += len(block)
-                            self._report()
-                            block = resp.read(256 * KB)
+                        self.write_response(f, resp, block)
                 finally:
                     resp.close()
                 if exact and self.done != exact:
@@ -719,6 +712,39 @@ class FastDownloader:
             except Exception as e:  # noqa: BLE001
                 last_err = e
         raise last_err or DownloadFailed('下载失败')
+
+    def write_response(self, f, resp, block, *, limit=None):
+        """顺读已打开的响应，首块已由调用方读取。可在前缀后转入分段。"""
+        while block:
+            self._check_cancel()
+            if f.write(block) != len(block):
+                raise OSError(errno.EIO, '写入磁盘失败')
+            with self._lock:
+                self.done += len(block)
+                self.fetched += len(block)
+            self._report()
+            if limit is not None and self.done >= limit:
+                break
+            block = resp.read(256 * KB if limit is None else min(256 * KB, limit - self.done))
+
+    def fill_ranges(self, f, gaps):
+        """在调用方持有的文件中补齐已确认的缺口，使用已有的分段调度。"""
+        if not self.bind_part or self.state_path:
+            raise ValueError('需绑定独立临时文件并由调用方保存进度')
+        self.check_part(f, create=True)
+        f.flush()
+        segs = []
+        for start, end in gaps:
+            if not (0 <= start < end <= self.total) or (segs and start < segs[-1].end):
+                raise ValueError('分段位置不正确')
+            segs.append(_Seg(start, end))
+        self._run_segments(segs)
+        self.check_part(f)
+
+    def pending_ranges(self):
+        """停稳后尚未写入的区间，终点不包含在内。"""
+        with self._lock:
+            return sorted((s.pos(), s.end) for s in self._segs if s.remaining() > 0)
 
     # ---------------------------------------------------------- 支持 Range：多连接分段
     def _ranged(self, first_url):
@@ -739,6 +765,10 @@ class FastDownloader:
             if not sparse and part > FRONT_CHUNK:       # 往后面写之前系统要把中间全填上零：从前往后一小段一小段地下，就不用填
                 n, part = total // FRONT_CHUNK, FRONT_CHUNK
             segs = [_Seg(i * part, total if i == n - 1 else (i + 1) * part) for i in range(n)]
+        self._run_segments(segs)
+
+    def _run_segments(self, segs):
+        total = self.total
         self._segs = segs
         self.done = total - sum(s.remaining() for s in segs)
         self._run_start, self._run_done = time.monotonic(), self.done

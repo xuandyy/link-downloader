@@ -19,6 +19,30 @@ from . import _TMP
 
 @slow_suite
 class FastDownloadTest(unittest.TestCase):
+    def test_finish_owned_stream_without_sidecar(self):
+        from io import BytesIO
+        data = b'abcdef' * 65536
+        requests = []
+
+        def opener(url, headers):
+            lo, hi = map(int, headers['Range'][6:].split('-'))
+            requests.append((lo, hi))
+            r = BytesIO(data[lo:hi + 1])
+            r.status, r.headers = 206, {'Content-Range': f'bytes {lo}-{hi}/{len(data)}'}
+            return r
+
+        with tempfile.TemporaryDirectory(dir=_TMP) as folder:
+            part = Path(folder) / 'part'
+            dl = fastdl.FastDownloader(['http://127.0.0.1/media'], {}, str(part), opener,
+                                       total_hint=len(data), connections=1, bind_part=True)
+            with part.open('x+b') as f:
+                dl.write_response(f, BytesIO(data), data[:10], limit=10)
+                dl.fill_ranges(f, [(10, len(data))])
+                self.assertEqual(dl.pending_ranges(), [])
+                self.assertEqual(part.read_bytes(), data)
+            self.assertEqual(requests, [(10, len(data) - 1)])
+            self.assertEqual(list(Path(folder).iterdir()), [part])
+
     def test_connect_closes_http_error(self):
         from urllib.error import HTTPError
         data = io.BytesIO(b'expired')

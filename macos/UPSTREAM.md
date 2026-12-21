@@ -16,6 +16,10 @@
 
 ## 共享源码修改清单
 
+### 直链传输
+
+[FastDownloader](../app/fastdl.py) 把已打开响应的顺序写入、已绑定文件的缺口下载与剩余区间查询分开。原有调用方继续使用 `run()`，Mac 可沿用已授权的首个响应和自有任务库，共用读写、动态分段、重试和取消。用 [FastDownloadTest](../tools/offline/fast.py) 对照普通调用和无进度旁文件的调用。
+
 ### 分片缺失统计
 
 [FragState.missing_summary](../app/fragfix.py) 从原作者提示函数提取每轨缺片统计，原有提示与 Mac [交付回执](engine/media_fragments.py) 共用同一份结果，分片重试和跳过条件不变。同步时用两轨不同缺失比例核对数值及旧文案。回退时先恢复 Mac 调用方，再撤共享补丁。
