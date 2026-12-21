@@ -537,6 +537,11 @@ extension SiteAccountTests {
         XCTAssertEqual(login.state, .failed)
         XCTAssertEqual(transport.state.withLock { $0.openCount }, 0)
         vault.blocked.withLock { $0.removeAll() }
+        let cancelled = Task { @MainActor in await login.reopen() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertEqual(login.state, .failed)
+        XCTAssertEqual(transport.state.withLock { $0.openCount }, 0)
         await login.reopen()
         XCTAssertEqual(login.state, .waitingForBrowser)
         await accounts.lock()

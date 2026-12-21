@@ -82,7 +82,8 @@ public final class WebLogin: ObservableObject {
     }
 
     public func reopen() async {
-        guard state == .waitingForBrowser || state == .failed else { return }
+        guard !Task.isCancelled, state == .waitingForBrowser || state == .failed else { return }
+        state = .launching
         watcher?.cancel()
         watcher = nil
         detail = ""
@@ -90,15 +91,21 @@ public final class WebLogin: ObservableObject {
         let attempt: AccountOperation
         if let existing = operation {
             attempt = existing
-        } else if let created = await accounts.begin(site) {
+        } else {
+            let created = await accounts.begin(site)
+            guard state == .launching, !Task.isCancelled else {
+                if state == .launching { state = .failed }
+                if let created { await accounts.cancel(created) }
+                return
+            }
+            guard let created else {
+                detail = "当前无法安全保存此站登录。"
+                state = .failed
+                return
+            }
             operation = created
             attempt = created
-        } else {
-            detail = "当前无法安全保存此站登录。"
-            state = .failed
-            return
         }
-        state = .launching
         await launchBrowser(for: attempt)
     }
 
@@ -136,6 +143,7 @@ public final class WebLogin: ObservableObject {
         // mid-relogin can never cause 20-min silent refresh to overwrite the previous account.
         let prepared = await accounts.prepareBrowserLogin(attempt)
         guard state == .launching, operation == attempt, !Task.isCancelled else {
+            if state == .launching { await cancel() }
             await accounts.cancel(attempt)
             return
         }

@@ -675,7 +675,10 @@ def clear_profiles(profile_root):
         raise ValueError('unexpected browser profile location')
     if not root.exists():
         return
-    profiles = list(root.iterdir())
+    metadata = root / '.DS_Store'
+    profiles = [entry for entry in root.iterdir() if entry != metadata]
+    if metadata.is_symlink() or (metadata.exists() and not metadata.is_file()):
+        raise ValueError('unexpected Finder metadata')
     for profile in profiles:
         _require_owned_profile(profile)
     for profile in profiles:
@@ -684,4 +687,5 @@ def clear_profiles(profile_root):
     for profile in profiles:
         _require_owned_profile(profile)
         shutil.rmtree(profile)
+    metadata.unlink(missing_ok=True)
     root.rmdir()

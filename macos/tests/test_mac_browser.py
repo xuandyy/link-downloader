@@ -455,6 +455,7 @@ class MacBrowserTest(unittest.TestCase):
         chrome_dir = Path(mac_browser.make_profile(browser_dir, 'Chrome'))
         (chrome_dir / 'Default').mkdir()
         (chrome_dir / 'Default' / 'Cookies').write_text('dummy', encoding='utf-8')
+        (browser_dir / '.DS_Store').write_bytes(b'finder metadata')
 
         closed_dirs = []
         with mock.patch.object(mac_browser, '_close_dir_processes', side_effect=lambda d, timeout=5.0: closed_dirs.append(d) or True):
