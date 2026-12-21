@@ -16,7 +16,19 @@ struct VideosView: View {
                     Spacer()
                     Button("关闭", action: session.closeVideos).keyboardShortcut(.cancelAction)
                 }
-                Text(list.title).lineLimit(1)
+                HStack {
+                    if list.sources.count > 1 {
+                        Menu(list.source?.label ?? "选择来源") {
+                            ForEach(list.sources) { source in
+                                Button(source.label) { query = ""; session.switchVideos(source.key) }
+                            }
+                        }.frame(maxWidth: 360)
+                    } else { Text(list.title).lineLimit(1) }
+                    Spacer()
+                    if list.canLoadSources {
+                        Button("查看其他来源", action: session.loadVideoSources).disabled(list.loading)
+                    }
+                }
                 HStack {
                     Text("已读 \(list.entries.count)" + (list.total.map { " / \($0)" } ?? ""))
                     Spacer()

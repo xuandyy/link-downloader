@@ -54,3 +54,15 @@ class VideoListTests(unittest.TestCase):
         parse_items(core, 'url', 1, events, Mock(), list_limit=1)
         core.retain.assert_not_called()
         events.update.assert_called_once_with(dict(id=1, event='parse_end', count=0, code='list_capacity'))
+
+    def test_directory_can_open_after_initial_denial(self):
+        events, reader = Mock(), Mock()
+        end = threading.Event()
+        events.update.side_effect = lambda m: end.set() if m['event'] == 'list_end' else None
+        reader.read.return_value = dict(entries=[], sources=[dict(key='up:1', label='投稿')], note='')
+        lists = VideoLists(None, events, reader_factory=lambda *args: reader)
+        lists.start(1, dict(handle='a', url='https://space.bilibili.com/1', key='@sources'))
+        self.assertTrue(end.wait(3))
+        self.assertEqual(events.update.call_args.args[0]['sources'][0]['key'], 'up:1')
+        lists.confirm(1)
+        self.assertEqual(lists.cursors, {})

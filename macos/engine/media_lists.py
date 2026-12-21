@@ -21,7 +21,8 @@ class VideoLists:
             if not self.pending or self.pending[0] != rid:
                 raise MediaError('invalid_request')
             _, self.reader, key, cursor = self.pending
-            self.cursors[key] = cursor
+            if key:
+                self.cursors[key] = cursor
             self.pending = None
 
     def stop(self, *, release=False, rid=None, code='cancelled'):
@@ -45,13 +46,13 @@ class VideoLists:
                 or revision is not None and not isinstance(revision, str)):
             raise MediaError('invalid_request')
         with self.lock:
-            if key and handle != self.handle:
+            if key not in ('', '@sources') and handle != self.handle:
                 raise MediaError('invalid_request')
             if self.active or self.pending or not self.slots.acquire(False):
                 raise MediaError('busy')
             stop = threading.Event()
             self.active = rid, stop
-            reader = copy.copy(self.reader) if key else None
+            reader = copy.copy(self.reader) if key and handle == self.handle else None
             cursor = self.cursors.get(key, (1, set(), False))
         threading.Thread(target=self._run, args=(rid, stop, url, handle, revision, reader, key, cursor), daemon=True).start()
 
@@ -83,9 +84,11 @@ class VideoLists:
                     if handle != self.handle:
                         self.cursors.clear()
                         self.handle = handle
-                    next_page = page + 1 if result['more'] else 0
-                    cursor = next_page, seen.union(row['url'] for row in entries), result.get('alt', False)
-                    self.pending = rid, reader, result['source']['key'], cursor
+                    current = result.get('source', {}).get('key')
+                    if current:
+                        next_page = page + 1 if result['more'] else 0
+                        cursor = next_page, seen.union(row['url'] for row in entries), result.get('alt', False)
+                    self.pending = rid, reader, current, cursor
                 for frame in frames:
                     self.events.update(frame)
                 self.active = None

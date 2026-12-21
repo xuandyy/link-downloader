@@ -17,14 +17,45 @@ public struct VideoList {
     var revision: UUID?
     public internal(set) var presented = true
     var continuation: Task<Void, Never>?
-    public internal(set) var more = false
-    public internal(set) var total: Int?
+    struct Loaded {
+        var entries: [VideoEntry] = []
+        var more = false
+        var total: Int?
+        var note = ""
+    }
+    var home = false
+    public var canLoadSources: Bool { home && sources.count < 2 }
+    public internal(set) var sources: [VideoSource] = []
+    var pages: [String: Loaded] = [:]
+    private var key: String { source?.key ?? "" }
+    public var more: Bool { pages[key]?.more == true }
+    public var total: Int? { pages[key]?.total }
     public internal(set) var loading = false
     public internal(set) var message = ""
     public internal(set) var source: VideoSource?
-    public internal(set) var entries: [VideoEntry] = []
+    public internal(set) var entries: [VideoEntry] {
+        get { pages[key]?.entries ?? [] }
+        set { pages[key, default: Loaded()].entries = newValue }
+    }
     public internal(set) var selected: Set<String> = []
-    public var orderedSelection: [VideoEntry] { entries.filter { selected.contains($0.url) && !$0.invalid } }
+    public var orderedSelection: [VideoEntry] {
+        var remaining = selected
+        var result: [VideoEntry] = []
+        for id in sources.isEmpty ? [key] : sources.map(\.key) {
+            for entry in pages[id]?.entries ?? [] where !entry.invalid && remaining.remove(entry.url) != nil {
+                result.append(entry)
+            }
+        }
+        return result
+    }
+    mutating func accept(_ source: VideoSource, _ rows: [VideoEntry], total: Int?, more: Bool, note: String) {
+        self.source = source
+        pages[key, default: Loaded()].entries += rows
+        pages[key]?.total = total
+        pages[key]?.more = more
+        message = entries.isEmpty && !more && note.isEmpty ? "列表中没有视频。" : note
+        pages[key]?.note = message
+    }
     public func filtered(_ query: String) -> [VideoEntry] {
         query.isEmpty ? entries : entries.filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
@@ -55,15 +86,31 @@ extension WindowSession {
         default:
             if videoList?.url == url { showVideos(); return }
             releaseVideos()
-            videoList = VideoList(url: url)
+            videoList = VideoList(url: url, home: kind == "space")
             readVideos()
         }
     }
 
-    public func readVideos(all: Bool = false, short: String? = nil) {
+    public func loadVideoSources() {
+        stopReading()
+        readVideos(key: "@sources")
+    }
+
+    public func switchVideos(_ key: String) {
+        guard let source = videoList?.sources.first(where: { $0.key == key }) else { return }
+        stopReading()
+        if let loaded = videoList?.pages[key] {
+            videoList?.source = source
+            videoList?.message = loaded.note
+        } else {
+            readVideos(key: key)
+        }
+    }
+
+    public func readVideos(all: Bool = false, short: String? = nil, key: String? = nil) {
         guard ready, listRead == nil, let url = short ?? videoList?.url else { return }
         var fields = ["url": url, "handle": videoList?.handle ?? UUID().uuidString]
-        if short == nil { fields["key"] = videoList?.source?.key }
+        if short == nil { fields["key"] = key ?? videoList?.source?.key }
         fields["accessRevision"] = videoList?.revision?.uuidString
         guard let id = request("videoList", fields) else {
             if short != nil { parsing = false }
@@ -81,6 +128,7 @@ extension WindowSession {
         struct Page: Decodable {
             var event, code, url, kind, note: String?
             var source: VideoSource?
+            var sources: [VideoSource]?
             var entries: [VideoEntry]?
             var count, total: Int?
             var more: Bool?
@@ -104,7 +152,7 @@ extension WindowSession {
             return
         }
         videoList?.loading = false
-        guard let source = page.source, page.count == read.entries.count else {
+        guard let sources = page.sources, page.count == read.entries.count else {
             switch page.code {
             case "list_missing": videoList?.message = "列表不存在或已删除。"
             case "site_restricted": videoList?.message = "B 站限制访问，已停止读取。"
@@ -115,14 +163,12 @@ extension WindowSession {
             return
         }
         _ = request("confirmList", ["request": read.id])
-        if videoList?.source == nil { videoList?.source = source }
-        videoList?.entries += read.entries
-        videoList?.total = page.total
-        videoList?.more = page.more == true
-        videoList?.message = page.note ?? ""
-        if videoList?.entries.isEmpty == true && page.more != true && page.note?.isEmpty != false {
-            videoList?.message = "列表中没有视频。"
+        videoList?.sources = sources
+        guard let source = page.source else {
+            videoList?.message = page.note ?? ""
+            return
         }
+        videoList?.accept(source, read.entries, total: page.total, more: page.more == true, note: page.note ?? "")
         if read.all && page.more == true {
             videoList?.loading = true
             videoList?.continuation = Task { [weak self] in

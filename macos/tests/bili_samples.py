@@ -65,6 +65,19 @@ def install(work):
         if url.hostname == 'api.bilibili.com':
             if url.path == '/x/web-interface/nav':
                 return payload(dict(wbi_img=dict(img_url='a' * 32, sub_url='b' * 32)))
+            if url.path == '/x/space/wbi/arc/search' and query.get('mid') == ['42']:
+                trace('posts')
+                posts = [dict(bvid='BV1111111111', title='投稿'), dict(bvid='BV1222222222', title='共有')]
+                return payload(dict(list=dict(vlist=posts), page=dict(count=2)))
+            if url.path == '/x/polymer/web-space/seasons_series_list':
+                meta = dict(season_id=7, name='专题')
+                return payload(dict(items_lists=dict(seasons_list=[dict(meta=meta)])))
+            if url.path == '/x/v3/fav/folder/created/list-all':
+                return payload(dict(list=[]))
+            if url.path == '/x/polymer/web-space/seasons_archives_list' and query.get('season_id') == ['7']:
+                trace('season')
+                rows = [dict(bvid='BV1444444444', title='合集独有'), dict(bvid='BV1222222222', title='共有')]
+                return payload(dict(archives=rows, page=dict(total=2)))
             if url.path == '/x/player/pagelist':
                 return payload(pages)
             if url.path == '/x/player/wbi/playurl':

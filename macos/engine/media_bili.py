@@ -264,7 +264,6 @@ def _posts(network, mid, page, seen, alt, stop):
         if isinstance(exc.__cause__, MediaError):
             raise exc.__cause__ from None
         raise MediaError('list_failed') from None
-    source = dict(key=f'up:{mid}', label='投稿视频')
     entries = [dict(url=row['url'], title=_text(row['title']) or row['id'], invalid=False)
                for row in rows if re.fullmatch(r'BV[a-zA-Z0-9]{10}', str(row['id']))]
     if rows and not entries:
@@ -272,68 +271,159 @@ def _posts(network, mid, page, seen, alt, stop):
     total = client.total
     if total is not None and total < len(seen) + len(entries):
         total = None
-    return dict(source=source, sources=[source], entries=entries, total=total,
+    return dict(entries=entries, total=total,
                 more=bool(state['next']), note=state['note'], alt=state['alt'])
+
+
+_KINDS = {'up': '投稿视频', 'season': '合集', 'series': '系列', 'fav': '收藏夹'}
+
+
+def _items(data, key):
+    if not isinstance(data, dict) or key not in data:
+        raise MediaError('list_failed')
+    value = data[key]
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise MediaError('list_failed')
+    return value
+
+
+def _archives(network, mid, stop):
+    data = _get(network, '/x/polymer/web-space/seasons_series_list',
+                dict(mid=mid, page_num=1, page_size=20), stop)
+    items = data.get('items_lists')
+    if not isinstance(items, dict):
+        raise MediaError('list_failed')
+    sources = {}
+    for kind, field in [('season', 'seasons_list'), ('series', 'series_list')]:
+        for entry in _items(items, field) if field in items else []:
+            meta = entry.get('meta')
+            if not isinstance(meta, dict):
+                continue
+            sid = str(meta.get(kind + '_id'))
+            if re.fullmatch(_ID, sid):
+                name = _text(meta.get('name'), 128) or sid
+                sources[f'{kind}:{mid}:{sid}'] = f'{_KINDS[kind]} · {name}'
+    return sources
+
+
+def _folders(network, mid, stop, private=False):
+    from app import bili_lists
+    data = _get(network, '/x/v3/fav/folder/created/list-all', dict(up_mid=mid), stop)
+    sources = {}
+    for item in _items(data, 'list'):
+        if not re.fullmatch(_ID, str(item.get('id'))) or type(item.get('attr', 0)) is not int:
+            continue
+        source = bili_lists._fav_source(item)
+        if private or not source['private']:
+            sources[source['key']] = _text(source['label'], 160)
+    return sources
+
+
+def _space(network, mid, stop):
+    sources = {f'up:{mid}': '投稿视频'}
+    failure = None
+    for load in (_archives, _folders):
+        try:
+            sources.update(load(network, mid, stop))
+        except MediaError as exc:
+            if exc.code in ('access_expired', 'cancelled'):
+                raise
+            failure = exc
+            if exc.code in ('site_restricted', 'access_denied'):
+                break
+    if failure and len(sources) == 1:
+        raise failure
+    return sources, '部分来源暂时无法读取' if failure else ''
+
+
+def _collection(network, key, page, seen, stop):
+    from app import bili_lists
+    kind, *ids = key.split(':')
+    favorite = kind == 'fav'
+    size = 20 if favorite else 100
+    if favorite:
+        path = '/x/v3/fav/resource/list'
+        params = dict(media_id=ids[0], pn=page, ps=size, platform='web')
+    elif kind == 'season':
+        path = '/x/polymer/web-space/seasons_archives_list'
+        params = dict(mid=ids[0], season_id=ids[1], page_num=page, page_size=size, sort_reverse='false')
+    else:
+        path = '/x/series/archives'
+        params = dict(mid=ids[0], series_id=ids[1], pn=page, ps=size, sort='desc')
+    data = _get(network, path, params, stop)
+    meta = data.get('info' if favorite else 'meta') or {}
+    counts = meta if favorite else data.get('page') or {}
+    if not isinstance(meta, dict) or not isinstance(counts, dict):
+        raise MediaError('list_failed')
+    name = _text(meta.get('title' if favorite else 'name'), 128)
+    total = counts.get('media_count' if favorite else 'total')
+    if type(total) is not int or not 0 <= total < 2**63:
+        total = None
+    media = _items(data, 'medias' if favorite else 'archives')
+    if len(media) > size or favorite and page == 1 and total and data['medias'] is None:
+        raise MediaError('list_failed')
+    added = {}
+    videos = [v for v in media if v.get('type') == 2] if favorite else media
+    for item in videos:
+        bvid = item.get('bvid')
+        if not isinstance(bvid, str) or not re.fullmatch(r'BV[a-zA-Z0-9]{10}', bvid):
+            continue
+        row = bili_lists._video_entry(bvid, _text(item.get('title')), invalid=item.get('attr', 0) != 0)
+        if row['url'] not in seen:
+            added.setdefault(row['url'], dict(url=row['url'], title=row['title'], invalid=bool(row.get('invalid'))))
+    more = len(seen) + len(added) < total if total is not None else len(media) == size
+    if favorite:
+        more = data.get('has_more', more)
+        if not isinstance(more, bool):
+            raise MediaError('list_failed')
+    note = ''
+    if more and page * size >= bili_lists.MAX_ENTRIES:
+        more, note = False, f'仅显示前 {bili_lists.MAX_ENTRIES} 项中的视频'
+    elif more and not added and (not media or videos):
+        more, note = False, '本页没有新视频，已停止读取'
+    return name, dict(entries=list(added.values()), total=total, more=more, note=note, alt=False)
 
 
 class Reader:
     def __init__(self, core, url, revision):
-        self.match = classify(url)
-        if not self.match or self.match['type'] not in ('fav', 'space'):
+        match = classify(url)
+        if not match or match['type'] == 'watchlater':
             raise MediaError('unsupported_url')
+        kind = 'up' if match['type'] == 'space' else match['type']
+        self.mid = match.get('mid') if kind == 'up' else None
+        if kind == 'up':
+            key = f'up:{self.mid}'
+        elif kind == 'fav':
+            key = 'fav:' + match['fid']
+        else:
+            key = f'{kind}:{match["mid"]}:{match["sid"]}'
+        self.sources = {key: _KINDS[kind]}
         self.access = core.access.lookup(url, revision) if revision is not None else None
 
     def read(self, key, page, seen, alt=False, *, stop):
         _check(stop)
         network = Network(access=self.access)
-        if self.match['type'] == 'space':
-            mid = self.match['mid']
-            if key and key != f'up:{mid}':
-                raise MediaError('invalid_request')
-            result = _posts(network, mid, page, seen, alt, stop)
+        sources = self.sources.copy()
+        key = key or next(iter(sources))
+        if key == '@sources' and self.mid:
+            catalog, note = _space(network, self.mid, stop)
+            sources = {**sources, **catalog}
+            result = dict(entries=[], note=note)
+        elif key not in sources:
+            raise MediaError('invalid_request')
+        elif key.startswith('up:'):
+            result = _posts(network, self.mid, page, seen, alt, stop)
         else:
-            result = self._favorites(network, key, page, seen, stop)
+            name, result = _collection(network, key, page, seen, stop)
+            if name and not self.mid:
+                sources[key] = f'{_KINDS[key.split(":")[0]]} · {name}'
+        if key != '@sources':
+            result['source'] = dict(key=key, label=sources[key])
+        result['sources'] = [dict(key=k, label=v) for k, v in sources.items()]
         _check(stop)
         if self.access:
-            self.access.guard(*result['source'].values(), *(v for row in result['entries'] for v in row.values()))
+            self.access.guard(*sources.keys(), *sources.values(), *(v for row in result['entries'] for v in row.values()))
+        self.sources = sources
         return result
-
-    def _favorites(self, network, key, page, seen, stop):
-        from app import bili_lists
-        fid = self.match['fid']
-        if key and key != f'fav:{fid}':
-            raise MediaError('invalid_request')
-        data = _get(network, '/x/v3/fav/resource/list',
-                    dict(media_id=fid, pn=page, ps=20, platform='web'), stop)
-        info = data.get('info') or {}
-        media = data.get('medias')
-        if not isinstance(info, dict) or 'medias' not in data:
-            raise MediaError('list_failed')
-        if media is None and not (page == 1 and info.get('media_count')):
-            media = []
-        more = data.get('has_more', False)
-        if (not isinstance(media, list) or len(media) > 20 or any(not isinstance(m, dict) for m in media)
-                or not isinstance(more, bool)):
-            raise MediaError('list_failed')
-        label = _text(info.get('title'), 128)
-        source = dict(key=f'fav:{fid}', label='收藏夹' + (' · ' + label if label else ''))
-        total = info.get('media_count')
-        if type(total) is not int or not 0 <= total < 2**63:
-            total = None
-        added = {}
-        for item in media:
-            if item.get('type') != 2:
-                continue
-            bvid = item.get('bvid')
-            if not isinstance(bvid, str) or not re.fullmatch(r'BV[a-zA-Z0-9]{10}', bvid):
-                continue
-            row = bili_lists._video_entry(bvid, _text(item.get('title')), invalid=item.get('attr', 0) != 0)
-            if row['url'] not in seen:
-                added.setdefault(row['url'], dict(url=row['url'], title=row['title'], invalid=bool(row.get('invalid'))))
-        note = ''
-        if more and page * 20 >= bili_lists.MAX_ENTRIES:
-            more, note = False, f'仅显示前 {bili_lists.MAX_ENTRIES} 项中的视频'
-        elif more and not added and (not media or any(m.get('type') == 2 for m in media)):
-            more, note = False, '本页没有新视频，已停止读取'
-        return dict(source=source, sources=[source], entries=list(added.values()),
-                    total=total, more=more, note=note, alt=False)

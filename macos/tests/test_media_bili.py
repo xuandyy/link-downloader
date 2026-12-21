@@ -247,3 +247,55 @@ class ListTests(unittest.TestCase):
             self.assertEqual(page['total'], total)
             if not rows:
                 self.assertTrue(page['note'])
+
+    def test_explicit_sources_then_select_same_number_different_kinds(self):
+        reader = bili.Reader(None, SPACE, None)
+        lists = dict(items_lists=dict(seasons_list=[dict(meta=dict(season_id=42, name='甲'))],
+                                      series_list=[dict(meta=dict(series_id=42, name='乙'))]))
+        favs = dict(list=[dict(id=42, title='丙'), dict(id=43, title='隐藏', attr=1)])
+        self.answers = [(200, {}, dict(code=0, data=d)) for d in (lists, favs)]
+        result = reader.read('@sources', 1, set(), stop=self.stop)
+        sources = result['sources']
+        self.assertEqual([s['key'] for s in sources], ['up:123', 'season:123:42', 'series:123:42', 'fav:42'])
+        self.assertEqual(result['entries'], [])
+        self.assertEqual(result['note'], '')
+        with self.assertRaisesRegex(MediaError, 'invalid_request'):
+            reader.read('fav:43', 1, set(), stop=self.stop)
+        media = [dict(bvid='BV1111111111', title='示例', type=2)]
+        for index, (path, data) in enumerate([
+            ('seasons_archives_list', dict(archives=media, page=dict(total=1))),
+            ('series/archives', dict(archives=media, page=dict(total=1))),
+            ('fav/resource/list', dict(medias=media, has_more=False)),
+        ], 1):
+            self.answers.append((200, {}, dict(code=0, data=data)))
+            page = reader.read(sources[index]['key'], 1, set(), stop=self.stop)
+            self.assertTrue(urlsplit(self.calls[-1][0]).path.endswith(path))
+            self.assertEqual(page['source'], sources[index])
+            self.assertEqual(page['entries'], [dict(url=VIDEO, title='示例', invalid=False)])
+            self.assertFalse(page['more'])
+
+    def test_partial_directory_and_restricted_directory(self):
+        reader = bili.Reader(None, SPACE, None)
+        self.answers = [(503, {}, b''), (200, {}, dict(code=0, data=dict(list=[dict(id=42)])))]
+        result = reader.read('@sources', 1, set(), stop=self.stop)
+        self.assertEqual([s['key'] for s in result['sources']], ['up:123', 'fav:42'])
+        self.assertTrue(result['note'])
+        self.answers = [(200, {}, dict(code=-352))]
+        with self.assertRaisesRegex(MediaError, 'site_restricted'):
+            reader.read('@sources', 1, set(), stop=self.stop)
+
+    def test_direct_archive_page_limit_and_order(self):
+        for kind, page_arg in [('season', 'page_num'), ('series', 'pn')]:
+            reader = bili.Reader(None, SPACE + '/lists/42?type=' + kind, None)
+            rows = [dict(bvid='BV1222222222'), dict(bvid='BV1111111111', attr=1)]
+            data = dict(archives=rows, page=dict(total=1001))
+            self.answers = [(200, {}, dict(code=0, data=data))]
+            page = reader.read('', 10, set(), stop=self.stop)
+            query = parse_qs(urlsplit(self.calls[-1][0]).query)
+            self.assertEqual(query[page_arg], ['10'])
+            self.assertEqual(query['sort_reverse' if kind == 'season' else 'sort'],
+                             ['false' if kind == 'season' else 'desc'])
+            self.assertEqual([e['title'] for e in page['entries']], ['BV1222222222', 'BV1111111111'])
+            self.assertTrue(page['entries'][1]['invalid'])
+            self.assertFalse(page['more'])
+            self.assertTrue(page['note'])

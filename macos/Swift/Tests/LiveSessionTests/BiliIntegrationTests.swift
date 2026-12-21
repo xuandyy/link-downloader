@@ -147,4 +147,41 @@ extension WindowIntegrationTests {
         XCTAssertTrue(session.cards.allSatisfy { $0.item.formats.count == 2 })
         XCTAssertTrue(session.tasks.isEmpty)
     }
+
+    @MainActor
+    func testPostsAndSeasonKeepOneSelectionAcrossSources() async throws {
+        let session = try await launchFavorites()
+        session.input = "https://space.bilibili.com/42"
+        session.parse()
+        try await waitFor { !session.parsing && session.videoList?.loading != true }
+        let posts = try XCTUnwrap(session.videoList, session.notice)
+        XCTAssertEqual(posts.entries.map(\.title), ["投稿", "共有"], posts.message)
+        let shared = try XCTUnwrap(posts.entries.last)
+        session.toggleVideo(shared)
+
+        session.loadVideoSources()
+        try await waitFor { session.videoList?.loading == false }
+        let sources = try XCTUnwrap(session.videoList?.sources)
+        XCTAssertEqual(sources.map(\.key), ["up:42", "season:42:7"])
+        session.switchVideos("season:42:7")
+        try await waitFor { session.videoList?.loading == false }
+        let season = try XCTUnwrap(session.videoList)
+        XCTAssertEqual(season.entries.map(\.title), ["合集独有", "共有"], season.message)
+        XCTAssertEqual(season.selected, [shared.url])
+        session.selectVideos(.all, matching: "")
+        XCTAssertEqual(session.videoList?.selected.count, 2)
+
+        session.switchVideos("up:42")
+        try await waitFor { session.videoList?.loading == false }
+        XCTAssertEqual(session.videoList?.entries, posts.entries)
+        XCTAssertEqual(try biliRequests(), ["posts", "season"])
+        session.toggleVideo(try XCTUnwrap(posts.entries.first))
+        let expected = posts.entries + [try XCTUnwrap(season.entries.first)]
+        XCTAssertEqual(session.videoList?.orderedSelection, expected)
+        session.joinVideos(download: false)
+        try await waitFor { session.videoBatch?.running == false }
+        XCTAssertEqual(try biliRequests().filter { $0.hasPrefix("BV") }, ["BV1111111111", "BV1222222222", "BV1444444444"])
+        XCTAssertEqual(session.cards.count, 3)
+        XCTAssertTrue(session.tasks.isEmpty)
+    }
 }
