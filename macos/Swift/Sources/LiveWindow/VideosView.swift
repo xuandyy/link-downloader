@@ -10,7 +10,44 @@ struct VideosView: View {
     @FocusState private var listFocused: Bool
 
     var body: some View {
-        if let list = session.videoList {
+        if let list = session.videoList, list.source == nil {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(list.title).font(.title2.bold())
+                    Spacer()
+                    if list.loading {
+                        ProgressView().controlSize(.small)
+                        Button("停止读取", action: session.stopReading)
+                    } else if list.sources.isEmpty {
+                        if list.canLoadSources {
+                            Button("查看其他来源", action: session.loadVideoSources)
+                        }
+                        Button("重新读取") { session.readVideos() }
+                    }
+                    Button("关闭", action: session.closeVideos).keyboardShortcut(.cancelAction)
+                }
+                if !list.message.isEmpty { Text(list.message).foregroundColor(.secondary) }
+                if list.sources.isEmpty {
+                    Spacer()
+                } else {
+                    Text("选择一个来源查看视频").foregroundColor(.secondary)
+                    List(list.sources) { source in
+                        Button {
+                            session.switchVideos(source.key)
+                        } label: {
+                            HStack {
+                                Text(source.label).lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 6).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(list.loading)
+                    }
+                }
+            }
+            .buttonStyle(.automatic)
+            .padding(.horizontal, 24).padding(.vertical, 10)
+        } else if let list = session.videoList {
             let joined = session.joinedVideoURLs
             let shown = list.filtered(query)
             let count = list.selected.subtracting(joined).count
@@ -21,10 +58,10 @@ struct VideosView: View {
                     Button("关闭", action: session.closeVideos).keyboardShortcut(.cancelAction)
                 }
                 HStack {
-                    if list.sources.count > 1 || (list.source == nil && !list.sources.isEmpty) {
-                        Menu(list.source?.label ?? "选择来源") {
+                    if list.sources.count > 1 {
+                        Menu(list.title) {
                             ForEach(list.sources) { source in
-                                Button(source.label) { query = ""; session.switchVideos(source.key) }
+                                Button(source.label) { session.switchVideos(source.key) }
                             }
                         }.frame(maxWidth: 360)
                     } else { Text(list.title).lineLimit(1) }
@@ -78,7 +115,6 @@ struct VideosView: View {
                     Text("分集不明确时请在卡片上确认。取消勾选可逐条选档。").foregroundColor(.secondary)
                 }
                 HStack {
-                    if list.source == nil && list.sources.isEmpty && !list.loading { Button("重新读取") { session.readVideos() } }
                     Button("清空全部选择", action: session.clearSelection).disabled(list.selected.isEmpty)
                     Spacer()
                     Button(download ? "加入解析并下载 \(count) 项" : "仅加入解析 \(count) 项") {
@@ -89,6 +125,7 @@ struct VideosView: View {
                               || session.videoBatch?.canResume == true || (download && session.savingSettings))
                 }
             }
+            .onChange(of: list.source?.key) { _ in query = ""; cursor = nil }
             .buttonStyle(.automatic)
             .padding(.horizontal, 24).padding(.vertical, 10)
         }

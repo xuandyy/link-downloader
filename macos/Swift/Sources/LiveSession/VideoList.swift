@@ -68,6 +68,25 @@ struct ListRead {
     var entries: [VideoEntry] = []
 }
 
+private struct ListDiagnostics: Decodable {
+    let stage: String?
+    let httpStatus, siteCode: Int?
+
+    var suffix: String {
+        let labels = ["account": "账号验证", "folders": "创建的收藏夹", "collected": "收藏的合集和收藏夹",
+                      "later": "稍后再看", "posts": "投稿视频", "archives": "合集和系列",
+                      "favorites": "收藏夹视频", "short": "短链接"]
+        var details: [String] = []
+        if let stage, let label = labels[stage] { details.append(label) }
+        if let httpStatus, (100...599).contains(httpStatus) { details.append("HTTP \(httpStatus)") }
+        if let siteCode, [-101, -105, -111, -351, -352, -353, -403, -404, -412, -509, -400,
+                          401, 403, 412, 429, 11010, 53013].contains(siteCode) {
+            details.append("站点码 \(siteCode)")
+        }
+        return details.isEmpty ? "" : "（" + details.joined(separator: " · ") + "）"
+    }
+}
+
 extension WindowSession {
     func route(_ url: String, kind: String) {
         if !supportsLists, let address = URL(string: url), let host = address.host,
@@ -181,10 +200,13 @@ extension WindowSession {
         }
         guard let read = listRead else { return }
         listRead = nil
+        // Optional diagnostics must never prevent handling an expired grant.
+        let diagnostics = page.code == nil ? nil : try? JSONDecoder().decode(ListDiagnostics.self, from: data)
+        let detail = diagnostics?.suffix ?? ""
         if read.short {
             parsing = false
             if let url = page.url { route(url, kind: page.kind ?? "") }
-            else { notice = "短链接无法打开，请粘贴原地址。" }
+            else { notice = "短链接无法打开，请粘贴原地址。" + detail }
             return
         }
         videoList?.loading = false
@@ -192,13 +214,17 @@ extension WindowSession {
             switch page.code {
             case "list_missing": videoList?.message = "列表不存在或已删除。"
             case "site_restricted": videoList?.message = "B 站限制访问，已停止读取。"
+            case "access_denied" where diagnostics?.siteCode == -101:
+                videoList?.message = "此请求需要登录。请在「网站账号」中登录 B 站，勾选「使用登录」后重新解析。"
             case "access_denied": videoList?.message = "没有权限查看此列表。"
             case "access_expired":
                 releaseVideos()
-                notice = "B 站登录已失效，请在「网站账号」中重新登录。"
+                notice = "B 站登录已失效，请在「网站账号」中重新登录。" + detail
+                return
             case "network_failed", "proxy_failed", "proxy_unsupported": videoList?.message = advice(page.code ?? "")
             default: videoList?.message = "读取失败，请检查网络后重试。"
             }
+            videoList?.message += detail
             return
         }
         _ = request("confirmList", ["request": read.id])

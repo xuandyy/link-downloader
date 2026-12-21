@@ -240,6 +240,25 @@ extension WindowIntegrationTests {
     }
 
     @MainActor
+    func testListFailureIgnoresUnknownDiagnosticsAndStillRetiresExpiredAccess() throws {
+        let session = WindowSession(root: work, downloadsFolder: work)
+        session.videoList = VideoList(url: "mine")
+        func fail(_ fields: [String: Any]) throws {
+            session.listRead = ListRead(id: 1, short: false, all: false)
+            session.videoList?.loading = true
+            try session.receiveList(JSONSerialization.data(withJSONObject: fields))
+        }
+        try fail(["event": "list_end", "code": "access_denied", "stage": "account", "siteCode": -101])
+        XCTAssertTrue(session.videoList?.message.contains("登录") == true)
+        XCTAssertTrue(session.videoList?.message.contains("-101") == true)
+        try fail(["event": "list_end", "code": "site_restricted", "stage": "secret", "httpStatus": 999, "siteCode": 123456])
+        XCTAssertEqual(session.videoList?.message, "B 站限制访问，已停止读取。")
+        try fail(["event": "list_end", "code": "access_expired", "stage": "account", "siteCode": "malformed"])
+        XCTAssertNil(session.videoList)
+        XCTAssertTrue(session.notice.contains("登录已失效"))
+    }
+
+    @MainActor
     func testPersonalFolderGrantAndSelectionRetireWhenLocked() async throws {
         try await personalList(swapDuringRedirect: false)
     }
@@ -271,16 +290,33 @@ extension WindowIntegrationTests {
         let revision = try XCTUnwrap(grant?.version)
         XCTAssertFalse(FileManager.default.fileExists(atPath: work.appendingPathComponent("bili.trace").path))
         session.discardVideoParse()
+        let restriction = work.appendingPathComponent("restrict-folders")
+        if !swapDuringRedirect { try Data().write(to: restriction) }
         session.openMyVideos()
         try await waitFor { !session.parsing && session.videoList?.loading != true }
+        if !swapDuringRedirect {
+            XCTAssertEqual(session.videoList?.message, "B 站限制访问，已停止读取。（创建的收藏夹 · HTTP 200 · 站点码 -352）")
+            try FileManager.default.removeItem(at: restriction)
+            session.readVideos()
+            try await waitFor { session.videoList?.loading == false }
+        }
         let list = try XCTUnwrap(session.videoList, session.notice)
         XCTAssertEqual(Set(list.sources.map(\.key)), ["fav:123", "fav:91", "season:42:7", "fav:300", "watchlater"])
         XCTAssertEqual(list.revision, revision)
+        XCTAssertNil(list.source)
+        XCTAssertFalse(try biliRequests().contains("favorites"))
         session.switchVideos("fav:123")
         try await waitFor { session.videoList?.loading == false }
         let entries = try XCTUnwrap(session.videoList?.entries)
         let choice = try XCTUnwrap(entries.last)
         session.toggleVideo(choice)
+        if !swapDuringRedirect {
+            session.switchVideos("fav:91")
+            try await waitFor { session.videoList?.loading == false }
+            XCTAssertEqual(session.videoList?.message, "B 站限制访问，已停止读取。（收藏夹视频 · HTTP 412）")
+            XCTAssertEqual(session.videoList?.source?.key, "fav:123")
+            XCTAssertEqual(session.videoList?.orderedSelection, [choice])
+        }
         session.joinVideos(download: false)
         try await waitFor { session.videoBatch?.running == false }
         XCTAssertEqual(session.cards.map(\.source), [choice.url])

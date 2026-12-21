@@ -40,6 +40,8 @@ def install(work, *, personal=False):
         if personal and site:
             trace('authorized')
             if url.path == '/x/v3/fav/folder/created/list-all' and query.get('up_mid') == ['42']:
+                if (work / 'restrict-folders').exists():
+                    return 200, {'Content-Type': 'application/json'}, b'{"code":-352,"message":"private detail"}'
                 return payload(dict(list=[dict(id=123, title='私人示例', attr=1), dict(id=91, title='公开示例')]))
             if url.path == '/x/v3/fav/folder/collected/list':
                 rows = [dict(type=21, mid=42, id=7, title='专题'), dict(type=11, id=300, title='他人收藏')]
@@ -48,6 +50,9 @@ def install(work, *, personal=False):
                 return payload(dict(list=[], count=0))
         if url.hostname == 'api.bilibili.com' and url.path == '/x/v3/fav/resource/list':
             if query.get('media_id') == ['91']:
+                if personal:
+                    trace('favorites')
+                    return 412, {}, b'<html>private detail</html>'
                 rows = [dict(type=2, bvid='BV1' + n * 9, title='同名' if n != '7' else '多分集') for n in '567']
                 return payload(dict(info=dict(title='批次', media_count=3), medias=rows, has_more=False))
             if query.get('media_id') == ['300']:
