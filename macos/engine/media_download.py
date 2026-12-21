@@ -1,7 +1,6 @@
 """Translate upstream task ownership and worker completion to protocol events."""
 from contextlib import ExitStack
 import copy
-import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -21,15 +20,6 @@ from macos.engine.media_selection import (
 )
 from macos.engine.media_storage import Storage, publication
 from macos.engine.media_validation import failure_detail, validate_media
-
-
-def _digest(fd):
-    h = hashlib.sha256()
-    offset = 0
-    while data := os.pread(fd, 1024 * 1024, offset):
-        h.update(data)
-        offset += len(data)
-    return h.digest()
 
 
 def _tracks(task):
@@ -99,14 +89,15 @@ class _OwnedFiles(TaskFiles):
             raise
 
     def record(self, path, digest):
+        self.storage.seal(path)
         self.digests[str(path)] = digest
 
     def move_part(self, source, target):
         try:
-            actual = self.storage.transfer(source, target)
-            if self.digests.get(str(source)) != actual:
-                raise MediaError('content_changed')
-            self.record(target, actual)
+            if str(source) not in self.digests:
+                raise MediaError('ownership_changed')
+            self.storage.transfer(source, target)
+            self.digests[str(target)] = self.digests.pop(str(source))
         except MediaError as exc:
             self.failure = exc.code
             raise
@@ -128,8 +119,7 @@ class _OwnedFiles(TaskFiles):
         parts = [dict(key=media_workspace.part_key(Path(path).name),
                       digest=self.digests[str(path)].hex()) for path in inputs]
         self.local = dict(local=True, parts=parts, ext=Path(target).suffix, maps=maps,
-                          duration=media_fragments.duration(task), summary=media_fragments.summary(task),
-                          missing=getattr(task, 'missing_by_track', {}))
+                          duration=media_fragments.duration(task), summary=media_fragments.summary(task))
 
     def reprocess(self, task, notify):
         import re
@@ -139,7 +129,6 @@ class _OwnedFiles(TaskFiles):
                 or any(not re.fullmatch(r'-map|[01]:[va]:0[?]?', arg) for arg in recipe['maps'])):
             raise MediaError('restart_required')
         inputs = []
-        task.missing_by_track = recipe['missing']
         task.saved_summary = recipe['summary']
         task.manifest_duration = recipe['duration']
         for part in recipe['parts']:
@@ -148,7 +137,7 @@ class _OwnedFiles(TaskFiles):
             path = self.storage.folder / (uuid4().hex + recipe['ext'])
             with media_workspace.copy_part(self.storage.folder.parent.parent, self.previous,
                                            part['key'], self.storage, path, hashed=True) as stream:
-                digest = _digest(stream.fileno())
+                digest = media_transfer.digest(stream.fileno())
                 if digest.hex() != part['digest']:
                     raise MediaError('restart_required')
                 self.record(path, digest)
@@ -174,8 +163,6 @@ class _OwnedFiles(TaskFiles):
             args = [TOOLS / 'ffmpeg', '-nostdin', '-v', 'error']
             for path in inputs:
                 fd = own(self.storage.open(path))
-                if _digest(fd) != self.digests[str(path)]:
-                    raise MediaError('content_changed')
                 args.extend(['-protocol_whitelist', 'fd', '-fd', str(fd), '-i', 'fd:'])
                 handles.append(fd)
             self.remember_local(task, inputs, target, maps)
@@ -196,10 +183,8 @@ class _OwnedFiles(TaskFiles):
                     task.media_process = None
             for path, fd in zip(inputs, handles):
                 self.storage.check(path, fd)
-                if _digest(fd) != self.digests[str(path)]:
-                    raise MediaError('content_changed')
             self.storage.check(target, output)
-            self.record(target, _digest(output))
+            self.record(target, media_transfer.digest(output))
 
     def publish(self, task, original, notify=None):
         path = Path(task.filepath)
@@ -207,20 +192,13 @@ class _OwnedFiles(TaskFiles):
         subtitles = []
 
         def validate(fd):
-            def report(fraction):
-                task.post, task.post_eta = fraction, None
-                if notify:
-                    notify(task)
-
             task.verifying = True
             task.post, task.post_eta = None, None
             if notify:
                 notify(task)
             validate_media(fd, container=path.suffix[1:], tracks=tracks,
-                           progress=report if self.extended else None,
-                           sha256=self.digests[str(source)].hex(),
                            duration=media_fragments.duration(task) or None,
-                           missing_seconds=getattr(task, 'missing_by_track', {}), cancelled=lambda: bool(task._stop))
+                           cancelled=lambda: bool(task._stop))
             if task._stop:
                 raise core.yt().DownloadCancelled()
             if task.jobs and task.job.get('subtitles'):
@@ -229,7 +207,8 @@ class _OwnedFiles(TaskFiles):
                     raise core.yt().DownloadCancelled()
             if self.extended:
                 task.saving = True
-                report(None)
+                if notify:
+                    notify(task)
 
         try:
             source = path
@@ -249,7 +228,8 @@ class _OwnedFiles(TaskFiles):
                 task.jobs.intent(task.job, intent)
 
             name = task.basename + path.suffix if task.basename else path.name
-            result = self.storage.publish(source, name, validate, prepare if task.jobs else None)
+            result = self.storage.publish(source, name, validate, prepare if task.jobs else None,
+                                          digest=self.digests[str(source)])
             task.filepath = task._expected_name = str(result)
             self.storage.confirm()
             self.cleanup()

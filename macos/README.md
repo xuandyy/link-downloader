@@ -2,6 +2,8 @@
 
 ## 当前交接
 
+**维护者要求关机暂停。** 当前仅在本地 `codex/macos-lightweight` 保存开发中间态，长期分支仍为 `2a45a9c`。沿用本维护批次授权，待维护者恢复后由领队继续。已更新规范、接入共享下载、简化同卷交付与轻量探测。存储、核验、分片各自定向通过，组合回归未完成。优先复查 `LibraryTest.test_direct_resume_requests_only_missing_bytes` 的并发暂停时序。两种模式原有的进度门控在接回原作者节流后不稳定，调整后串行通过，并行有时只保存一个区间。保留缺口与字节核对，检查动态分段及拒绝时停止。日志在本机 `build/macos/lighter-MWvuJb/`。重新编译 CLI 后复测，重启独审、全量和隔离实包验收，通过后再合入推送个人分支。不换日用包、不转段。
+
 - **本机日用包**　从 Finder 打开仓库的 `build/macos/链接解析下载器.app`。保留版本 `41dfded`，仅供本机使用。更新源码不会自动换包。当前原作者基线为 v2.9.2（`3347acc`）。
 - **维护进度**　上一轮源码 `1ae6e53` 已在隔离应用验证公开样本。当前由领队按[维护者最新决定](../AGENTS.md)整理下载、交付和核验，保留原生窗口、独立引擎、任务库与专用口令。完成后停下，下一批由维护者启动。不自动换包、同步上游、发布或进入[网盘阶段](ROADMAP.md)。
 - **B 站列表**　[公开收藏夹](https://github.com/xuandyy/link-downloader/issues/87#issuecomment-7916240455)已验证到成品，[本人收藏夹](https://github.com/xuandyy/link-downloader/issues/92#issuecomment-7916361667)已由维护者确认目录和条目。主页匿名账号检查返回 `-101`，登录后投稿请求返回 HTTP 412。领队待访问条件变化再补验 [#88](https://github.com/xuandyy/link-downloader/issues/88) 和 [#93](https://github.com/xuandyy/link-downloader/issues/93)，无需本人反复尝试。X 待 M2 实站复验。

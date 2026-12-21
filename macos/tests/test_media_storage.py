@@ -1,6 +1,6 @@
 """Verify actual disk state while changing names at the operation boundary."""
 import errno
-import mmap
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -31,19 +31,16 @@ class StorageTest(unittest.TestCase):
         self.assertTrue(self.link.samefile(self.foreign))
         self.assertEqual(self.link.stat().st_nlink, 2)
 
-    def test_cleanup_last_replacement(self):
-        unlink = os.unlink
-        attempts = []
-        def race(name, *, dir_fd):
-            attempts.append(name)
-            with self.assertRaises(PermissionError):
-                os.replace(self.foreign, name, dst_dir_fd=dir_fd)
-            unlink(name, dir_fd=dir_fd)
-        with patch.object(os, 'unlink', race):
-            self.assertTrue(self.store.cleanup())
-        self.assertEqual(attempts, [self.part.name])
-        self.verify_neighbor()
-        self.assertFalse(self.store.folder.exists())
+    def test_transfer_releases_old_name(self):
+        target = self.part.with_suffix('')
+        before = self.part.stat()
+        self.store.transfer(self.part, target)
+        self.assertTrue(os.path.samestat(before, target.stat()))
+        self.assertFalse(self.part.exists())
+        self.part.write_bytes(b'personal')
+        self.assertFalse(self.store.cleanup())
+        self.assertFalse(target.exists())
+        self.assertEqual(self.part.read_bytes(), b'personal')
 
     def test_replacement_before_cleanup(self):
         self.foreign.replace(self.part)
@@ -55,25 +52,27 @@ class StorageTest(unittest.TestCase):
     def test_first_publication(self):
         old = self.out / 'file.mp4'
         old.write_bytes(b'unrelated')
-        with self.part.open('r+b') as source, mmap.mmap(source.fileno(), 0) as mapping:
-            def validate(fd):
-                self.assertEqual(os.pread(fd, 8, 0), b'original')
-                mapping[:] = b'modified'
-                mapping.flush()
-            rename = media_storage._exclusive
-            observed = []
-            def publish(parent, name, dest, target):
-                with self.assertRaises(PermissionError):
-                    os.replace(self.foreign, name, dst_dir_fd=parent)
-                rename(parent, name, dest, target)
-                observed.append((self.out / target).read_bytes())
-            with patch.object(media_storage, '_exclusive', publish):
-                result = self.store.publish(self.part, 'file.mp4', validate)
-        self.assertEqual(observed, [b'original'])
+        before = self.part.stat()
+        result = self.store.publish(self.part, 'file.mp4', lambda fd: None)
+        self.assertTrue(os.path.samestat(before, result.stat()))
+        self.assertFalse(self.part.exists())
+        self.assertEqual(self.store.published_digest, hashlib.sha256(b'original').digest())
         self.assertEqual(old.read_bytes(), b'unrelated')
         self.assertEqual(result.read_bytes(), b'original')
         self.verify_neighbor()
         self.assertTrue(self.store.cleanup())
+
+    def test_collision_after_preparing_intent(self):
+        intents = []
+        def prepare(name, fd, digest):
+            intents.append(name)
+            if len(intents) == 1:
+                (self.out / name).write_bytes(b'personal')
+        target = self.store.publish(self.part, 'file.mp4', lambda fd: None, prepare)
+        self.assertEqual(intents, ['file.mp4', 'file (2).mp4'])
+        self.assertEqual(target.name, intents[-1])
+        self.assertEqual(target.read_bytes(), b'original')
+        self.assertEqual((self.out / 'file.mp4').read_bytes(), b'personal')
 
     def test_directory_changed_after_commit(self):
         rename = media_storage._exclusive
@@ -87,7 +86,7 @@ class StorageTest(unittest.TestCase):
                 self.store.publish(self.part, 'file.mp4', lambda fd: None)
         self.assertEqual(list(self.out.iterdir()), [])
         self.assertEqual((moved / 'file.mp4').read_bytes(), b'original')
-        self.assertTrue(self.part.exists())
+        self.assertFalse(self.part.exists())
 
     def test_cross_device_init(self):
         fstat = os.fstat
@@ -152,54 +151,49 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(self.part.read_bytes(), b'original')
         self.assertTrue(target.samefile(self.link))
 
-    def test_unrelated_root(self):
+    def test_private_root_keeps_unrelated_files(self):
+        from contextlib import closing
+        neighbor = self.store.folder.parent / 'neighbor'
+        neighbor.write_bytes(b'original')
+        with closing(media_storage.Storage(self.out, self.root)) as store:
+            self.assertTrue(store.cleanup())
+        self.assertEqual(neighbor.read_bytes(), b'original')
+        self.assertTrue(self.part.exists())
+
+    def test_reject_non_private_or_redirected_root(self):
         other = self.root / 'scratch'
         other.mkdir()
         occupied = other / '.vd-media'
-        occupied.mkdir(mode=0o700)
+        occupied.mkdir()
+        occupied.chmod(0o755)
         with self.assertRaisesRegex(MediaError, 'unsafe_destination'):
             media_storage.Storage(self.out, other)
-        self.assertEqual(list(occupied.iterdir()), [])
-
-    def test_interrupted_cleanup_root_reopens(self):
-        # A killed client cannot run the ACL restoration in its finally.
-        import subprocess
-        import sys
-        subprocess.run([sys.executable, '-B', '-c', '''
-import os, sys
-from macos.engine import media_storage as st
-fd = os.open(sys.argv[1], st._DIRECTORY)
-with st._freeze(fd):
-    os._exit(0)
-''', self.store.folder.parent], check=True, timeout=5)
-        try:
-            from contextlib import closing
-            with closing(media_storage.Storage(self.out, self.root)) as new:
-                self.assertTrue(new.cleanup())
-            self.assertEqual(self.part.read_bytes(), b'original')
-        finally:
-            with media_storage._acl(media_storage._lib.acl_from_text(media_storage._MARK)) as marker:
-                media_storage._result(media_storage._lib.acl_set_fd(self.store.root, marker))
+        occupied.rmdir()
+        occupied.symlink_to(self.store.folder.parent)
+        with self.assertRaisesRegex(MediaError, 'unsafe_destination'):
+            media_storage.Storage(self.out, other)
+        self.assertTrue(self.part.exists())
 
     def test_same_inode_edit_before_confirmation(self):
-        chmod = os.fchmod
-        result = self.out / 'file.mp4'
-        original_time = []
-        def edit(fd, mode):
-            chmod(fd, mode)
-            self.assertTrue(os.path.samestat(os.fstat(fd), result.stat()))
-            original_time.append(result.stat().st_mtime_ns)
-            result.write_bytes(b'modified')
-            os.utime(result, ns=(original_time[0], original_time[0]))
-        with patch.object(os, 'fchmod', edit):
-            with self.assertRaisesRegex(MediaError, 'unknown_outcome'):
-                self.store.publish(self.part, result.name, lambda fd: None)
-                self.store.confirm()
-        self.assertEqual(self.part.read_bytes(), b'original')
-        self.assertEqual(result.read_bytes(), b'modified')
-        with self.assertRaisesRegex(MediaError, 'unknown_outcome'):
-            self.store.publish(self.part, result.name, lambda fd: None)
-        self.assertEqual(list(self.out.iterdir()), [result])
+        def edit(fd):
+            self.part.write_bytes(b'edited during validation')
+        with self.assertRaisesRegex(MediaError, 'ownership_changed'):
+            self.store.publish(self.part, 'file.mp4', edit)
+        self.assertFalse(self.store.cleanup())
+        self.assertEqual(self.part.read_bytes(), b'edited during validation')
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_replacement_after_validation_preserves_both_files(self):
+        moved = self.root / 'moved'
+        def prepare(*args):
+            self.part.rename(moved)
+            self.foreign.replace(self.part)
+        with self.assertRaisesRegex(MediaError, 'ownership_changed'):
+            self.store.publish(self.part, 'file.mp4', lambda fd: None, prepare)
+        self.assertFalse(self.store.cleanup())
+        self.assertEqual(moved.read_bytes(), b'original')
+        self.assertTrue(self.part.samefile(self.link))
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_validation_only_inherits_read_access(self):
         import fcntl
@@ -210,7 +204,7 @@ with st._freeze(fd):
         self.assertTrue(self.store.cleanup())
 
     def test_no_space_before_publication(self):
-        with patch.object(media_storage, '_copy', side_effect=OSError(errno.ENOSPC, 'no space')):
+        with patch.object(media_storage, '_exclusive', side_effect=OSError(errno.ENOSPC, 'no space')):
             with self.assertRaisesRegex(MediaError, 'insufficient_space'):
                 self.store.publish(self.part, 'file.mp4', lambda fd: None)
         self.assertEqual(list(self.out.iterdir()), [])

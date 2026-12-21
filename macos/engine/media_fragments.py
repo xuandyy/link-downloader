@@ -1,9 +1,8 @@
 """VOD fragments stay in a bounded read window. Only the owner writes the stream."""
-from collections import Counter, deque
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import math
-import re
 import time
 
 from app import fastdl, fragfix
@@ -54,16 +53,15 @@ def _read(fd, info, fragment, entities):
                 if response.status != (206 if span else 200):
                     raise MediaError('invalid_response')
                 length = download_length(response.headers, fd.params['mac_vod'].network, 'invalid_fragment')
-                data = response.read()
-                if not data or (length is not None and len(data) != length) or fastdl.is_page(data):
-                    raise MediaError('invalid_fragment')
                 if span:
-                    if len(data) != end - start:
-                        raise MediaError('short_range')
-                    # Concurrent first ranges can arrive in either order.
                     identity = range_identity(response, start, end)
                     if entities.setdefault(fragment['url'], identity) != identity:
                         raise MediaError('entity_changed')
+                data = response.read()
+                if not data or (length is not None and len(data) != length) or fastdl.is_page(data):
+                    raise MediaError('invalid_fragment')
+                if span and len(data) != end - start:
+                    raise MediaError('short_range')
                 return data, headers
         except HTTPError as exc:
             exc.close()
@@ -81,29 +79,19 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
     task = fd.params['mac_vod']
     stream = info.get('format_id') or ctx['filename']
     total = ctx.get('total_frags')
-    durations = []
-    if 'mac_hls_init' in info:
-        init = info['mac_hls_init']
-        durations = info['mac_hls_durations']
-        if info['mac_duration']:
-            task.manifest_duration = max(getattr(task, 'manifest_duration', 0), info['mac_duration'])
-        # yt-dlp counts media URIs only and can omit ads. Never use the
-        # original indices as a gap allowance after filtering.
-        can_skip = bool(durations) and not ctx.get('ad_frags') and len(durations) == total
+    # yt-dlp counts DASH initialization in total_frags, but HLS counts only media.
+    if 'mac_hls_duration' in info:
+        init = int(len(fragments) == total + 1)
+        seconds = info['mac_hls_duration']
     else:
-        # DASH counts the initialization object in total_frags. If it is
-        # ambiguous never let the second object count as a skippable segment.
         parts = info.get('fragments')
-        init = int(bool(isinstance(parts, list) and parts and not parts[0].get('duration')))
+        parts = parts if isinstance(parts, list) else []
+        init = int(bool(parts and not parts[0].get('duration')))
         if total:
             total -= init
-            if isinstance(parts, list):
-                lengths = [part.get('duration') for part in parts[init:]]
-                if lengths and all(isinstance(n, (int, float)) and math.isfinite(n) and n > 0
-                                   for n in lengths):
-                    durations = lengths
-                    task.manifest_duration = max(getattr(task, 'manifest_duration', 0), sum(lengths))
-        can_skip = bool(total)
+        seconds = sum(p['duration'] for p in parts if isinstance(p.get('duration'), (int, float)))
+    if 0 < seconds < math.inf:
+        task.manifest_duration = max(getattr(task, 'manifest_duration', 0), seconds)
     state = task._frag
     state.seen(stream, total)
     decrypt = fd.decrypter(info)
@@ -112,7 +100,6 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
     pending = deque()
     digest = hashlib.sha256()
     written = 0
-    previous = None
     expected = 0
     with ctx['dest_stream'] as out, ThreadPoolExecutor(max_workers=workers) as pool:
         it = iter(fragments)
@@ -131,23 +118,15 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
             index = expected - init
             key = (stream, index)
             if data is None:
-                if not previous or not can_skip or not 1 < index < total:
+                if not total or ctx.get('ad_frags'):
                     raise MediaError('required_fragment')
-                # A current, reachable neighbour distinguishes a local gap from
-                # a dead playlist. Never send the manager into a reparse loop.
-                if fragfix.probe(fd.ydl, *previous) != 'ok':
+                # Recheck the last successful segment, not just the connection.
+                if state.net(stream, lambda *last: fragfix.probe(fd.ydl, *last)) != 'ok':
                     raise MediaError('fragment_disconnected')
+                # _read has already exhausted both upstream retry budgets.
                 state.known[key] = 'gone'
                 if state.failed(key, 'ok', 'gone') != 'skip':
-                    raise MediaError('too_many_fragments')
-                # Keep the actual allowance local to the affected track.
-                # The user-facing estimate uses the maximum ratio across streams.
-                length = durations[index-1] if durations else duration(task) / total
-                if not hasattr(task, 'missing_by_track'):
-                    task.missing_by_track = Counter()
-                for kind in ('video', 'audio'):
-                    if info.get(kind[0] + 'codec') != 'none':
-                        task.missing_by_track[kind] += length
+                    raise MediaError('required_fragment')
                 continue
             data = decrypt(fragment, data)
             if pack_func:
@@ -156,8 +135,7 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
                 raise MediaError('short_write')
             digest.update(data)
             written += len(data)
-            previous = fragment['url'], headers
-            state.done(key, *previous)
+            state.done(key, fragment['url'], headers)
             fd._hook_progress(dict(status='downloading', filename=ctx['filename'],
                                     downloaded_bytes=written, fragment_index=expected,
                                     total_bytes_estimate=(written * (total + init) // expected if total else 0),
@@ -191,47 +169,20 @@ def _multiple(fd, *streams, **kwargs):
             ctx['dest_stream'].close()
 
 
-def _hls_timing(text, info):
-    # Each media URI needs its own EXTINF, even when tags such as
-    # EXT-X-BYTERANGE intervene. EXT-X-MAP has no media duration.
-    durations = []
-    media = 0
-    aligned = True
-    init = end = False
-    for line in map(str.strip, text.splitlines()):
-        if line.startswith('#EXTINF:'):
-            value = line.removeprefix('#EXTINF:').partition(',')[0]
-            seconds = float(value) if re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', value) else 0
-            if 0 < seconds < math.inf:
-                durations.append(seconds)
-            else:
-                aligned = False
-        elif line.startswith('#EXT-X-MAP:'):
-            init = True
-        elif line == '#EXT-X-ENDLIST':
-            end = True
-        elif line and not line.startswith('#'):
-            media += 1
-            if media != len(durations):
-                aligned = False
-    total = sum(durations)
-    if not math.isfinite(total):
-        aligned = False
-        total = 0
-    info['mac_hls_init'] = int(init)
-    info['mac_duration'] = total
-    info['mac_hls_durations'] = durations if end and aligned and media == len(durations) else []
-
-
 def install():
     from yt_dlp.downloader.external import FFmpegFD
     from yt_dlp.downloader.fragment import FragmentFD
     from yt_dlp.downloader.hls import HlsFD
+    from yt_dlp.extractor.common import InfoExtractor
 
     can_download = HlsFD.can_download
 
     def manifest(text, info, *args, **kwargs):
-        _hls_timing(text, info)
+        # Whole seconds suffice for the gap estimate and the optional tail probe.
+        try:
+            info['mac_hls_duration'] = InfoExtractor()._parse_m3u8_vod_duration(text, info.get('id')) or 0
+        except (ValueError, OverflowError):
+            info['mac_hls_duration'] = 0
         return can_download(text, info, *args, **kwargs)
 
     def external(fd, filename, info):

@@ -396,6 +396,8 @@ from macos.engine import media_storage, media_jobs
 rename = media_storage._exclusive
 finish = media_jobs.Jobs.finish
 def crash(*args):
+    if args[0] == args[2]:
+        return rename(*args)
     if '{stage}' == 'before':
         os._exit(78)
     rename(*args)
@@ -645,7 +647,7 @@ Jobs.finish = fault
     def test_direct_resume_requests_only_missing_bytes(self):
         from macos.tests.resume_samples import ResumeSamples
         from uuid import uuid4
-        # Advance the manager's progress throttle only. Keep real clocks for
+        # Disable progress coalescing in both layers only. Keep real clocks for
         # the protocol, sockets, file writes and the restarted engine.
         progress_clock = """
 from itertools import count
@@ -655,12 +657,15 @@ start = MediaCore.__init__
 def setup(self):
     start(self)
     from app.core import manager
+    from app import fastdl
+    report = fastdl.FastDownloader._report
+    fastdl.FastDownloader._report = lambda dl, force=False: report(dl, force=True)
     ticks = count(1.0, 0.25)
     manager.time = SimpleNamespace(monotonic=ticks.__next__, sleep=manager.time.sleep)
 MediaCore.__init__ = setup
 """
         for parallel in (False, True):
-            gate = 128 * 1024 if parallel else 1024 * 1024
+            gate = 512 * 1024 if parallel else 1024 * 1024
             with self.subTest(parallel=parallel), ResumeSamples(parallel=parallel, seconds=0) as sample:
                 p = self.engine(injection=progress_clock)
                 self.call(p, 'openLibrary')

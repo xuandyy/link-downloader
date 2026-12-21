@@ -55,7 +55,7 @@ def snapshot(storage):
 
 
 class _SavedStorage(Storage):
-    """Reopen only registered objects. Retain Storage's last check under its ACL."""
+    """Reopen only registered objects. Check identity before cleanup."""
 
     def __init__(self, root, manifest, stack):
         name = manifest['folder']
@@ -137,7 +137,7 @@ def copy_part(root, manifest, name, storage, tmp, *, hashed=False):
             src = stack.enter_context(os.fdopen(old.open(path), 'rb'))
             with ExitStack() as output:
                 stream = output.enter_context(os.fdopen(storage.create(tmp), 'w+b'))
-                _copy(src.fileno(), stream.fileno(), checksum=False)
+                _copy(src.fileno(), stream.fileno())
                 old.check(path, src.fileno())
                 storage.check(tmp, stream.fileno())
                 output.pop_all()

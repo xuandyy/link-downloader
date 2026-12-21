@@ -21,11 +21,13 @@ class LengthTest(unittest.TestCase):
                 media_transfer.install(current)
                 fd.params = {}
                 current.task.files.failure = current.task.network.failure = None
-                current.task.files.open_part.return_value = self.enterContext(tempfile.TemporaryFile())
+                current.task._stop = None
+                out = self.enterContext(tempfile.NamedTemporaryFile())
+                fd.temp_name.return_value = out.name
+                current.task.files.open_part.return_value = out
                 first, second = MagicMock(), MagicMock()
                 fd.ydl.urlopen.side_effect = [first, second]
                 first = first.__enter__.return_value
-                second = second.__enter__.return_value
                 first.status, second.status = 200, 206
                 first.url = second.url = 'http://127.0.0.1/clip'
                 first.headers = {'ETag': '"a"', 'Content-Length': 'bad' if initial else '2'}

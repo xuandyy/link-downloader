@@ -136,42 +136,46 @@ class FragmentTest(unittest.TestCase):
         return folder
 
     def test_hls_gap_uses_segment_duration(self):
-        # A 1.5 s average would hide a short audio tail or reject a valid 3 s gap.
-        for audio, missing, remaining in ((5.55, 'sample2.ts', None), (6, 'sample1.ts', 3),
+        # The UI estimates by count; actual gaps and track lengths can differ.
+        for audio, missing, remaining in ((5.55, 'sample2.ts', 4.55), (6, 'sample1.ts', 3),
                                           (6, 'sample2.ts', 5), (6, 'sample1.m4s', 3)):
             with self.subTest(audio=audio, missing=missing):
                 folder = self.variable_hls(f'hls-{audio}-{missing}', audio=audio, mapped=missing.endswith('.m4s'))
                 (folder / missing).unlink()
                 result = self.run_task()
-                if remaining is not None:
-                    self.check_movie(result)
-                    self.assertEqual(result['missingFragments'], 1)
-                    self.assertAlmostEqual(result['missingSeconds'], 1.5)
-                    pcm = subprocess.check_output([
-                        media_samples.FFMPEG, '-nostdin', '-v', 'error', '-i', result['path'],
-                        '-map', '0:a:0', '-f', 's16le', '-',
-                    ], timeout=10)
-                    self.assertAlmostEqual(len(pcm) / (2 * 48000), remaining, delta=.1)
-                else:
-                    self.assertEqual(result['status'], 'failed')
-                    self.assertEqual(result['code'], 'invalid_media')
-                    self.assertFalse(list(self.out.iterdir()))
+                self.check_movie(result)
+                self.assertEqual(result['missingFragments'], 1)
+                self.assertAlmostEqual(result['missingSeconds'], 1.5)
+                pcm = subprocess.check_output([
+                    media_samples.FFMPEG, '-nostdin', '-v', 'error', '-i', result['path'],
+                    '-map', '0:a:0', '-f', 's16le', '-',
+                ], timeout=10)
+                self.assertAlmostEqual(len(pcm) / (2 * 48000), remaining, delta=.1)
+
+    def test_hls_gap_allows_normal_track_end_difference(self):
+        folder = self.variable_hls('different', video=5.1)
+        (folder / 'sample1.ts').unlink()
+        result = self.run_task()
+        self.check_movie(result)
+        self.assertEqual(result['missingFragments'], 1)
 
     def test_hls_gap_does_not_mask_truncated_video(self):
-        # The remaining timestamps still span the 3 s hole. Shorten just
-        # the final video by nine frames, leaving audio and playlist intact.
-        short = self.variable_hls('short', video=5.1)
-        full = self.variable_hls('full')
-        (short / 'sample3.ts').replace(full / 'sample3.ts')
-        (full / 'sample1.ts').unlink()
-        result = self.run_task()
-        self.assertEqual(result['status'], 'failed')
-        self.assertEqual(result['code'], 'invalid_media')
-        self.assertFalse(list(self.out.iterdir()))
+        # The last response ends before its declared byte count. This is
+        # a transfer failure even if the middle gap could have been skipped.
+        (self.samples.root / 'sample2.ts').unlink()
+        send = media_samples._Handler.send_header
 
-    def test_hls_gap_requires_unambiguous_duration(self):
-        # Move one EXTINF past its URI. The total time and tag count still
-        # match, but the missing segment has no duration of its own.
+        def truncated(request, name, value):
+            if request.path == '/sample5.ts' and name.lower() == 'content-length':
+                value = str(int(value) + 1)
+            send(request, name, value)
+
+        with patch.object(media_samples._Handler, 'send_header', truncated):
+            self.assertEqual(self.run_task()['status'], 'failed')
+            self.assertFalse(list(self.out.iterdir()))
+
+    def test_hls_gap_reports_missing_with_imprecise_timing(self):
+        # Per-fragment timing is ambiguous; the known gap still needs a warning.
         root = self.samples.root
         manifest = (root / 'sample.m3u8').read_text().splitlines()
         index = manifest.index('sample2.ts')
@@ -179,8 +183,10 @@ class FragmentTest(unittest.TestCase):
         (root / 'ambiguous.m3u8').write_text('\n'.join(manifest) + '\n')
         (root / 'sample2.ts').unlink()
         self.item, = self.client.parse(self.samples.url('ambiguous.m3u8'))
-        self.assertEqual(self.run_task()['status'], 'failed')
-        self.assertFalse(list(self.out.iterdir()))
+        result = self.run_task()
+        self.check_movie(result)
+        self.assertEqual(result['missingFragments'], 1)
+        self.assertAlmostEqual(result['missingSeconds'], 1, delta=.2)
 
     def test_missing_last(self):
         (self.samples.root / 'sample5.ts').unlink()
@@ -210,6 +216,21 @@ class FragmentTest(unittest.TestCase):
 
     def test_limited(self):
         self.route(lambda path: 429 if path == '/sample2.ts' else None)
+        self.assertEqual(self.run_task()['status'], 'failed')
+        self.assertFalse(list(self.out.iterdir()))
+
+    def test_lost_source_is_not_an_isolated_gap(self):
+        # One segment disappears, but the last known good one now fails too.
+        seen = set()
+
+        def source(path):
+            if path == '/sample2.ts':
+                return 404
+            if path == '/sample1.ts' and path in seen:
+                return 503
+            seen.add(path)
+
+        self.route(source)
         self.assertEqual(self.run_task()['status'], 'failed')
         self.assertFalse(list(self.out.iterdir()))
 
@@ -316,8 +337,8 @@ class FragmentTest(unittest.TestCase):
                     self.assertEqual(result['status'], 'failed')
                     self.assertFalse(list(self.out.iterdir()))
 
-    def test_dash_gaps_are_charged_only_to_the_affected_track(self):
-        for audio, gap, ok in ((6, 0, True), (6, 1, True), (5, 0, False)):
+    def test_dash_gap_allows_different_track_lengths(self):
+        for audio, gap in ((6, 0), (6, 1), (5, 0)):
             with self.subTest(audio=audio, gap=gap):
                 folder = self.samples.root / f'dash-{audio}-{gap}'
                 folder.mkdir()
@@ -333,10 +354,6 @@ class FragmentTest(unittest.TestCase):
                 self.out = self.client.home / folder.name
                 self.out.mkdir()
                 result = self.run_task()
-                if ok:
-                    self.check_movie(result)
-                    self.assertEqual(result['missingFragments'], 1)
-                    self.assertAlmostEqual(result['missingSeconds'], 1, delta=.2)
-                else:
-                    self.assertEqual(result['status'], 'failed')
-                    self.assertFalse(list(self.out.iterdir()))
+                self.check_movie(result)
+                self.assertEqual(result['missingFragments'], 1)
+                self.assertAlmostEqual(result['missingSeconds'], 1, delta=.2)

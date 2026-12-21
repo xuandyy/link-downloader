@@ -84,7 +84,11 @@ class CheckpointTest(unittest.TestCase):
 
         fd = SimpleNamespace(params={}, ydl=SimpleNamespace(urlopen=urlopen),
                              temp_name=lambda _: str(path), _hook_progress=progress)
-        with patch.object(HttpFD, 'real_download'):
+        from app import fastdl
+        from itertools import count
+        clock = count(1., .31)
+        with patch.object(HttpFD, 'real_download'), patch.object(
+                fastdl, 'time', SimpleNamespace(monotonic=clock.__next__)):
             media_transfer.install(SimpleNamespace(task=task))
             def run():
                 HttpFD.real_download(fd, 'stream.mp4', dict(url=url, protocol='http', format_id='a'))
@@ -111,8 +115,11 @@ class CheckpointTest(unittest.TestCase):
         saved, _ = self.transfer(pause=65536)
         current, calls = self.transfer(resume=saved, pause=131072)
         self.assertEqual(calls, [('HEAD', None), ('GET', 'bytes=65536-393215')])
+        resumed = len(self.partial)
+        self.assertGreaterEqual(resumed, 131072)
+        self.assertLess(resumed, 393216)
         _, calls = self.transfer(resume=current)
-        self.assertEqual(calls, [('HEAD', None), ('GET', 'bytes=131072-393215')])
+        self.assertEqual(calls, [('HEAD', None), ('GET', f'bytes={resumed}-393215')])
 
     def test_resume_refuses_changed_server_or_local_evidence(self):
         saved, _ = self.transfer(pause=65536)

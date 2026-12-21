@@ -1,12 +1,10 @@
 """Direct HTTP streams. Reuse only verified regions of a strong entity."""
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 import re
-import threading
 import time
 
-from app import fastfd
+from app import fastdl, fastfd
 from macos.engine.media_core import MediaError
 from macos.engine.media_requests import ambiguous_headers, download_length, range_identity, strong_tag
 from macos.engine.media_validation import failure_detail
@@ -20,53 +18,50 @@ def _fingerprint(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _verify_regions(handle, regions, *, complete):
-    """Compare readback with receipt hashes. Only complete coverage yields a file hash."""
-    whole = hashlib.sha256() if complete else None
+def digest(fd, start=0, end=None):
+    """One read for a finished file, or the saved bytes of a paused transfer."""
+    end = os.fstat(fd).st_size if end is None else end
+    checksum = hashlib.sha256()
+    while start < end:
+        data = os.pread(fd, min(end - start, 1024 * 1024), start)
+        if not data:
+            raise MediaError('short_read')
+        checksum.update(data)
+        start += len(data)
+    return checksum.digest()
+
+
+def _checkpoint(handle, total, gaps):
+    regions = []
     cursor = 0
-    for lo, end, expected in regions:
-        if lo < cursor or (complete and lo != cursor):
-            raise MediaError('range_gap')
-        # Even one connection can split into several regions on retry.
-        actual = whole if complete and len(regions) == 1 else hashlib.sha256()
-        cursor = lo
-        while cursor < end:
-            data = os.pread(handle, min(end - cursor, BLOCK), cursor)
-            if not data:
-                raise MediaError('short_read')
-            actual.update(data)
-            if whole is not None and actual is not whole:
-                whole.update(data)
-            cursor += len(data)
-        if actual.digest() != expected:
-            raise MediaError('content_changed')
-    if cursor != os.fstat(handle).st_size:
-        raise MediaError('incomplete_media')
-    if complete:
-        return whole.digest()
+    for lo, end in [*gaps, (total, total)]:
+        if lo > cursor:
+            regions.append([cursor, lo, digest(handle, cursor, lo).hex()])
+        cursor = end
+    return regions if 0 < len(regions) <= _MAX_REGIONS else None
 
 
 def _restore(handle, saved, total):
     rows = saved.get('regions')
     if not isinstance(rows, list) or not 1 <= len(rows) <= _MAX_REGIONS:
         raise MediaError('restart_required')
-    regions, missing = [], []
+    missing = []
     cursor = 0
     for row in rows:
         if not isinstance(row, list) or len(row) != 3:
             raise MediaError('restart_required')
-        lo, end, digest = row
+        lo, end, expected = row
         if (type(lo) is not int or type(end) is not int or not cursor <= lo < end <= total
-                or not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest)):
+                or not isinstance(expected, str) or digest(handle, lo, end).hex() != expected):
             raise MediaError('restart_required')
         if lo > cursor:
             missing.append((cursor, lo))
-        regions.append((lo, end, bytes.fromhex(digest)))
         cursor = end
     if cursor < total:
         missing.append((cursor, total))
-    _verify_regions(handle, regions, complete=False)
-    return regions, missing
+    if os.fstat(handle).st_size != cursor:
+        raise MediaError('restart_required')
+    return missing
 
 
 def install(current):
@@ -105,8 +100,6 @@ def install(current):
                    if k.lower() not in ('range', 'if-range', 'accept-encoding')}
         headers['Accept-Encoding'] = 'identity'
         start = time.monotonic()
-        progress_lock = threading.Lock()
-        done = 0
         tmp = fd.temp_name(filename)
         name = os.path.basename(tmp)
         persistent = (getattr(task.files, 'extended', False) is True and len(task.option.streams) == 1
@@ -119,13 +112,10 @@ def install(current):
         def request(method='GET', **extra):
             return fd.ydl.urlopen(Request(info['url'], method=method, headers={**headers, **extra}))
 
-        def report(size, status='downloading'):
-            nonlocal done
-            with progress_lock:
-                done += size
-                fd._hook_progress(dict(status=status, filename=filename, tmpfilename=tmp,
-                                       downloaded_bytes=done, total_bytes=total,
-                                       elapsed=time.monotonic() - start), info)
+        def report(done, total, speed, status='downloading'):
+            fd._hook_progress(dict(status=status, filename=filename, tmpfilename=tmp,
+                                   downloaded_bytes=done, total_bytes=total, speed=speed,
+                                   elapsed=time.monotonic() - start), info)
 
         # On resume, never issue a speculative full GET. Obtain the strong tag
         # via HEAD so neither it nor signed URLs need to survive application exit.
@@ -148,85 +138,69 @@ def install(current):
             parallel = (resumable and first.url == info['url']
                         and first.headers.get('Accept-Ranges') == 'bytes'
                         and total >= 1024 * 1024 and connections > 1)
-            regions = []
-
-            def check_owner():
-                task.files.verify_part(tmp, handle)
-
-            def receive(response, lo, hi, *, initial=False):
-                digest = hashlib.sha256()
-                pos = lo
+            def open_range(url, headers):
+                # The engine authorizes every hop. Never follow a backup URL
+                # without verifying that it still represents the selected bytes.
+                response = request(**headers, **{'If-Range': tag})
                 try:
-                    while not hi or pos < hi:
-                        try:
-                            chunk = response.read(min(BLOCK, hi - pos) if hi else BLOCK)
-                        except (RequestError, OSError):
-                            check_owner()
-                            if not initial or not resumable:
-                                raise
-                            break
-                        if not chunk:
-                            break
-                        check_owner()
-                        if os.pwrite(handle, chunk, pos) != len(chunk):
-                            raise MediaError('short_write')
-                        digest.update(chunk)
-                        pos += len(chunk)
-                        report(len(chunk))
-                    if not initial and (pos != hi or response.read(1)):
-                        raise MediaError('short_range')
-                    return pos
-                finally:
-                    # A pause may surface from read() or from the progress hook.
-                    if pos > lo:
-                        with progress_lock:
-                            regions.append((lo, pos, digest.digest()))
-
-            def fetch(bounds):
-                lo, hi = bounds
-                check_owner()
-                with request(Range=f'bytes={lo}-{hi-1}', **{'If-Range': tag}) as response:
+                    lo, last = map(int, headers['Range'][6:].split('-'))
                     length = download_length(response.headers, task.network, 'entity_changed')
-                    if (range_identity(response, lo, hi) != (first.url, tag, total)
-                            or (length != hi - lo and (saved is not None or length is not None))):
+                    if (range_identity(response, lo, last + 1) != (first.url, tag, total)
+                            or length != last + 1 - lo and (saved or length is not None)):
                         raise MediaError('entity_changed')
-                    receive(response, lo, hi)
+                    return response
+                except MediaError as exc:
+                    response.close()
+                    raise fastdl.ChangedStream() from exc
 
+            transfer = fastdl.FastDownloader(
+                [info['url']], {}, tmp, open_range, total_hint=total, bind_part=True,
+                connections=connections if parallel else 1, min_split=256 * 1024,
+                is_cancelled=lambda: bool(task._stop), on_progress=report)
             with (task.files.open_resume(tmp) if saved is not None else task.files.open_part(tmp, 'wb')) as out:
                 handle = out.fileno()
-                if saved is not None:
-                    regions, missing = _restore(handle, saved, total)
-                    done = sum(end - lo for lo, end, _ in regions)
-                else:
-                    missing = []
+                filling = False
                 try:
-                    if saved is None:
-                        offset = receive(first, 0, 4 * BLOCK if parallel else total, initial=True)
-                        if total and offset < total:
-                            if not resumable or not offset:
-                                raise MediaError('incomplete_media')
-                            count = min(connections, (total - offset + BLOCK - 1) // BLOCK) if parallel else 1
-                            edges = [offset + (total - offset) * i // count for i in range(count + 1)]
-                            missing = list(zip(edges, edges[1:]))
+                    if saved is not None:
+                        missing = _restore(handle, saved, total)
+                        transfer.done = total - sum(hi - lo for lo, hi in missing)
+                    else:
+                        try:
+                            transfer.write_response(out, first, first.read(BLOCK), limit=4 * BLOCK if parallel else None)
+                        except (RequestError, OSError):
+                            if not resumable or not transfer.done:
+                                raise
+                        missing = [(transfer.done, total)] if transfer.done < total else []
                     if missing:
-                        with ThreadPoolExecutor(max_workers=min(connections, len(missing))) as pool:
-                            list(pool.map(fetch, missing))
-                    check_owner()
-                    if not done or (total and done != total) or os.fstat(handle).st_size != done:
+                        if not resumable or not transfer.done:
+                            raise MediaError('incomplete_media')
+                        task.files.verify_part(tmp, handle)
+                        filling = True
+                        transfer.fill_ranges(out, missing)
+                    out.flush()
+                    task.files.verify_part(tmp, handle)
+                    if not transfer.done or (total and transfer.done != total) or os.fstat(handle).st_size != transfer.done:
                         raise MediaError('incomplete_media')
-                    whole = _verify_regions(handle, sorted(regions), complete=True)
+                    whole = digest(handle)
+                except fastdl.ChangedPart:
+                    raise MediaError('ownership_changed') from None
+                except (fastdl.ChangedStream, fastdl.DownloadFailed) as exc:
+                    raise MediaError('entity_changed') from exc
+                except fastdl.Cancelled:
+                    from yt_dlp.utils import DownloadCancelled
+                    raise DownloadCancelled() from None
                 finally:
-                    # Executor shutdown above joins every writer. The owner
-                    # persists this only after workspace sync and settlement.
-                    if entity and task._stop == 'pause' and 0 < len(regions) <= _MAX_REGIONS:
-                        check_owner()
-                        task.files.checkpoint = dict(entity, regions=[
-                            [lo, end, digest.hex()] for lo, end, digest in sorted(regions)])
+                    if entity and task._stop == 'pause' and transfer.done:
+                        out.flush()
+                        task.files.verify_part(tmp, handle)
+                        gaps = transfer.pending_ranges() if filling else [(transfer.done, total)]
+                        if regions := _checkpoint(handle, total, gaps):
+                            task.files.checkpoint = dict(entity, regions=regions)
         if getattr(task.files, 'detail', None) == 'transfer':
             task.files.failure = task.files.detail = None
         task.files.record(tmp, whole)
         task.files.move_part(tmp, filename)
-        report(0, 'finished')
+        report(transfer.done, total, None, 'finished')
         return True
 
     HttpFD.real_download = download
