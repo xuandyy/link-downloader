@@ -1,7 +1,7 @@
 {
   "hello": {
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},
-    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel"], "credentials": false}}
+    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel", "videoListsV1"], "credentials": false}}
   },
   "authorizedJob": {
     "scenario": "仅在 sessionGrantsV1 与 subtitlesV1 协商后。访问版本是当前会话的随机编号，凭据只经专用通道。",
@@ -12,7 +12,7 @@
   "jobsHello": {
     "scenario": "以下独立样例串联一次协商、任务受理、暂停、分页、手动继续和交付。目录与身份为虚构值。",
     "request": {"id": 17, "method": "hello", "params": {"major": 1}},
-    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel", "jobsV1"], "credentials": false}}
+    "reply": {"id": 17, "result": {"major": 1, "capabilities": ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel", "videoListsV1", "jobsV1"], "credentials": false}}
   },
   "openLibrary": {
     "request": {"id": 18, "method": "openLibrary", "params": {}},

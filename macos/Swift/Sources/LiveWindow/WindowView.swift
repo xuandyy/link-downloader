@@ -7,7 +7,7 @@ struct WindowView: View {
     @State private var showAccounts = false
     @State private var sidebarVisible = true
 
-    private var home: Bool { !navigation.history && !navigation.downloads && session.cards.isEmpty }
+    private var home: Bool { !navigation.history && !navigation.downloads && session.cards.isEmpty && session.videoList == nil }
     private var busy: Bool { session.parsing || !session.ready }
 
     var body: some View {
@@ -40,6 +40,10 @@ struct WindowView: View {
         .foregroundColor(.ink)
         .buttonStyle(.plain)
         .background(Color.page)
+        .sheet(isPresented: Binding(get: { session.videoList?.presented == true },
+                                    set: { if !$0 { session.closeVideos() } })) {
+            VideosView(session: session)
+        }
         .sheet(isPresented: $showAccounts) {
             AccountsView(session: session)
         }
@@ -112,6 +116,14 @@ struct WindowView: View {
                             Button("加载更多任务", action: session.loadMoreJobs).buttonStyle(DownloadButtonStyle())
                         }
                     } else {
+                        if let list = session.videoList {
+                            HStack {
+                                Label(list.title, systemImage: "list.bullet.rectangle").lineLimit(1)
+                                Spacer()
+                                Text("已读 \(list.entries.count) · 已选 \(list.selected.count)").foregroundColor(.detail)
+                                Button("选择视频", action: session.showVideos).buttonStyle(DownloadButtonStyle())
+                            }.padding(16).cardSurface()
+                        }
                         ForEach(session.cards) { card in
                             MediaCard(card: card, session: session)
                         }

@@ -1,0 +1,70 @@
+"""Synthetic public favorites. Only the HTTP responses replace the site."""
+import json
+import os
+import subprocess
+from urllib.parse import parse_qs, urlsplit
+
+from macos.tests import offline_http
+from macos.tests.media_samples import FFMPEG
+
+
+def install(work):
+    samples = work / 'samples'
+    high = work / 'high.mp4'
+    if not high.exists():
+        subprocess.run([
+            FFMPEG, '-nostdin', '-v', 'error', '-i', samples / 'clip.mp4',
+            '-vf', 'scale=640:360', '-c:v', 'libx264', '-c:a', 'copy', high,
+        ], check=True, timeout=15)
+
+    def payload(data):
+        return 200, {'Content-Type': 'application/json'}, json.dumps(dict(code=0, data=data)).encode()
+
+    def trace(value):
+        with (work / 'bili.trace').open('a') as output:
+            print(value, file=output)
+
+    def respond(request):
+        if request.headers.get('Cookie'):
+            os._exit(78)
+        url = urlsplit(request.url)
+        query = parse_qs(url.query)
+        if url.hostname == 'api.bilibili.com' and url.path == '/x/v3/fav/resource/list':
+            if query.get('media_id') != ['123'] or query.get('pn') != ['1']:
+                return 404, {}, b''
+            trace('favorites')
+            rows = [
+                dict(type=2, bvid='BV1111111111', title='未选作品', duration=2),
+                dict(type=12, bvid='BV1222222222', title='音频'),
+                dict(type=2, bvid='BV1333333333', title='失效作品', attr=1),
+                dict(type=2, bvid='BV1444444444', title='选中作品', duration=2),
+            ]
+            info = dict(id=123, title='示例收藏夹', media_count=len(rows))
+            return payload(dict(info=info, medias=rows, has_more=False))
+
+        pages = [dict(cid=101, page=1, part='示例')]
+        if url.hostname == 'www.bilibili.com' and url.path.startswith('/video/'):
+            bvid = url.path.strip('/').split('/')[-1]
+            trace(bvid)
+            state = dict(videoData=dict(bvid=bvid, title='视频 ' + bvid, pages=pages, cid=101))
+            body = f'<html><script>window.__INITIAL_STATE__={json.dumps(state)}</script></html>'
+            return 200, {'Content-Type': 'text/html'}, body.encode()
+        if url.hostname == 'api.bilibili.com':
+            if url.path == '/x/web-interface/nav':
+                return payload(dict(wbi_img=dict(img_url='a' * 32, sub_url='b' * 32)))
+            if url.path == '/x/player/pagelist':
+                return payload(pages)
+            if url.path == '/x/player/wbi/playurl':
+                trace('quality ' + query['bvid'][0])
+                video = [dict(id=16, baseUrl='https://video.invalid/clip.mp4', mimeType='video/mp4',
+                              width=320, height=180, codecs='avc1.64000c'),
+                         dict(id=32, baseUrl='https://video.invalid/high.mp4', mimeType='video/mp4',
+                              width=640, height=360, codecs='avc1.64001e')]
+                return payload(dict(dash=dict(video=video), timelength=2000))
+        if url.hostname == 'video.invalid' and url.path in ('/clip.mp4', '/high.mp4'):
+            path = high if url.path == '/high.mp4' else samples / 'clip.mp4'
+            return 200, {'Content-Type': 'video/mp4'}, path.read_bytes()
+        trace('unexpected ' + url.path)
+        return 404, {}, b''
+
+    offline_http.install(respond)

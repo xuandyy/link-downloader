@@ -71,6 +71,9 @@ public struct DownloadTask: Identifiable {
 
 @MainActor
 public final class WindowSession: ObservableObject {
+    @Published public internal(set) var videoList: VideoList?
+    var listRead: ListRead?
+    var supportsLists = false
     @Published public var saveSubtitles = false
     @Published public private(set) var supportsSubtitles = false
     @Published public var input = ""
@@ -240,6 +243,7 @@ public final class WindowSession: ObservableObject {
             }
             return
         }
+        releaseVideos()
         ready = false
         closing.append(completion)
         if closing.count == 1 {
@@ -294,6 +298,8 @@ public final class WindowSession: ObservableObject {
         grants.attach(nil)
         connection = nil
         ready = false
+        releaseVideos()
+        supportsLists = false
         parsing = false
         parseID = nil
         resolveID = nil
@@ -349,7 +355,7 @@ public final class WindowSession: ObservableObject {
 
     public func parse() {
         guard ready, !parsing else { return }
-        guard let id = request("resolve", ["text": input]) else {
+        guard let id = request("resolve", ["text": input, "lists": supportsLists]) else {
             notice = "输入过长，请只粘贴一个链接。"
             return
         }
@@ -385,6 +391,7 @@ public final class WindowSession: ObservableObject {
     }
 
     public func clear() {
+        releaseVideos()
         for card in cards where !card.expired { _ = request("release", ["resultId": card.item.resultId]) }
         discarded = parsing
         retained.removeAll()
@@ -406,10 +413,11 @@ public final class WindowSession: ObservableObject {
             finishParsing(code: code ?? "invalid_request")
             return
         }
-        resolveAccount(url)
+        notice = ""
+        route(url, kind: (frame["result"] as? [String: String])?["kind"] ?? "")
     }
 
-    private func resolveAccount(_ url: String) {
+    func resolveAccount(_ url: String) {
         guard accountsUnlocked, useLogin, let host = URL(string: url)?.host,
               let site = AccountSite.forHost(host), let state = accountStates[site],
               state != .signedOut, state != .clearFailed, state != .clearUnrecorded else { begin(url); return }
@@ -555,11 +563,17 @@ public final class WindowSession: ObservableObject {
             }
         } else if frame["event"] as? String == "task" || id.flatMap({ requestIDToTask[$0] }) != nil {
             receiveDownload(data)
+        } else if let id, id == listRead?.id {
+            if let error = frame["error"] as? [String: Any],
+               let payload = try? JSONSerialization.data(withJSONObject: error) {
+                receiveList(payload)
+            } else { receiveList(data) }
         } else if let id, id == resolveID {
             resolved(frame)
         } else if id == 17, frame["event"] == nil, closing.isEmpty {
-            guard library != nil else { ready = true; notice = ""; return }
             let hello = frame["result"] as? [String: Any]
+            supportsLists = (hello?["capabilities"] as? [String])?.contains("videoListsV1") == true
+            guard library != nil else { ready = true; notice = ""; return }
             guard let capabilities = hello?["capabilities"] as? [String],
                   capabilities.contains("jobsV1"), hello?["credentials"] as? Bool == false else {
                 startupError = "媒体引擎版本不支持任务资料，请换用完整的应用副本。"

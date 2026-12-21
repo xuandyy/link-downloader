@@ -52,7 +52,7 @@ def _display(video, result_id, options):
 
 class MediaCore:
     """One instance per dedicated interpreter. Never import app before isolation."""
-    capabilities = ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel"]
+    capabilities = ["anonymous", "parse", "resolve", "cover", "release", "download", "cancel", "videoListsV1"]
 
     def __init__(self):
         self.library = self.jobs = None

@@ -190,6 +190,7 @@ public struct MediaClient {
         private var handshake = true
         private var supportsJobs = false
         private var openedLibrary = false
+        private var listID: Int?
         private var parseID: Int?
         private var items = 0
         private var downloads = Set<String>()
@@ -263,10 +264,14 @@ public struct MediaClient {
             case "resolve":
                 let url = try decoder.decode(Reply<Resolved>.self, from: line).result.url
                 guard !url.isEmpty else { throw ClientError.invalidMessage }
-            case "parse", "cancel", "pause", "cover":
+            case "parse", "cancel", "pause", "cover", "videoList":
                 guard request.method != "pause" || openedLibrary else { throw ClientError.invalidMessage }
                 guard try decoder.decode(Reply<Acceptance>.self, from: line).result.accepted else {
                     throw ClientError.invalidMessage
+                }
+                if request.method == "videoList" {
+                    guard listID == nil else { throw ClientError.invalidMessage }
+                    listID = id
                 }
                 if request.method == "parse" {
                     guard parseID == nil else { throw ClientError.invalidMessage }
@@ -285,15 +290,15 @@ public struct MediaClient {
                     guard attempt.valid else { throw ClientError.invalidMessage }
                     attempts[task] = attempt
                 }
-            case "shutdown", "release", "clearHistory", "removeHistory":
-                guard openedLibrary || request.method == "shutdown" || request.method == "release" else {
+            case "shutdown", "release", "stopList", "clearHistory", "removeHistory":
+                guard openedLibrary || request.method == "stopList" || request.method == "shutdown" || request.method == "release" else {
                     throw ClientError.invalidMessage
                 }
                 guard try decoder.decode(Reply<Bool>.self, from: line).result else {
                     throw ClientError.invalidMessage
                 }
                 if request.method == "shutdown" {
-                    guard parseID == nil, downloads.isEmpty else { throw ClientError.disconnected }
+                    guard listID == nil, parseID == nil, downloads.isEmpty else { throw ClientError.disconnected }
                     shutdown = line
                 }
             default:
@@ -303,6 +308,11 @@ public struct MediaClient {
 
         private mutating func receiveEvent(_ name: String, _ line: Data) throws {
             switch name {
+            case "list_items", "list_end":
+                guard let listID, try decoder.decode(ListEvent.self, from: line).id == listID else {
+                    throw ClientError.invalidMessage
+                }
+                if name == "list_end" { self.listID = nil }
             case "item", "parse_end":
                 switch try decoder.decode(ParseEvent.self, from: line) {
                 case .item(let id, _) where id == parseID:
@@ -359,6 +369,8 @@ public struct MediaClient {
         let id: Int
         let result: Value
     }
+
+    private struct ListEvent: Decodable { let id: Int }
 
     private struct Request {
         let id: Int?
