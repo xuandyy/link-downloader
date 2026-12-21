@@ -72,6 +72,11 @@ class AccessTest(unittest.TestCase):
     def test_bilibili_expiry_during_transfer_requires_confirmation(self):
         # Exercise upstream's second _reparse after a CDN 403. A third pair
         # would be usable, but only the pre-transfer refresh may rotate it.
+        for lower_on_retry in (False, True):
+            with self.subTest(lower_on_retry=lower_on_retry):
+                self.check_transfer_retry(lower_on_retry)
+
+    def check_transfer_retry(self, lower_on_retry):
         with tempfile.TemporaryDirectory() as tmp:
             probe = f"""
 import sys
@@ -81,7 +86,7 @@ from uuid import uuid4
 sys.path.insert(0, {str(ROOT)!r})
 from macos.engine.media_core import MediaCore
 from macos.tests.bilibili_samples import install
-extractions = install(Path.cwd(), expire_second=True)
+extractions = install(Path.cwd(), expire_second=True, lower_on_retry={lower_on_retry!r})
 engine = MediaCore()
 try:
     grant = {cookie(path='/', value='synthetic-session')!r}

@@ -8,7 +8,7 @@ from macos.tests import offline_http
 from macos.tests.media_samples import FFMPEG
 
 
-def install(work, *, expire_second=False):
+def install(work, *, expire_second=False, lower_on_retry=False):
     # A distinct A/V reference for the authorized selection. Checking the
     # published bytes also catches an accidental swap with the adjacent parts.
     high = work / 'high.mp4'
@@ -28,6 +28,10 @@ def install(work, *, expire_second=False):
     # pair on each extraction. Only the newest pair works at the CDN.
     refresh = 0
     high_path = '/upgcxcode/02/01/102/102-1-32.m4s'
+
+    def signature_version():
+        # Only the official tier changes on the rejected request's retry.
+        return 2 if lower_on_retry and refresh == 3 else refresh
 
     def respond(request):
         nonlocal refresh
@@ -60,9 +64,11 @@ def install(work, *, expire_second=False):
                               width=320, height=180, codecs='avc1.64000c')]
                 if cid == 102 and member and 'try_look' not in query:
                     refresh += 1
+                    version = signature_version()
                     url = ('https://upos-sz-mirrorali.bilivideo.com' + high_path +
-                           f'?deadline={2000000000 + refresh}&platform=pc&upsig={refresh:032x}')
-                    video.append(dict(id=32, baseUrl=url,
+                           f'?deadline={2000000000 + version}&platform=pc&upsig={version:032x}')
+                    tier = 64 if lower_on_retry and refresh < 3 else 32
+                    video.append(dict(id=tier, baseUrl=url,
                                       mimeType='video/mp4', width=640, height=360, codecs='avc1.64001e'))
                 return payload(dict(dash=dict(video=video), timelength=3000 if cid == 103 else 2000))
             if url.path == '/x/player/wbi/v2' and member and query.get('bvid') == [bvid]:
@@ -79,8 +85,9 @@ def install(work, *, expire_second=False):
         if url.hostname.endswith('.bilivideo.com') and url.path == high_path:
             if expire_second and refresh == 2:
                 return 403, {}, b''
-            if refresh < 2 or query != dict(deadline=[str(2000000000 + refresh)], platform=['pc'],
-                                           upsig=[f'{refresh:032x}']):
+            version = signature_version()
+            if refresh < 2 or query != dict(deadline=[str(2000000000 + version)], platform=['pc'],
+                                           upsig=[f'{version:032x}']):
                 return 403, {}, b''
             return 200, {'Content-Type': 'video/mp4'}, high.read_bytes()
         if url.hostname == 'video.invalid' and url.path in ('/clip.mp4', '/other.mp4'):

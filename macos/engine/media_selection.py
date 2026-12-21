@@ -146,6 +146,10 @@ def selection(video, option, samples):
             raise MediaError('invalid_selection')
         tracks.append(fields(selected[0], 'format_id protocol ext vcodec acodec width height fps '
                              'tbr abr language audio_channels dynamic_range'))
+        # The Bilibili extractor can derive format_id from a CDN filename
+        # independently of the official quality tier in the play response.
+        if info.get('extractor_key') == 'BiliBili':
+            tracks[-1].append(selected[0].get('quality'))
         # HTML5 extractors can assign the same id to a different video at
         # the same ordinal. No stable public work ID can stand in for its URL.
         if not page or samples and urlsplit(page).hostname == '127.0.0.1':

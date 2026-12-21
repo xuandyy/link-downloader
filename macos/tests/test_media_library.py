@@ -1341,6 +1341,8 @@ MediaCore.parse = downgrade
         sample = self.enterContext(MediaSamples())
         page = 'https://www.bilibili.com/video/BV1234567890'
         state = sample.root / 'pages.json'
+        quality = sample.root / 'quality'
+        quality.write_text('64')
         video = sample.root / 'clip.mp4'
         original = video.read_bytes()
         revision = str(uuid4())
@@ -1372,7 +1374,8 @@ def webpage(self, url, *args, **kwargs):
 BiliBiliIE._download_webpage_handle = webpage
 BiliBiliIE._download_json = lambda *a, **kw: dict(data=pages())
 BiliBiliIE._download_playinfo = lambda *a, **kw: dict(dash=True, timelength=2000)
-BiliBiliIE.extract_formats = lambda *a: [dict(url={sample.url('clip.mp4')!r}, ext='mp4', format_id='1')]
+BiliBiliIE.extract_formats = lambda *a: [dict(url={sample.url('clip.mp4')!r}, ext='mp4', format_id='1',
+                                             quality=int(Path({str(quality)!r}).read_text()))]
 """
 
         def start(p, item):
@@ -1397,7 +1400,13 @@ BiliBiliIE.extract_formats = lambda *a: [dict(url={sample.url('clip.mp4')!r}, ex
         video.write_bytes(original)
         p = self.engine(injection=setup)
         self.call(p, 'openLibrary')
+        with self.subTest(case='lower tier after restart with identical stream ID and dimensions'):
+            quality.write_text('32')
+            failed = retry(p, failed)
+            self.assertEqual(failed.get('code'), 'selection_changed')
+            self.assertFalse(list(self.dest.iterdir()))
         with self.subTest(case='single without explicit page'):
+            quality.write_text('64')
             restored = retry(p, failed)
             self.assertEqual(restored['status'], 'delivered', restored.get('code'))
             self.assertEqual(Path(restored['path']).read_bytes(), original)

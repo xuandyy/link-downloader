@@ -349,7 +349,8 @@ def _same_selection(old, new, option, initial_bili=False):
                 'protocol', 'manifest_url', 'fragments', 'ext', 'filesize',
                 'vcodec', 'acodec', 'width', 'height', 'fps', 'tbr', 'abr', 'language', 'audio_channels')):
             return False
-        if initial_bili and any(before.get(key) != after.get(key) for key in ('dynamic_range', 'quality')):
+        if old['extractor_key'] == 'BiliBili' and any(
+                before.get(key) != after.get(key) for key in ('dynamic_range', 'quality')):
             return False
         if any(before.get(key) != after.get(key) for key in ('url', 'url_candidates')):
             if (not initial_bili or old['extractor_key'] != 'BiliBili'
