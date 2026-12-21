@@ -81,6 +81,38 @@ class AccessTest(unittest.TestCase):
         self.assertFalse(same_bilibili_stream(dict(url=old, url_candidates=[old, other]),
                                               dict(url=new, url_candidates=[new, other]), '102', '32'))
 
+    def test_refresh_and_resume_keep_the_recorded_track(self):
+        from types import SimpleNamespace
+        from macos.engine.media_download import _same_selection
+        from macos.engine.media_selection import selection
+
+        page = 'https://www.bilibili.com/video/BV1234567890'
+        option = SimpleNamespace(kind='video', format='v', variant='', streams=[('v', 0)])
+        track = dict(format_id='v', url='https://sample.invalid/video', protocol='https', ext='mp4',
+                     vcodec='h264', acodec='aac', width=1920, height=1080, fps=60, tbr=2100, abr=128,
+                     language='en', audio_channels=2, dynamic_range='SDR', quality=80)
+        old = dict(extractor_key='BiliBili', id='BV1234567890', webpage_url=page,
+                   subtitles={'bili-cc': [dict(cid='102')]}, formats=[track])
+
+        def saved(info):
+            return selection(SimpleNamespace(url=page, info=info), option, False)['selection']
+
+        # The existing job format must survive upgrades, including field order.
+        original = 'a419ff1a6f89554770453bb5e2c76f229c0f867c1f15bc6d9a9de692498ca30c'
+        self.assertEqual(saved(old), original)
+        for field, value in [('fps', 30), ('dynamic_range', 'HDR'), ('quality', 64)]:
+            changed = dict(old, formats=[dict(track, **{field: value})])
+            self.assertFalse(_same_selection(old, changed, option))
+            self.assertNotEqual(saved(changed), original)
+        duplicate = dict(old, formats=[track, track])
+        self.assertFalse(_same_selection(old, duplicate, option))
+        with self.assertRaisesRegex(MediaError, 'invalid_selection'):
+            saved(duplicate)
+        # A new URL on a known public work may match a queued choice, never an in-flight retry.
+        fresh = dict(old, formats=[dict(track, url=track['url'] + '?new')])
+        self.assertEqual(saved(fresh), original)
+        self.assertFalse(_same_selection(old, fresh, option))
+
     def test_bilibili_refresh_uses_only_verified_cdn_routes(self):
         from types import SimpleNamespace
         from macos.engine.media_download import _same_selection

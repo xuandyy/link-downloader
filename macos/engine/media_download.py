@@ -11,13 +11,13 @@ from uuid import uuid4
 
 from app import core
 from app.task_files import TaskFiles
-from macos.engine import media_fragments, media_subtitles, media_transfer
+from macos.engine import media_fragments, media_subtitles, media_transfer, media_workspace
 from macos.engine.media_core import MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
 from macos.engine.media_selection import (
     bilibili_cid, same_bilibili_stream, same_douyin_stream,
-    same_work_webpage, same_x_stream, same_xiaohongshu_stream,
+    same_work_webpage, same_x_stream, same_xiaohongshu_stream, track_fields, unique_track,
 )
 from macos.engine.media_storage import Storage, publication
 from macos.engine.media_validation import failure_detail, validate_media
@@ -58,9 +58,8 @@ class _OwnedFiles(TaskFiles):
         self.previous = self.local = self.copied_part = None
 
     def open_resume(self, tmp):
-        from macos.engine.media_workspace import copy_part
-        stream = copy_part(self.storage.folder.parent.parent, self.previous, self.resume['name'],
-                           self.storage, tmp)
+        stream = media_workspace.copy_part(self.storage.folder.parent.parent, self.previous,
+                                           self.resume['name'], self.storage, tmp)
         try:
             self.copied_part = os.fstat(stream.fileno())
             return stream
@@ -126,7 +125,7 @@ class _OwnedFiles(TaskFiles):
             return
         # Commit this recipe only on a controlled, settled stop. A partially
         # written mux output never appears among the inputs.
-        parts = [dict(key=hashlib.sha256(os.fsencode(Path(path).name)).hexdigest(),
+        parts = [dict(key=media_workspace.part_key(Path(path).name),
                       digest=self.digests[str(path)].hex()) for path in inputs]
         self.local = dict(local=True, parts=parts, ext=Path(target).suffix, maps=maps,
                           duration=media_fragments.duration(task), summary=media_fragments.summary(task),
@@ -134,7 +133,6 @@ class _OwnedFiles(TaskFiles):
 
     def reprocess(self, task, notify):
         import re
-        from macos.engine.media_workspace import copy_part
         recipe = self.resume
         if (not re.fullmatch(r'\.[A-Za-z0-9]{1,8}', recipe['ext'])
                 or len(recipe['parts']) not in (1, 2)
@@ -148,8 +146,8 @@ class _OwnedFiles(TaskFiles):
             if task._stop:
                 raise core.yt().DownloadCancelled()
             path = self.storage.folder / (uuid4().hex + recipe['ext'])
-            with copy_part(self.storage.folder.parent.parent, self.previous, part['key'],
-                           self.storage, path, hashed=True) as stream:
+            with media_workspace.copy_part(self.storage.folder.parent.parent, self.previous,
+                                           part['key'], self.storage, path, hashed=True) as stream:
                 digest = _digest(stream.fileno())
                 if digest.hex() != part['digest']:
                     raise MediaError('restart_required')
@@ -346,9 +344,6 @@ def _same_selection(old, new, option, initial_bili=False, *, initial_site=None):
         return False
     if not option.streams or new.get('_type', 'video') != 'video' or new.get('is_live'):
         return False
-    def selected(info, fid):
-        matches = [fmt for fmt in info.get('formats') or [info] if fmt.get('format_id') == fid]
-        return matches[0] if len(matches) == 1 else {}
 
     extractor = old['extractor_key']
 
@@ -365,14 +360,12 @@ def _same_selection(old, new, option, initial_bili=False, *, initial_site=None):
             return same_x_stream(before, after, pin_common=True)
         return False
 
+    keys = track_fields(extractor, refresh=True) + ('manifest_url', 'fragments', 'filesize')
     for fid, _ in option.streams:
-        before, after = selected(old, fid), selected(new, fid)
-        if not fid or not before.get('url') or any(before.get(key) != after.get(key) for key in (
-                'protocol', 'manifest_url', 'fragments', 'ext', 'filesize',
-                'vcodec', 'acodec', 'width', 'height', 'fps', 'tbr', 'abr', 'language', 'audio_channels')):
+        before, after = unique_track(old, fid), unique_track(new, fid)
+        if not fid or not before or not before.get('url') or not after:
             return False
-        if extractor == 'BiliBili' and any(
-                before.get(key) != after.get(key) for key in ('dynamic_range', 'quality')):
+        if any(before.get(key) != after.get(key) for key in keys):
             return False
         # Even an unchanged secondary track can have an unverified backup
         # that upstream would otherwise benchmark and promote to primary.
@@ -617,14 +610,13 @@ class Downloads:
         else:
             event.update(status='failed', code=task.files.failure or task.network.failure or 'download_failed')
         if task.jobs and event['status'] in ('paused', 'failed') and not storage.attempted:
-            from macos.engine.media_workspace import discard_unchanged_retry, snapshot
             try:
-                manifest = snapshot(storage)
+                manifest = media_workspace.snapshot(storage)
                 # A Range denial can arrive after copying the old partial. Never
                 # accumulate a full extra copy per retry, or remove new progress.
                 denied = (event['status'] == 'failed' and task.job.get('priorCheckpoint')
                           and event['code'] in ('access_expired', 'access_denied'))
-                if not denied or not discard_unchanged_retry(
+                if not denied or not media_workspace.discard_unchanged_retry(
                         task.jobs.library.root, task.files.previous, manifest, task.files.copied_part):
                     task.job['workspace'] = manifest
                 checkpoint = task.files.local or task.files.checkpoint

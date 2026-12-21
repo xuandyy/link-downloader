@@ -114,14 +114,15 @@ def _same(path, fd):
         return False
 
 
-def _copy(src, dst):
-    digest = hashlib.sha256()
+def _copy(src, dst, *, checksum=True):
+    digest = hashlib.sha256() if checksum else None
     while block := os.read(src, 1024 * 1024):
         if os.write(dst, block) != len(block):
             raise MediaError('short_write')
-        digest.update(block)
+        if digest is not None:
+            digest.update(block)
     os.lseek(dst, 0, os.SEEK_SET)
-    return digest.digest()
+    return digest.digest() if digest is not None else None
 
 
 def _destination_error(exc):

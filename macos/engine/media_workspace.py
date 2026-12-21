@@ -10,7 +10,7 @@ from macos.engine.media_library import identity, private
 from macos.engine.media_storage import Storage, _copy, _DIRECTORY, _identity
 
 
-def _key(name):
+def part_key(name):
     # Format suffixes can come from site metadata. Persist no raw names.
     return hashlib.sha256(os.fsencode(name)).hexdigest()
 
@@ -44,7 +44,7 @@ def snapshot(storage):
                     os.fsync(fd)
                     if _stamp(storage.check(path, fd)) != before:
                         raise MediaError('ownership_changed')
-                    files[_key(name)] = before
+                    files[part_key(name)] = before
             os.fsync(storage.work)
             os.fsync(storage.root)
             _locations(storage, base)
@@ -73,9 +73,10 @@ class _SavedStorage(Storage):
         self.saved = manifest['files']
         self.files = {}
         for entry in os.listdir(self.work):
-            if _key(entry) in self.saved:
+            key = part_key(entry)
+            if key in self.saved:
                 st = os.stat(entry, dir_fd=self.work, follow_symlinks=False)
-                if _stamp(st) != self.saved[_key(entry)]:
+                if _stamp(st) != self.saved[key]:
                     raise MediaError('ownership_changed')
                 self.files[entry] = _identity(st)
                 with os.fdopen(self.open(self.folder / entry), 'rb') as src:
@@ -88,7 +89,7 @@ class _SavedStorage(Storage):
 
     def check(self, path, fd=None):
         st = super().check(path, fd)
-        if _stamp(st) != self.saved[_key(Path(path).name)]:
+        if _stamp(st) != self.saved[part_key(Path(path).name)]:
             raise MediaError('ownership_changed')
         return st
 
@@ -129,14 +130,14 @@ def copy_part(root, manifest, name, storage, tmp, *, hashed=False):
         with ExitStack() as stack:
             old = _SavedStorage(root, manifest, stack)
             if hashed:
-                name = next((entry for entry in old.files if _key(entry) == name), None)
+                name = next((entry for entry in old.files if part_key(entry) == name), None)
             if name not in old.files or os.path.samestat(os.fstat(old.work), os.fstat(storage.work)):
                 raise MediaError('ownership_changed')
             path = old.folder / name
             src = stack.enter_context(os.fdopen(old.open(path), 'rb'))
             with ExitStack() as output:
                 stream = output.enter_context(os.fdopen(storage.create(tmp), 'w+b'))
-                _copy(src.fileno(), stream.fileno())
+                _copy(src.fileno(), stream.fileno(), checksum=False)
                 old.check(path, src.fileno())
                 storage.check(tmp, stream.fileno())
                 output.pop_all()

@@ -308,13 +308,26 @@ def same_work_webpage(old, new, site=None):
     return bool(page_re.fullmatch(left[2]) and page_re.fullmatch(right[2]))
 
 
+def unique_track(info, fid):
+    matches = [track for track in info.get('formats') or [info] if track.get('format_id') == fid]
+    return matches[0] if len(matches) == 1 else None
+
+
+def track_fields(extractor, *, refresh):
+    # Field order is part of the on-disk selection. Bilibili's format ID can
+    # come from a CDN filename independently of the official quality tier.
+    keys = ('format_id', 'protocol', 'ext', 'vcodec', 'acodec', 'width', 'height',
+            'fps', 'tbr', 'abr', 'language', 'audio_channels')
+    if extractor == 'BiliBili':
+        return keys + ('dynamic_range', 'quality')
+    return keys if refresh else keys + ('dynamic_range',)
+
+
 def selection(video, option, samples):
     info = video.info
-    def fields(data, names):
-        return [data.get(key) for key in names.split()]
-
     page = source(video.url, samples)
-    work = fields(info, 'extractor_key id playlist_id playlist_index episode_number uploader_id duration')
+    work = [info.get(key) for key in ('extractor_key', 'id', 'playlist_id', 'playlist_index',
+                                      'episode_number', 'uploader_id', 'duration')]
     cid = bilibili_cid(info)
     if info.get('extractor_key') == 'BiliBili':
         part = re.fullmatch(r'(BV[a-zA-Z0-9]{10})(?:_p([1-9][0-9]*))?', str(info.get('id')))
@@ -326,20 +339,15 @@ def selection(video, option, samples):
             work[1] = part[1] + '_p' + (part[2] or '1')
     if cid:
         work.append(cid)
+    keys = track_fields(info.get('extractor_key'), refresh=False)
+    # HTML5 extractors can reuse an ID at the same ordinal for a different video.
+    if not page or samples and urlsplit(page).hostname == '127.0.0.1':
+        keys += ('url', 'manifest_url', 'fragments')
     tracks = []
     for fid, _ in option.streams:
-        selected = [f for f in info.get('formats') or [info] if f.get('format_id') == fid]
-        if len(selected) != 1:
+        selected = unique_track(info, fid)
+        if selected is None:
             raise MediaError('invalid_selection')
-        tracks.append(fields(selected[0], 'format_id protocol ext vcodec acodec width height fps '
-                             'tbr abr language audio_channels dynamic_range'))
-        # The Bilibili extractor can derive format_id from a CDN filename
-        # independently of the official quality tier in the play response.
-        if info.get('extractor_key') == 'BiliBili':
-            tracks[-1].append(selected[0].get('quality'))
-        # HTML5 extractors can assign the same id to a different video at
-        # the same ordinal. No stable public work ID can stand in for its URL.
-        if not page or samples and urlsplit(page).hostname == '127.0.0.1':
-            tracks[-1].extend(fields(selected[0], 'url manifest_url fragments'))
+        tracks.append([selected.get(key) for key in keys])
     return dict(page=page, sourceKey=source_key(page or video.url, getattr(video, 'access', None)),
                 selection=fingerprint([work, option.kind, option.variant, option.format, tracks]))
