@@ -84,7 +84,11 @@ def install():
 
 
 def _bilibili(index, task):
-    raw = media_requests.fetch_bytes(index['url'], task.network, _LIMIT)
+    # Use the same client as the player metadata request, without copying
+    # extractor cookies or headers into the bounded subtitle transport.
+    from yt_dlp.utils.networking import std_headers
+    raw = media_requests.fetch_bytes(index['url'], task.network, _LIMIT,
+                                     user_agent=std_headers['User-Agent'])
     if raw is None:
         raise MediaError('fetch_failed')
     payload = json.loads(raw)
@@ -99,7 +103,7 @@ def _bilibili(index, task):
             url = urljoin('https://api.bilibili.com/', item['subtitle_url'])
             tracks.setdefault(item['lan'], []).append(dict(url=url, ext='bili-json'))
     if not tracks and data.get('need_login_subtitle'):
-        raise MediaError('fetch_failed')
+        raise MediaError('subtitle_login_required')
     return tracks
 
 

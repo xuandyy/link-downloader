@@ -18,6 +18,7 @@ public struct SubtitleResult: Decodable {
         switch (status, code) {
         case ("delivered", _): return name + "已保存"
         case ("missing", _): return "没有可用的字幕"
+        case ("failed", "subtitle_login_required"): return "B 站要求登录后才能获取字幕"
         case ("failed", "invalid_subtitle"): return name + "格式或内容无效"
         case ("failed", "save_failed"): return name + "保存失败，请检查目录与空间"
         case ("failed", "interrupted"): return name + "已中断"

@@ -261,6 +261,7 @@ SWIFT_REQUIRED = {
     "LiveSessionTests.WindowIntegrationTests testDisconnectRetiresImportPreviewAndInFlightLogin",
     "LiveSessionTests.WindowIntegrationTests testAccountsReopenLockedAndAnonymousWindowRemainsUsable",
     "LiveSessionTests.WindowIntegrationTests testBilibiliCCAfterScanMatchesAccountAndEpisode",
+    "LiveSessionTests.WindowIntegrationTests testBilibiliSubtitleLoginIsDistinctFromFetchFailure",
     "LiveSessionTests.WindowIntegrationTests testSiteSharesReopenImportedAndWebAccountsInWindow",
     "LiveSessionTests.WindowIntegrationTests testSubtitleChoiceIsFrozenAndHistoryChecksTheFile",
     "LiveSessionTests.WindowSessionTests testOldPeerCannotResumeAccountJobAnonymously",

@@ -190,6 +190,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 import requests
 from yt_dlp.extractor.bilibili import BiliBiliIE
+from yt_dlp.utils.networking import std_headers
 def page(self, url, *args, **kwargs):
     return ('window.__INITIAL_STATE__=' +
             '{{"videoData":{{"bvid":"BV1234567890","title":"课程","pages":[{{"cid":101}},{{"cid":202}}]}}}}',
@@ -202,6 +203,9 @@ original = requests.Session.send
 def send(session, request, **opts):
     if request.url.startswith('https://api.bilibili.com/x/player/wbi/v2?'):
         assert parse_qs(urlsplit(request.url).query) == dict(bvid=['BV1234567890'], cid=['202'])
+        # The public player endpoint rejects the generic Requests client (HTTP 412).
+        assert request.headers['User-Agent'] == std_headers['User-Agent']
+        assert request.headers['Accept-Encoding'] == 'identity'
         request.url = {self.sample.url('index.json')!r}
         open({str(root / 'requested')!r}, 'a').close()
     return original(session, request, **opts)
@@ -238,10 +242,15 @@ Network.proxies = lambda self, url: ({{}} if url.startswith('https://api.bilibil
                 self.assertEqual(len(list(self.client.dest.glob('*.srt'))), 1)
         (root / 'cc.json').write_bytes(valid)
         index = json.loads((root / 'index.json').read_text())
+        restricted = dict(index, data=dict(cid=202, need_login_subtitle=True, subtitle=dict(subtitles=[])))
+        (root / 'index.json').write_text(json.dumps(restricted))
+        limited, = self.download(p, params)['subtitleResults']
+        self.assertEqual(limited, dict(status='failed', code='subtitle_login_required'))
         index['data']['cid'] = 101
         (root / 'index.json').write_text(json.dumps(index))
         bad, = self.download(p, params)['subtitleResults']
         self.assertEqual(bad['status'], 'failed')
+        self.assertEqual(bad['code'], 'invalid_subtitle')
         self.assertEqual(len(list(self.client.dest.glob('*.srt'))), 1)
         self.client.stop(p)
 

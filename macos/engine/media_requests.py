@@ -223,7 +223,7 @@ def fetch_cover(url, access=None):
     return fetch_bytes(url, Network(access=access), 512 * 1024, ('image/jpeg', 'image/png', 'image/webp', 'image/gif'))
 
 
-def fetch_bytes(url, network, limit, mimes=None):
+def fetch_bytes(url, network, limit, mimes=None, *, user_agent=None):
     import requests
 
     class ArtworkSession(requests.Session):
@@ -237,13 +237,15 @@ def fetch_bytes(url, network, limit, mimes=None):
         with ArtworkSession() as session:
             session.trust_env = False
             session.headers['Accept-Encoding'] = 'identity'
-            for _ in range(6):
+            for hop in range(6):
                 if not public_http(url) or time.monotonic() >= deadline:
                     return None
                 session.cookies.clear()
                 request = session.prepare_request(requests.Request('GET', url))
                 if not public_http(request.url) or 'Authorization' in request.headers:
                     return None
+                if hop == 0 and user_agent:
+                    request.headers['User-Agent'] = user_agent
                 proxies = network.proxies(request.url)
                 network.authorize(request)
                 with session.send(request, proxies=proxies, timeout=3,

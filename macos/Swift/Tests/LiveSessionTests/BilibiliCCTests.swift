@@ -2,6 +2,12 @@ import XCTest
 @testable import LiveSession
 
 extension WindowIntegrationTests {
+    func testBilibiliSubtitleLoginIsDistinctFromFetchFailure() throws {
+        let result = try JSONDecoder().decode(SubtitleResult.self, from:
+            Data(#"{"status":"failed","code":"subtitle_login_required"}"#.utf8))
+        XCTAssertEqual(result.summary, "B 站要求登录后才能获取字幕")
+    }
+
     @MainActor
     func testBilibiliCCAfterScanMatchesAccountAndEpisode() async throws {
         let initial = try await launch(persistent: true)
