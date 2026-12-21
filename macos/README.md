@@ -2,13 +2,16 @@
 
 ## 当前交接
 
-**2026-12-21 · Phase 4 已验收，后续两批维护完成。** [维护工单 #85](https://github.com/xuandyy/link-downloader/issues/85) 的产品版本 `75ab82e` 已合入个人 `codex/macos`。先读[本次维护](#phase-4-后的两批维护)、原 `6373d3c` 的[验收与回退](specs/04-login-subtitles.md#阶段验收与回退)、[父单 #68](https://github.com/xuandyy/link-downloader/issues/68)、[维护者与长期条件](../AGENTS.md#长期开发条件)和[一条下载路径](#架构与源码入口)。上游保持 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。原 [Phase 3](#phase-3-验收与集成) 与 M1 证据保留。
+**2026-12-21 · 停在 Phase 4 后。** 个人版可下载单视频和指定分集、恢复任务、管理登录、按权限选档并保存外挂字幕。[维护工单 #85](https://github.com/xuandyy/link-downloader/issues/85) 已关闭，产品 `75ab82e` 已合入个人 `codex/macos`。本轮只调整工程规则和排期，上游仍为 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。
+
+- **接手**　了解[维护者的目标与协作偏好](../AGENTS.md#先认识项目和维护者)和[临时签名条件](../AGENTS.md#长期开发条件)，跟读[一条下载路径](#架构与源码入口)。按[改动选测试](TESTING.md#按改动选择验证范围)，恢复或合入先查[哪些结果可以复用](TESTING.md#中断与集成)。
+- **查证**　先看[两批维护的结果与回退](#phase-4-后的两批维护)。#85 实站复测用匿名样本，未重测本人登录。电视扫码等亲验结论看[父单 #68 的完成记录](https://github.com/xuandyy/link-downloader/issues/68)和[原版 `6373d3c` 冻结验收](specs/04-login-subtitles.md#阶段验收与回退)，早期待验评论仅供追溯。[Phase 3](#phase-3-验收与集成) 与 M1 证据保留。
 
 ## 维护者下一步
 
 无需本人补验。个人日用版可直接从 Finder 打开仓库下的 `build/macos/链接解析下载器.app`，换工作树时按[构建方法](#构建独立应用)生成。只使用可信的本机临时签名副本。旧的验收包使用临时目录，登录和成品不会自动迁移。
 
-**停止在 Phase 4。** 如要继续，由维护者决定何时另行启动 [B 站列表](UPSTREAM.md#b-站列表移植)或 [Phase 5 网盘](ROADMAP.md#走到-m2)，领队先核对上游和授权。未同步上游、未进入下一阶段、未公开发布。X 仍待 M2 实站复验。
+**已定顺序，尚未开工。** 下一批是 [B 站列表](UPSTREAM.md#b-站列表移植)与必要的视频整理，之后才是 Phase 5 百度和夸克、M2 日用复盘。列表模块已随包提供，Mac 尚未接入列表入口。每批由维护者另行决定启动，领队先核对授权、工单和上游，按[排期与停止点](ROADMAP.md#后续批次与停止点)交付。未同步上游、未公开发布。X 仍待 M2 实站复验。
 
 ## 使用 Phase 4 独立应用
 
