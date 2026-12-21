@@ -82,6 +82,20 @@ class BiliPageTest(unittest.TestCase):
         self.assertEqual([e['id'] for e in rows], [str(i) for i in range(1, total + 1)])
         return state
 
+    def test_single_page_and_existing_load_use_the_same_request(self):
+        source = dict(kind='收藏夹', fid='47')
+        first = dict(medias=[dict(type=2, bvid='first'), dict(type=12, bvid='audio')], has_more=True)
+        last = dict(medias=[dict(type=2, bvid='last', attr=1)], has_more=False)
+        get = Mock(return_value=last)
+        rows, data, size = bili_lists.video_page(source, 2, get)
+        self.assertEqual((rows[0]['id'], rows[0]['invalid'], data, size), ('last', True, last, 20))
+        get.assert_called_once()
+        with patch.object(bili_lists, '_get', side_effect=[first, last]) as old:
+            items = bili_lists.load(source, s=object())
+        self.assertEqual([row['id'] for row in items], ['first', 'last'])
+        self.assertEqual(old.call_args.args[1:], get.call_args.args)
+        self.assertEqual(items[-1], rows[0])
+
     def test_stop_before_posts(self):
         source = dict(kind='投稿视频', key='up:1', mid=1)
         with patch.object(bili_lists, 'post_page', return_value=([], {'total': 0})) as read:

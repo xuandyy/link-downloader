@@ -96,6 +96,12 @@ git status -sb
 
 ## 共享源码修改清单
 
+### B 站列表单页与来源
+
+按 [#86 更新后的 I4](https://github.com/xuandyy/link-downloader/issues/86) 在 [bili_lists.py](../app/bili_lists.py) 提取单页读取、来源转换与站点响应检查。原桌面和 Android 调用仍默认用原会话、参数与整表加载方式。Mac 传入限于本站的读取函数，在本机授权下按页确认和取消。投稿使用相同的分页与签名函数，客户端环境由调用方如实提供。保持桌面凭据读取关闭。
+
+同步时重点核对来源键、分页参数、失效标记、错误分类和登录检查。运行 [BiliPageTest](../tools/offline/boundaries.py) 和 [Mac 列表复验](TESTING.md#b-站列表复验)。上游提供等效入口后撤销对应补丁。回退先恢复调用方，再撤共享改动。
+
 ### Darwin 文件交付
 
 v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒绝安全改名，影响网盘和种子交付。排除 Darwin 后由[专用实现](../pan/internal/fsutil/rename_darwin.go)用 `x/sys/unix` 的 `RENAME_EXCL` 排他改名。文件系统不支持则报错，不回退为先检查再覆盖。调用方仍须核实源文件归属。

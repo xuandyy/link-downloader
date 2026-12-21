@@ -15,6 +15,7 @@
 - 收藏的合集 / 收藏夹  /x/v3/fav/folder/collected/list（type 21 = 合集，11 = 别人的收藏夹）
 - 稍后再看            /x/v2/history/toview（要登录）
 """
+from functools import partial
 import hashlib
 import re
 import threading
@@ -57,7 +58,10 @@ def _response(r):
     status = getattr(r, 'status_code', 200)
     if status in (401, 403, 412, 429):
         raise Restricted({401: _ERRORS[-101], 403: '没有权限查看此列表', 412: _ERRORS[-412], 429: _ERRORS[-412]}[status])
-    j = r.json()
+    return check_response(r.json())
+
+
+def check_response(j):
     message = str(j.get('message') or j.get('msg') or '')
     code = j.get('code')
     if code in _ERRORS:
@@ -76,10 +80,11 @@ def _session(proxy=None):
     return s
 
 
-def _wbi(s, params):
+def _wbi(s, params, *, get=None):
     with _lock:
         if not _mixin['key'] or time.time() - _mixin['at'] > 3600:
-            nav = _response(s.get(API + '/x/web-interface/nav', timeout=12)).get('data') or {}
+            nav = (get('/x/web-interface/nav', {}, posts=True) if get else
+                   _response(s.get(API + '/x/web-interface/nav', timeout=12)).get('data') or {})
             img = nav.get('wbi_img') or {}
             lookup = ''.join(u.rpartition('/')[2].partition('.')[0] for u in (img.get('img_url', ''),
                                                                            img.get('sub_url', '')))
@@ -205,35 +210,58 @@ def _fav_source(f, owner=''):
             'label': f'收藏夹 · {f.get("title") or ""}' + ('（私密）' if private else '')}
 
 
+def archive_sources(mid, get):
+    lists = get('/x/polymer/web-space/seasons_series_list', {'mid': mid, 'page_num': 1, 'page_size': 20})
+    items = lists.get('items_lists') or {}
+    for kind, name in [('season', '合集'), ('series', '系列')]:
+        field = 'seasons_list' if kind == 'season' else 'series_list'
+        for item in items.get(field) or []:
+            meta = item.get('meta') or {}
+            sid = meta.get(kind + '_id')
+            if sid:
+                title = meta.get('name') or ''
+                yield {'key': f'{kind}:{mid}:{sid}', 'kind': name, 'mid': str(mid), 'sid': str(sid),
+                       'title': title, 'count': meta.get('total') or 0, 'label': f'{name} · {title}'}
+
+
+def created_sources(mid, get):
+    favs = get('/x/v3/fav/folder/created/list-all', {'up_mid': mid})
+    return [_fav_source(f) for f in favs.get('list') or [] if f.get('id')]
+
+
+def collected_page(mid, pn, get):
+    col = get('/x/v3/fav/folder/collected/list', {'up_mid': mid, 'pn': pn, 'ps': 20, 'platform': 'web'})
+    sources = []
+    for f in col.get('list') or []:
+        if f.get('type') == 21 and f.get('id'):
+            sources.append({'key': f'season:{f.get("mid") or 0}:{f["id"]}', 'kind': '合集',
+                            'mid': str(f.get('mid') or ''), 'sid': str(f['id']), 'title': f.get('title') or '',
+                            'count': f.get('media_count') or 0, 'label': f'收藏的合集 · {f.get("title") or ""}'})
+        elif f.get('type') == 11 and f.get('id'):
+            src = _fav_source(f)
+            src['label'] = f'收藏的收藏夹 · {f.get("title") or ""}'
+            sources.append(src)
+    return sources, col.get('has_more')
+
+
+def later_source(get):
+    tv = get('/x/v2/history/toview', {'ps': 1})
+    return {'key': 'watchlater', 'kind': '稍后再看', 'title': '稍后再看', 'count': tv.get('count') or 0,
+            'label': '稍后再看'}
+
+
 def space_sources(mid, s=None):
     """UP 主主页：投稿视频 + 合集 + 系列 + 公开的收藏夹。返回 (UP 主名字, [来源])"""
-    s = s or _session()
-    card = _get(s, '/x/web-interface/card', {'mid': mid})
+    get = partial(_get, s or _session())
+    card = get('/x/web-interface/card', {'mid': mid})
     name = (card.get('card') or {}).get('name') or f'UID {mid}'
     sources = [{'key': f'up:{mid}', 'kind': '投稿视频', 'mid': str(mid), 'title': name,
                 'count': card.get('archive_count') or 0, 'label': '投稿视频'}]
-    try:
-        lists = _get(s, '/x/polymer/web-space/seasons_series_list', {'mid': mid, 'page_num': 1, 'page_size': 20})
-        items = lists.get('items_lists') or {}
-        for x in items.get('seasons_list') or []:
-            m = x.get('meta') or {}
-            if m.get('season_id'):
-                sources.append({'key': f'season:{mid}:{m["season_id"]}', 'kind': '合集', 'mid': str(mid),
-                                'sid': str(m['season_id']), 'title': m.get('name') or '', 'count': m.get('total') or 0,
-                                'label': f'合集 · {m.get("name") or ""}'})
-        for x in items.get('series_list') or []:
-            m = x.get('meta') or {}
-            if m.get('series_id'):
-                sources.append({'key': f'series:{mid}:{m["series_id"]}', 'kind': '系列', 'mid': str(mid),
-                                'sid': str(m['series_id']), 'title': m.get('name') or '', 'count': m.get('total') or 0,
-                                'label': f'系列 · {m.get("name") or ""}'})
-    except ListError:
-        pass            # 合集 / 系列读不到不影响投稿列表
-    try:
-        favs = _get(s, '/x/v3/fav/folder/created/list-all', {'up_mid': mid})
-        sources += [_fav_source(f) for f in favs.get('list') or [] if f.get('id')]
-    except ListError:
-        pass
+    for load in (archive_sources, created_sources):
+        try:
+            sources.extend(load(mid, get))
+        except ListError:
+            pass  # 附属来源读不到不影响投稿列表
     return name, sources
 
 
@@ -241,61 +269,48 @@ def my_sources(s=None):
     """登录账号自己的：全部收藏夹（含私密）、收藏的合集 / 别人的收藏夹、稍后再看。返回 (账号名, [来源])"""
     if not bilibili.is_logged_in():
         raise ListError(_ERRORS[-101])
-    s = s or _session()
-    nav = _get(s, '/x/web-interface/nav', {})
+    get = partial(_get, s or _session())
+    nav = get('/x/web-interface/nav', {})
     if not nav.get('isLogin'):
         raise ListError('B站 登录已过期：左下角头像菜单里重新扫码登录')
     mid, name = nav.get('mid'), nav.get('uname') or '我'
-    favs = _get(s, '/x/v3/fav/folder/created/list-all', {'up_mid': mid})
-    sources = [_fav_source(f) for f in favs.get('list') or [] if f.get('id')]
+    sources = created_sources(mid, get)
     try:
-        pn = 1
-        while pn <= 5:
-            col = _get(s, '/x/v3/fav/folder/collected/list', {'up_mid': mid, 'pn': pn, 'ps': 20, 'platform': 'web'})
-            for f in col.get('list') or []:
-                if f.get('type') == 21 and f.get('id'):          # 收藏的合集
-                    sources.append({'key': f'season:{f.get("mid") or 0}:{f["id"]}', 'kind': '合集',
-                                    'mid': str(f.get('mid') or ''), 'sid': str(f['id']), 'title': f.get('title') or '',
-                                    'count': f.get('media_count') or 0,
-                                    'label': f'收藏的合集 · {f.get("title") or ""}'})
-                elif f.get('type') == 11 and f.get('id'):        # 收藏的别人的收藏夹
-                    src = _fav_source(f)
-                    src['label'] = f'收藏的收藏夹 · {f.get("title") or ""}'
-                    sources.append(src)
-            if not col.get('has_more'):
+        for pn in range(1, 6):
+            rows, more = collected_page(mid, pn, get)
+            sources.extend(rows)
+            if not more:
                 break
-            pn += 1
     except ListError:
         pass
     try:
-        tv = _get(s, '/x/v2/history/toview', {'ps': 1})
-        sources.append({'key': 'watchlater', 'kind': '稍后再看', 'title': '稍后再看', 'count': tv.get('count') or 0,
-                        'label': '稍后再看'})
+        sources.append(later_source(get))
     except ListError:
         pass
     return name, sources
 
 
-def post_page(source, cursor, seen, s=None, proxy=None):
+def post_page(source, cursor, seen, s=None, proxy=None, *, get=None, client_info=_DM):
     """读取一页投稿，不修改调用方的进度。两端只在本次请求仍然有效时接收结果。"""
-    if s is None:
+    if get is None and s is None:
         with _session(proxy) as client:
-            return post_page(source, cursor, seen, s=client)
+            return post_page(source, cursor, seen, s=client, client_info=client_info)
+    get = get or partial(_get, s)
     pn = cursor.get('next', 1)
     if not pn:
         return [], cursor
     mid, alt = source['mid'], cursor.get('alt', False)
     if not alt:
         try:
-            d = _get(s, '/x/space/wbi/arc/search', {'mid': mid, 'ps': 50, 'pn': pn, 'order': 'pubdate',
-                                                    'platform': 'web', **_DM}, sign=True, tries=1, posts=True)
+            d = get('/x/space/wbi/arc/search', {'mid': mid, 'ps': 50, 'pn': pn, 'order': 'pubdate',
+                                                    'platform': 'web', **client_info}, sign=True, tries=1, posts=True)
         except ListError as e:
             # 只在第一页沿用原有的兼容来源。遇到站点限制停下，不反复请求。
             if pn != 1 or isinstance(e, Restricted) or str(e) in _ERRORS.values():
                 raise
             alt = True
     if alt:
-        d = _get(s, '/x/series/recArchivesByKeywords', {'mid': mid, 'keywords': '', 'ps': 100, 'pn': pn}, tries=1, posts=True)
+        d = get('/x/series/recArchivesByKeywords', {'mid': mid, 'keywords': '', 'ps': 100, 'pn': pn}, tries=1, posts=True)
     raw = (d.get('archives') if alt else (d.get('list') or {}).get('vlist'))
     if not isinstance(raw, list):
         raise ListError('B站没有返回投稿列表，请稍后再试')
@@ -318,6 +333,35 @@ def post_page(source, cursor, seen, s=None, proxy=None):
             note = '网站没有返回更多投稿，已保留读到的内容'
     more = bool(rows) and (have < total if total else len(raw) >= (100 if alt else 50))
     return rows, {'next': pn + 1 if more else 0, 'total': total, 'alt': alt, 'note': note}
+
+
+def video_page(source, pn, get, *, invalid_field=None):
+    """读取非投稿来源的一页。保留原响应的总数和分页信息，是否续读由调用方决定。"""
+    kind = source.get('kind')
+    if kind == '收藏夹':
+        size = 20
+        data = get('/x/v3/fav/resource/list', {'media_id': source['fid'], 'pn': pn, 'ps': size, 'platform': 'web'})
+        raw = [m for m in data.get('medias') or [] if m.get('type') == 2]
+        invalid_field = 'attr'
+    elif kind == '稍后再看':
+        size = MAX_ENTRIES
+        data = get('/x/v2/history/toview', {'ps': size})
+        raw = data.get('list') or []
+    elif kind in ('合集', '系列'):
+        size = 100
+        if kind == '合集':
+            data = get('/x/polymer/web-space/seasons_archives_list',
+                       {'mid': source.get('mid') or 0, 'season_id': source['sid'], 'page_num': pn,
+                        'page_size': size, 'sort_reverse': 'false'})
+        else:
+            data = get('/x/series/archives', {'mid': source['mid'], 'series_id': source['sid'], 'pn': pn,
+                                              'ps': size, 'sort': 'desc'})
+        raw = data.get('archives') or []
+    else:
+        raise ListError(f'不认识的列表：{kind}')
+    rows = [_video_entry(v['bvid'], v.get('title'), v.get('duration'),
+                         invalid=invalid_field and v.get(invalid_field, 0) != 0) for v in raw if v.get('bvid')]
+    return rows, data, size
 
 
 def load(source, s=None, should_stop=None, limit=MAX_ENTRIES):
@@ -343,46 +387,22 @@ def load(source, s=None, should_stop=None, limit=MAX_ENTRIES):
             source['count'] = posts['total']
             if not posts['next']:
                 break
-    elif kind == '合集':
-        pn = 1
+    elif kind in ('合集', '系列', '收藏夹', '稍后再看'):
+        pn, get = 1, partial(_get, s)
         while len(out) < limit and not stop():
-            d = _get(s, '/x/polymer/web-space/seasons_archives_list',
-                     {'mid': source.get('mid') or 0, 'season_id': source['sid'], 'page_num': pn, 'page_size': 100,
-                      'sort_reverse': 'false'})
-            arcs = d.get('archives') or []
-            out += [_video_entry(a['bvid'], a.get('title'), a.get('duration')) for a in arcs if a.get('bvid')]
-            page = d.get('page') or {}
-            if not arcs or len(out) >= (page.get('total') or 0):
+            rows, data, _ = video_page(source, pn, get)
+            out.extend(rows)
+            if kind == '稍后再看':
+                break
+            if kind == '收藏夹':
+                if pn == 1 and data.get('info'):
+                    source.setdefault('title', data['info'].get('title') or '')
+                    source['count'] = data['info'].get('media_count') or source.get('count') or 0
+                if not data.get('has_more'):
+                    break
+            elif not data.get('archives') or len(out) >= ((data.get('page') or {}).get('total') or 0):
                 break
             pn += 1
-    elif kind == '系列':
-        pn = 1
-        while len(out) < limit and not stop():
-            d = _get(s, '/x/series/archives', {'mid': source['mid'], 'series_id': source['sid'], 'pn': pn, 'ps': 100,
-                                               'sort': 'desc'})
-            arcs = d.get('archives') or []
-            out += [_video_entry(a['bvid'], a.get('title'), a.get('duration')) for a in arcs if a.get('bvid')]
-            page = d.get('page') or {}
-            if not arcs or len(out) >= (page.get('total') or 0):
-                break
-            pn += 1
-    elif kind == '收藏夹':
-        pn = 1
-        while len(out) < limit and not stop():
-            d = _get(s, '/x/v3/fav/resource/list', {'media_id': source['fid'], 'pn': pn, 'ps': 20, 'platform': 'web'})
-            if pn == 1 and d.get('info'):
-                source.setdefault('title', (d['info'] or {}).get('title') or '')
-                source['count'] = (d['info'] or {}).get('media_count') or source.get('count') or 0
-            for m in d.get('medias') or []:
-                if m.get('type') != 2 or not m.get('bvid'):
-                    continue            # 音频、课程等不是视频
-                out.append(_video_entry(m['bvid'], m.get('title'), m.get('duration'), invalid=m.get('attr', 0) != 0))
-            if not d.get('has_more'):
-                break
-            pn += 1
-    elif kind == '稍后再看':
-        d = _get(s, '/x/v2/history/toview', {'ps': 1000})
-        out = [_video_entry(v['bvid'], v.get('title'), v.get('duration')) for v in d.get('list') or [] if v.get('bvid')]
     else:
         raise ListError(f'不认识的列表：{kind}')
     return out[:limit]
