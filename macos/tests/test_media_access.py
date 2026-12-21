@@ -40,6 +40,77 @@ class AccessTest(unittest.TestCase):
         self.store.install('bilibili', revision, list(cookies), self.identity)
         return self.store.lookup('https://b23.tv/link', revision)
 
+    def test_only_bilibili_stream_expiry_and_signature_may_rotate(self):
+        from macos.engine.media_selection import same_bilibili_stream
+        base = 'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/02/01/102/102-1-32.m4s'
+        old = base + '?platform=pc&deadline=2000000001&upsig=' + 'a' * 32
+        new = base + '?platform=pc&deadline=2000000002&upsig=' + 'b' * 32
+
+        def track(url):
+            return dict(url=url, url_candidates=[url, url.replace('mirrorali', 'mirrorhw')])
+
+        self.assertTrue(same_bilibili_stream(track(old), track(new), '102', '32'))
+        for cid, fid in [('101', '32'), ('102', '64'), (None, '32')]:
+            self.assertFalse(same_bilibili_stream(track(old), track(new), cid, fid))
+        for changed in (new.replace('platform=pc', 'platform=app'), new.replace('platform', 'file'),
+                        new.replace('mirrorali', 'mirrorcos'), new.replace('102-1-', '102-2-'),
+                        new.replace('upsig', 'token'), new + '&deadline=2000000003',
+                        new + '#fragment', new + '&other=1', new + '&upsig=bad'):
+            self.assertFalse(same_bilibili_stream(track(old), track(changed), '102', '32'))
+        for fragment, altered in [('bilivideo.com', 'bilivideo.com.invalid'), ('https:', 'http:'),
+                                  ('102-1-32', '999-1-32'), ('platform=pc', '%75psig=extra')]:
+            self.assertFalse(same_bilibili_stream(track(old.replace(fragment, altered)),
+                                                  track(new.replace(fragment, altered)), '102', '32'))
+        for change in ([], [new], list(reversed(track(new)['url_candidates'])), [new, new + '&other=1']):
+            self.assertFalse(same_bilibili_stream(track(old), dict(track(new), url_candidates=change), '102', '32'))
+
+        # Speed ranking can promote even an unchanged backup to primary.
+        other = old.replace('102-1-32', '999-1-32')
+        self.assertFalse(same_bilibili_stream(dict(url=old, url_candidates=[old, other]),
+                                              dict(url=new, url_candidates=[new, other]), '102', '32'))
+
+    def test_bilibili_expiry_during_transfer_requires_confirmation(self):
+        # Exercise upstream's second _reparse after a CDN 403. A third pair
+        # would be usable, but only the pre-transfer refresh may rotate it.
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = f"""
+import sys
+from pathlib import Path
+from queue import Queue
+from uuid import uuid4
+sys.path.insert(0, {str(ROOT)!r})
+from macos.engine.media_core import MediaCore
+from macos.tests.bilibili_samples import install
+extractions = install(Path.cwd(), expire_second=True)
+engine = MediaCore()
+try:
+    grant = {cookie(path='/', value='synthetic-session')!r}
+    engine.access.install('bilibili', {REVISION!r}, [grant], str(uuid4()))
+    url = 'https://www.bilibili.com/video/BV1111111111?p=2'
+    item, video, formats = next(engine.parse(url, access_revision={REVISION!r}))
+    option = formats[item['formats'][0]['formatId']]
+    def transfer():
+        events = Queue()
+        engine.downloads.start(video, option, str(Path.cwd()), 'probe', events.put)
+        while (event := events.get(timeout=10))['status'] == 'progress':
+            pass
+        print(extractions(), event['status'], event.get('code'))
+
+    transfer()
+    # A higher quality originally shown on the card must never fall back
+    # to a lower quality, even when the stream ID stays the same.
+    selected = next(f for f in video.info['formats'] if f['format_id'] == option.format)
+    selected['quality'] = 64
+    transfer()
+finally:
+    engine.close()
+"""
+            result = subprocess.run([sys.executable, '-I', '-B', '-c', probe], cwd=tmp,
+                                    env=dict(HOME=tmp, APPDATA=tmp, TMPDIR=tmp, NO_PROXY='*'),
+                                    capture_output=True, check=True, timeout=20)
+            self.assertEqual(result.stdout.splitlines(), [b'3 failed selection_changed', b'4 failed selection_changed'])
+            self.assertEqual(result.stderr, b'')
+
     def test_revocation_during_request_preparation(self):
         for mode in ("revoke", "expire"):
             access = self.install(cookie(expires=self.now + 1))
