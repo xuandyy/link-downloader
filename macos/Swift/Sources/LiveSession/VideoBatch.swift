@@ -131,18 +131,19 @@ extension WindowSession {
         begin(batch.rows[i].entry.url, revision: batch.revision)
     }
 
+    private func expireVideoAccess() {
+        releaseVideos()
+        notice = advice("access_expired")
+    }
+
     func finishVideo(code: String?, cards: [ResultCard]) {
         guard let i = videoBatch?.current else { return }
-        videoBatch?.current = nil
-        if code == "access_expired" {
-            releaseVideos()
-            notice = advice("access_expired")
-            return
-        }
+        if code == "access_expired" { expireVideoAccess(); return }
         if code == "list_capacity", resultSlots == 64 {
             videoBatch?.rows[i].status = "解析失败，单项超过 64 个结果。请指定分集。"
             videoBatch?.rows[i].canRetry = true
         } else if code == "list_capacity" {
+            videoBatch?.current = nil
             videoBatch?.message = "此作品的结果超过剩余容量。请释放已处理结果再试。"
             videoBatch?.rows[i].status = "容量不足"
             let retry = videoBatch?.next != i
@@ -161,11 +162,8 @@ extension WindowSession {
                 // Keep the single parse channel until admission is known. A
                 // revoked grant must not start even one more parse.
                 videoBatch?.rows[i].cardID = card.id
-                videoBatch?.current = i
                 parsing = true
                 if submit(card, to: batch.directory, identity: identity) != nil { return }
-                parsing = false
-                videoBatch?.current = nil
                 videoBatch?.rows[i].status = "未受理，请在卡片上确认"
             }
         } else {
@@ -175,6 +173,9 @@ extension WindowSession {
     }
 
     private func advanceVideo(_ i: Int, code: String?) {
+        guard videoBatch?.current == i else { return }
+        parsing = false
+        videoBatch?.current = nil
         guard videoBatch?.next == i else { return }
         videoBatch?.next += 1
         if code == "site_restricted" || code == "access_denied" {
@@ -185,7 +186,7 @@ extension WindowSession {
     }
 
     func submittedVideo(_ card: ResultCard, request: Int) {
-        guard let i = videoBatch?.rows.firstIndex(where: { $0.cardID == card.id }) else { return }
+        guard let i = videoBatch?.rows.firstIndex(where: { $0.cardID == card.id && $0.request == nil }) else { return }
         videoBatch?.rows[i].request = request
         videoBatch?.rows[i].canRetry = false
         videoBatch?.rows[i].status = "等待受理"
@@ -193,11 +194,7 @@ extension WindowSession {
 
     func receivedVideo(_ request: Int, task: DownloadTask, code: String? = nil) {
         guard let i = videoBatch?.rows.firstIndex(where: { $0.request == request }) else { return }
-        if code == "access_expired" {
-            releaseVideos()
-            notice = advice("access_expired")
-            return
-        }
+        if code == "access_expired" { expireVideoAccess(); return }
         videoBatch?.rows[i].request = nil
         if !task.canRetry { videoBatch?.rows[i].cardID = nil }
         switch task.status {
@@ -207,9 +204,6 @@ extension WindowSession {
             videoBatch?.rows[i].status = task.message
             videoBatch?.rows[i].canRetry = task.canRetry
         }
-        guard videoBatch?.current == i else { return }
-        parsing = false
-        videoBatch?.current = nil
         advanceVideo(i, code: code)
     }
 
