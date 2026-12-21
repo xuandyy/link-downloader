@@ -2,6 +2,8 @@
 
 ## 当前交接
 
+**2026-12-21 · [复用整理](#复用整理) 产品版本 `1ae6e53`。** 首次核验与复查共用样本，单视频信息和字幕选语接回原作者，保留[直链回读保护](UPSTREAM.md#直链传输复用实测)。本次只构建隔离验收包，未替换下述日用版。源码基线仍为原作者 v2.9.2。
+
 **2026-12-21 · B 站公开和本人收藏夹已可用，主页投稿仍受限。** [#86](https://github.com/xuandyy/link-downloader/issues/86) 的产品版本为 [`41dfded`](https://github.com/xuandyy/link-downloader/commit/41dfded)，在首轮 `8afcca9` 上复用原作者的单页与来源逻辑。上游保持 [v2.9.2](https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.2)（`3347acc`）。[集成授权](https://github.com/xuandyy/link-downloader/issues/86#issuecomment-7915151197)与[后续补验](https://github.com/xuandyy/link-downloader/issues/93)分开核对。
 
 - **接手**　了解[维护者的目标与协作偏好](../AGENTS.md#先认识项目和维护者)和[临时签名条件](../AGENTS.md#长期开发条件)，跟读[一条下载路径](#架构与源码入口)。按[改动选测试](TESTING.md#按改动选择验证范围)，恢复或合入先查[哪些结果可以复用](TESTING.md#中断与集成)。
@@ -11,7 +13,7 @@
 
 个人日用版可直接从 Finder 打开仓库下的 `build/macos/链接解析下载器.app`，换工作树时按[构建方法](#构建独立应用)生成。只使用可信的本机临时签名副本。旧的验收包使用临时目录，登录和成品不会自动迁移。
 
-**本批止于 #93。** [公开收藏夹实测](https://github.com/xuandyy/link-downloader/issues/87#issuecomment-7916240455)已从选择到下载、解码、同名保留和历史重开。维护者[亲验本人收藏夹](https://github.com/xuandyy/link-downloader/issues/92#issuecomment-7916361667)可打开目录并查看视频。匿名主页在账号检查步骤收到站点码 `-101`，本人登录后在投稿步骤收到 HTTP 412。保留 [#88](https://github.com/xuandyy/link-downloader/issues/88) 和 [#93](https://github.com/xuandyy/link-downloader/issues/93) 待验，领队待访问条件变化后补验。无需本人反复尝试。下一批由维护者另行启动，不自动进入 [Phase 5](ROADMAP.md#后续批次与停止点)。未同步上游、未公开发布。X 待 M2 实站复验。
+**列表批次止于 #93。** [公开收藏夹实测](https://github.com/xuandyy/link-downloader/issues/87#issuecomment-7916240455)已从选择到下载、解码、同名保留和历史重开。维护者[亲验本人收藏夹](https://github.com/xuandyy/link-downloader/issues/92#issuecomment-7916361667)可打开目录并查看视频。匿名主页在账号检查步骤收到站点码 `-101`，本人登录后在投稿步骤收到 HTTP 412。保留 [#88](https://github.com/xuandyy/link-downloader/issues/88) 和 [#93](https://github.com/xuandyy/link-downloader/issues/93) 待验，领队待访问条件变化后补验。无需本人反复尝试。下一批由维护者另行启动，不自动进入 [Phase 5](ROADMAP.md#后续批次与停止点)。未同步上游、未公开发布。X 待 M2 实站复验。
 
 ## 使用 B 站列表
 
@@ -186,6 +188,16 @@ macos/Swift/.build/debug/media-cli </dev/null
 普通任务单帧最多 1 MiB。引擎拒绝重复键、非有限浮点数、超深嵌套与孤立代理字符，合并同一任务的进度，待发队列最多 256 条，单帧写入限 3 秒。受理上限返回 `busy`。跨卷返回 `cross_device`，空间不足返回 `insufficient_space`。遇到 `ownership_changed` 或 `unknown_outcome` 先核对现场。详见[错误提示](Swift/Sources/LiveSession/Downloads.swift)、[文件边界 B1–B3](specs/01-file-safety-draft.md#已确认的文件安全边界)和[缺片及解码决定 D2、D6](specs/01-file-safety-draft.md#已确认的媒体交付决定)。
 
 ## 当前验证基线
+
+### 复用整理
+
+维护者授权独立维护批次，分步提交、独审与完整回归通过后合入并推送个人分支，只清理本批临时产物。未开新单、未替换日用包。回退可在独立目录用 `ae6bdd2` 与空资料验证，保留原任务和成品。按提交撤销时先撤 Mac 调用，再撤共享的 `9d10b75`。
+
+- **复用与差异。** [媒体解析](engine/media_core.py) 调用原作者 `Parser._make`，保留无标题时隐藏网址和过滤不支持格式。[字幕](engine/media_subtitles.py) 接回 `pick_subtitles`，保留人工优先、普通中文自动轨、标签和来源去重。下载中刷新与重启恢复共用选轨字段，保留旧记录顺序与不同的地址核对。恢复副本不再计算会被丢弃的摘要，仍逐段回读。分片和直链见[实测](UPSTREAM.md#直链传输复用实测)。
+- **账号。** 媒体与认证辅助进程共用系统代理选择。回环测试发现环境例外干扰显式代理，改后按实际主机选路。首次保存的 Swift 只读请求和 Python 复查续期职责不同，用 [13 组虚构响应](tests/bili_nav.json) 固定相同判定。独审发现异常会员资料及未登录响应可能影响续期判定、同名字幕可能丢失原语言轨，已复现、修订并复核。
+- **实包。** 隔离签名应用的真实引擎配合发布构建的窗口会话完成双解析、选档、下载、历史重开及音视频完整解码。B 站两条 360p 样本约 82 秒及 60 秒，分别缺字幕、要求登录；抖音 576p 约 229 秒，缺字幕。受控应用引擎另验 SRT 正文、同名保留和重开。第一次脚本误用仅对过期卡片生效的重新解析，改用清卡后再次解析。临时路径重复斜杠导致首个历史无法显示，`1ae6e53` 统一任务、历史和字幕的目录判断，复验两份原资料均可重开。未操作私人账号，未实测真实代理、小红书和 X 本轮下载、完整图形界面或最低系统版本。
+
+- **验证与清理。** 传输专项首轮因误去掉逐轨核验仍用的 Counter 失败 8 项，恢复后 27 项通过。认证、传输与恢复、窗口与字幕分别独审，修订后增量独审及交接检查通过。完整检查从 `e6134cd` 启动，522.38 秒通过，Swift 187、Mac Python 348、上游 Python 677、Go vet 及 15 包，跳过 7 项 Windows 专属，未超时。完整检查的 Swift 组结束后发现上述重复斜杠问题，仅修改 Swift 并在 `1ae6e53` 补跑 `./macos/check swift`，188 项通过。保留本机 `build/macos/reuse-CoZNhC/` 的对照探针和脱敏日志，临时应用、样本及本次 Swift 编译输出已回收。
 
 ### Phase 4 后的两批维护
 

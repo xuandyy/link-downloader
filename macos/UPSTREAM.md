@@ -140,6 +140,16 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 | 直链多连接 | [HttpFD 适配](engine/media_transfer.py)沿用上游资格判断，不走 `FastHttpFD` 按名删除的回退。回环验证并发请求、强实体标识、区间覆盖与完整摘要。Range 探测时换入临时文件，回退、断流重试和取消均保留换入物，再测多任务并发 |
 | 工具与独立应用 | 工具更新后核对[逐轨探测和严格解码](engine/media_validation.py)、[进程组](engine/media_process.py)在引擎退出、子进程继续写入和并发取消时的清理。引入原作者 [#62](https://github.com/MoyerZhang-Claude/link-downloader/pull/62) 时，只有[安装](scripts/media_tools.py)、[预检](engine/media_core.py)及[实包联验](TESTING.md#独立应用联验)都能脱离 `.exe` 链接发现工具、合并、核验、拒绝缺件，才移除链接要求。保留固定版本和校验值 |
 
+### 直链传输复用实测
+
+2026-12-21 对照 v2.9.2 的 [Android 调用](../android/app/src/main/python/bridge_download.py#L659)、[FastDownloader](../app/fastdl.py#L385) 与 [Mac 直链](engine/media_transfer.py)。三种调用均使用同一份 2.25 MiB 虚构响应和真实临时文件。原作者底层按 Android 方式绑定临时文件，第二组给这个调用额外注入 Mac 的区间响应核对，第三组跑 Mac 的实际 HttpFD。没有启动 Android 应用。
+
+- 双连接、断流补齐、暂停后重开三组均交付相同字节，按名换入新文件时三组都停下并保留换入物。
+- 恢复时分别移除强标签、返回错误结束位置、移除长度、改变最终地址、改变编码。原作者底层在数据仍正确的样本上接受了这五种回复，后两组均拒绝。仅靠响应检查可以消除这部分差异。
+- 在首次进度回调里原地改写已收到的首字节，路径和文件身份不变。原作者底层两种调用均正常返回，文件内容与样本不同。Mac 在发布前报内容已变化。该实验只评价底层返回，不能推断 Android 最终交付结果。
+
+因此保留原作者的调度、节点测速、多连接资格和分片决策，Mac 继续负责受控写入、停稳与区间回读。直链与分片共用 [响应核对](engine/media_requests.py)。上游支持注入写入对象和已收区间凭据，或有等效核验时，重跑[区间恢复](tests/test_media_checkpoint.py)、[断流](tests/test_media_transfer.py)及[换入和改写](tests/test_media_cli.py)后再评估。当前不维护第二条生产下载路径。
+
 ## 何时调整复用范围
 
 沿用[长期方向](ROADMAP.md#逐步降低对上游的依赖)。在同步演练或故障复盘中区分上游核心、第三方依赖与 Mac 适配的问题，记录受影响行为、反复变化的接口及处理冲突和补测的时间。
