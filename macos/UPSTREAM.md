@@ -96,6 +96,10 @@ git status -sb
 
 ## 共享源码修改清单
 
+### 分片缺失统计
+
+[FragState.missing_summary](../app/fragfix.py) 从原作者提示函数提取每轨缺片统计，原有提示与 Mac [交付回执](engine/media_fragments.py) 共用同一份结果，分片重试和跳过条件不变。同步时用两轨不同缺失比例核对数值及旧文案。上游提供相同统计后改接该入口，回退时先恢复 Mac 调用方，再撤共享补丁。
+
 ### B 站列表单页与来源
 
 按 [#86 更新后的 I4](https://github.com/xuandyy/link-downloader/issues/86) 在 [bili_lists.py](../app/bili_lists.py) 提取单页读取、来源转换与站点响应检查。原桌面和 Android 调用仍默认用原会话、参数与整表加载方式。Mac 传入限于本站的读取函数，在本机授权下按页确认和取消。投稿使用相同的分页与签名函数，客户端环境由调用方如实提供。保持桌面凭据读取关闭。

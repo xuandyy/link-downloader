@@ -94,6 +94,14 @@ class FragFixTest(unittest.TestCase):
     """分片视频（HLS）：某一片一直下不下来时停在 98%（1-10）；暂停再继续丢段（断点文件记错）"""
     SEGS = 30
 
+    def test_missing_summary_uses_largest_count_and_largest_duration(self):
+        state = fragfix.FragState()
+        self.assertEqual(state.missing_summary(60), (0, 0, False))
+        state.load({'total': {'v': 30, 'a': 5}, 'missing': [
+            ['v', 3, 'gone'], ['v', 5, 'gone'], ['a', 2, 'gone']]})
+        self.assertEqual(state.missing_summary(60), (2, 12, True))
+        self.assertEqual(state.note(60), '服务器上缺了 2 小段视频（约 12 秒），已跳过')
+
     def setUp(self):
         core.yt()
         self.dir = tempfile.mkdtemp(prefix='vd-frag-', dir=_TMP)

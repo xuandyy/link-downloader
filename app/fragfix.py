@@ -100,19 +100,26 @@ class FragState:
     def dead_text(self):
         return '、'.join(str(n) for _s, n in sorted(self.dead))
 
-    def note(self, duration=0):
-        """下完后告诉用户缺了多少；没有缺返回空"""
+    def missing_summary(self, duration=0):
+        """返回缺片数、估算秒数、是否全部确认缺失。前两项分别取各轨最大值。"""
         with self._lock:
             missing, total = dict(self.missing), dict(self.total)
         if not missing:
-            return ''
+            return 0, 0, False
         per = {}
         for s, _n in missing:
             per[s] = per.get(s, 0) + 1
         count = max(per.values())           # 视频、音频各缺几段时，按多的那一路说
         sec = max((duration or 0) * k / total[s] if total.get(s) else 0 for s, k in per.items())
+        return count, sec, all(v == 'gone' for v in missing.values())
+
+    def note(self, duration=0):
+        """下完后告诉用户缺了多少；没有缺返回空"""
+        count, sec, gone = self.missing_summary(duration)
+        if not count:
+            return ''
         span = f'（约 {max(1, round(sec))} 秒）' if 0 < sec < 90 else f'（约 {sec / 60:.0f} 分钟）' if sec else ''
-        if all(v == 'gone' for v in missing.values()):
+        if gone:
             return f'服务器上缺了 {count} 小段视频{span}，已跳过'
         return f'有 {count} 小段视频{span}一直下不下来，已跳过；想要完整的可以过会儿重新下载'
 
