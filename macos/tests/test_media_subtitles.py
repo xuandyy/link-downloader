@@ -212,6 +212,17 @@ Network.proxies = lambda self, url: ({{}} if url.startswith('https://api.bilibil
         self.assertTrue((root / 'requested').exists())
         self.assertEqual((result['kind'], result['language']), ('automatic', 'zh'))
         self.assertEqual(Path(result['path']).read_text(), '1\n00:00:00,150 --> 00:00:01,250\n第二集\n\n')
+        valid = (root / 'cc.json').read_bytes()
+        for content in (None, 42, '   '):
+            with self.subTest(content=content):
+                (root / 'cc.json').write_text(json.dumps({'body': [
+                    {'content': '正常', 'from': 0.1, 'to': 0.5},
+                    {'content': content, 'from': 0.6, 'to': 1.5}]}))
+                invalid, = self.download(p, params)['subtitleResults']
+                self.assertEqual(invalid['status'], 'failed')
+                self.assertEqual(invalid['code'], 'invalid_subtitle')
+                self.assertEqual(len(list(self.client.dest.glob('*.srt'))), 1)
+        (root / 'cc.json').write_bytes(valid)
         index['data']['cid'] = 101
         (root / 'index.json').write_text(json.dumps(index))
         bad, = self.download(p, params)['subtitleResults']
@@ -407,3 +418,63 @@ media_storage._exclusive = wait
         self.assertEqual(item['subtitleResults'], p.events[-1]['subtitleResults'])
         self.assertEqual(len(list(client.dest.iterdir())), 3)
         client.stop(again)
+
+    def test_last_track_verification_cannot_mask_a_changed_earlier_file(self):
+        client = self.client
+        for stage, name in [('reopen', '课程.mp4'), ('reopen', '课程.zh.srt'), ('shutdown', '课程.zh.srt')]:
+            with self.subTest(stage=stage, name=name):
+                client.library = client.home / (stage + name)
+                client.dest = client.home / ('out-' + stage + name)
+                client.dest.mkdir()
+                target = client.dest / name
+                swap = f"""
+from pathlib import Path
+original_open = os.open
+def swap_at_last_track(path, *args, **kwargs):
+    if path == '课程.en.srt':
+        os.open = original_open
+        target = Path({str(target)!r})
+        old = target.rename(target.with_name('original'))
+        target.write_bytes(old.read_bytes())
+    return original_open(path, *args, **kwargs)
+os.open = swap_at_last_track
+"""
+                p = self.open(self.two_tracks() + """
+from macos.engine.media_jobs import Jobs
+from macos.engine.media_core import MediaError
+finish = Jobs.finish
+def fail(*args, **kwargs):
+    Jobs.finish = finish
+    raise MediaError('library_write')
+Jobs.finish = fail
+""" + (swap if stage == 'shutdown' else ''))
+                params = self.selection(p)
+                ref = client.call(p, 'download', **params, operationId=uuid4().hex, subtitles=True)['result']
+                event = client.finish(p, ref['taskId'])[-1]
+                self.assertEqual(event['code'], 'unknown_outcome')
+                if stage == 'shutdown':
+                    self.assertEqual(client.call(p, 'shutdown')['error']['code'], 'library_write')
+                    client.stop(p)
+                    p = self.open()
+                else:
+                    p.kill()
+                    p.wait(timeout=5)
+                    p = self.open(swap)
+                    job, = client.call(p, 'jobs')['result']['items']
+                    retry = client.call(p, 'reconcile', jobId=job['jobId'], version=job['version'])['result']
+                    event = client.finish(p, retry['taskId'])[-1]
+                self.assertEqual(target.read_bytes(), (client.dest / 'original').read_bytes())
+                history = client.call(p, 'history')['result']['items']
+                if name.endswith('.mp4'):
+                    self.assertEqual(event['status'], 'failed')
+                    self.assertEqual(event['code'], 'unknown_outcome')
+                    self.assertFalse(history)
+                    self.assertEqual([t['status'] for t in event['subtitleResults']], ['delivered'] * 2)
+                else:
+                    item, = history
+                    self.assertEqual(item['status'], 'delivered')
+                    first, last = item['subtitleResults']
+                    self.assertEqual(first['status'], 'unknown')
+                    self.assertNotIn('path', first)
+                    self.assertEqual(last['status'], 'delivered')
+                client.stop(p)

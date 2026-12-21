@@ -164,7 +164,13 @@ def _read(task, label, track):
                 return dict(label, status='failed', code='fetch_failed'), None
         if track.get('ext') == 'bili-json':
             from yt_dlp.extractor.bilibili import BilibiliBaseIE
-            raw = BilibiliBaseIE().json2srt(json.loads(raw)).encode()
+            captions = json.loads(raw)
+            # json2srt stringifies non-text values, including JSON null.
+            for cue in captions['body']:
+                content = cue['content']
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError
+            raw = BilibiliBaseIE().json2srt(captions).encode()
         data = _srt(raw)
         # Inline tracks, JSON and entity decoding can reconstruct text which
         # was absent from the raw network bytes. Check the actual output too.
