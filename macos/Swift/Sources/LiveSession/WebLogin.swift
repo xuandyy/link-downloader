@@ -4,7 +4,9 @@ import WebKit
 /// One disposable browser per login attempt. Only the account actor can commit a result.
 @MainActor
 public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
-    public enum State { case initial, loading, ready, verifying, restricted, unavailable, closed }
+    public enum State: Equatable {
+        case initial, loading, ready, verifying, restricted, httpError(Int), loadFailed, unavailable, closed
+    }
     @Published public private(set) var state: State = .initial
     public var page: NSView? { view }
     public var host: String? { view?.url?.host }
@@ -76,7 +78,7 @@ public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, W
             }
             configuration.userContentController.add(policy)
         } catch {
-            restrict()
+            fail(.unavailable)
             return
         }
         let browser = WKWebView(frame: .zero, configuration: configuration)
@@ -99,6 +101,12 @@ public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, W
             return SessionCookie(name: cookie.name, value: cookie.value, domain: host, path: cookie.path,
                                  secure: cookie.isSecure, hostOnly: !domain.hasPrefix("."),
                                  expires: cookie.expiresDate?.timeIntervalSince1970)
+        }
+        // The page can finish loading long before the user signs in. Keep the
+        // isolated browser open on an early click. Never submit automatically.
+        guard candidate.contains(where: { $0.name == site.requiredCookie && !$0.value.isEmpty }) else {
+            state = .ready
+            return .invalid
         }
         let check = Task { await accounts.complete(operation, cookies: candidate) }
         verification = check
@@ -128,9 +136,9 @@ public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, W
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     }
 
-    private func restrict() {
+    private func fail(_ reason: State) {
         guard state == .loading || state == .ready else { return }
-        state = .restricted
+        state = reason
         Task { await clear() }
     }
 
@@ -143,20 +151,40 @@ public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, W
     public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
         -> WKNavigationActionPolicy {
         guard view === webView, state == .loading || state == .ready else { return .cancel }
-        guard let frame = action.targetFrame, allows(action.request.url), !action.shouldPerformDownload else {
-            restrict()
+        return actionPolicy(action.request.url, mainFrame: action.targetFrame?.isMainFrame,
+                            download: action.shouldPerformDownload)
+    }
+
+    func actionPolicy(_ url: URL?, mainFrame: Bool?, download: Bool) -> WKNavigationActionPolicy {
+        // A denied iframe (including about:blank) or popup must not retire the main page.
+        guard let mainFrame else { return .cancel }
+        guard allows(url), !download else {
+            if mainFrame { fail(.restricted) }
             return .cancel
         }
-        if frame.isMainFrame { state = .loading }
+        if mainFrame { state = .loading }
         return .allow
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
         -> WKNavigationResponsePolicy {
         guard view === webView, state == .loading || state == .ready else { return .cancel }
-        guard allows(response.response.url), response.canShowMIMEType,
-              ((response.response as? HTTPURLResponse)?.statusCode ?? 200) < 400 else {
-            restrict()
+        return responsePolicy(response.response.url, mainFrame: response.isForMainFrame,
+                              displayable: response.canShowMIMEType,
+                              status: (response.response as? HTTPURLResponse)?.statusCode)
+    }
+
+    func responsePolicy(_ url: URL?, mainFrame: Bool, displayable: Bool, status: Int?) -> WKNavigationResponsePolicy {
+        guard allows(url) else {
+            if mainFrame { fail(.restricted) }
+            return .cancel
+        }
+        if let status, status >= 400 {
+            if mainFrame { fail(.httpError(status)) }
+            return .cancel
+        }
+        guard displayable else {
+            if mainFrame { fail(.restricted) }
             return .cancel
         }
         return .allow
@@ -164,16 +192,18 @@ public final class WebLogin: NSObject, ObservableObject, WKNavigationDelegate, W
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard view === webView, state == .loading else { return }
-        if allows(webView.url) { state = .ready } else { restrict() }
+        if allows(webView.url) { state = .ready } else { fail(.restricted) }
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        restrict()
+        guard view === webView else { return }
+        fail(.loadFailed)
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                         withError error: Error) {
-        restrict()
+        guard view === webView else { return }
+        fail(.loadFailed)
     }
 
     public func webViewDidClose(_ webView: WKWebView) {

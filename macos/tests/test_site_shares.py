@@ -38,6 +38,8 @@ def install_sites(data, high, observe, problem=lambda: None):
         if host == 'media.invalid':
             return 200, {'Content-Type': 'video/mp4'}, high if request.url == premium else data
         if host == 'www.xiaohongshu.com':
+            if problem() == 'require_query' and urlsplit(request.url).query != 'xsec_token=synthetic-query':
+                return 403, {}, b''
             if problem() in ('404', 'login_page', 'denied'):
                 if urlsplit(request.url).path.startswith('/explore/'):
                     page = '/login' if problem() == 'login_page' else '/404'
@@ -139,7 +141,7 @@ def controlled(home, data, high):
                     requests=observed.copy())
         for suffix in ('com', 'cn'):
             source = resolve(f'分享视频 https://xhslink.{suffix}/o/fixture 查看')
-            for problem in ('404', 'login_page', 'http404', 'denied', 'foreign', None):
+            for problem in ('404', 'login_page', 'http404', 'denied', 'foreign', 'require_query', None):
                 try:
                     (display, _, _), = core.parse(source)
                     results[suffix + (problem or '')] = display['title']
@@ -207,7 +209,7 @@ class SiteShareTests(unittest.TestCase):
         for suffix in ('com', 'cn'):
             for case, expected in (('404', 'share_required'), ('http404', 'share_required'),
                                    ('login_page', 'site_restricted'), ('denied', 'site_restricted'),
-                                   ('foreign', 'parse_failed'), ('', 'Sample')):
+                                   ('foreign', 'parse_failed'), ('require_query', 'Sample'), ('', 'Sample')):
                 with self.subTest(domain=suffix, case=case):
                     self.assertEqual(self.results[suffix + case], expected)
 

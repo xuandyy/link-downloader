@@ -163,3 +163,80 @@ extension SiteLoginTests {
         XCTAssertEqual(try vault.read(site: "xiaohongshu"), old)
     }
 }
+
+extension SiteLoginTests {
+    func testBlockedChildFrameKeepsBothLoginPagesUsable() async throws {
+        _ = NSApplication.shared
+        for site: AccountSite in [.douyin, .xiaohongshu] {
+            let vault = LoginVault()
+            let accounts = SiteAccounts(vault: vault, verify: { _, _ in .unsupported })
+            let browser = WebLogin(accounts: accounts, site: site)
+            let loaded = expectation(description: "main document finished")
+            let observation = browser.$state.first { $0 == .ready || $0 == .restricted }.sink { _ in loaded.fulfill() }
+            defer { observation.cancel() }
+            await browser.start { view, url in
+                view.loadHTMLString("""
+                    <iframe src="about:blank"></iframe>
+                    <iframe src="https://127.0.0.1/foreign"></iframe>
+                    """, baseURL: url)
+            }
+            await fulfillment(of: [loaded], timeout: 10)
+            XCTAssertEqual(browser.state, .ready, site.rawValue)
+            XCTAssertNil(try vault.read(site: site.rawValue))
+            await browser.cancel()
+        }
+    }
+
+    func testEarlyConfirmationKeepsPageUntilExplicitRetry() async throws {
+        let vault = LoginVault()
+        let accounts = SiteAccounts(vault: vault, verify: { _, _ in .unsupported })
+        let browser = try await open(accounts, .xiaohongshu)
+        let page = try XCTUnwrap(browser.view)
+        let early = await browser.confirm()
+        XCTAssertEqual(early, .invalid)
+        XCTAssertEqual(browser.state, .ready)
+        XCTAssertTrue(page === browser.view)
+        try await setCookie(browser)
+        XCTAssertNil(try vault.read(site: "xiaohongshu"))
+        let change = await browser.confirm()
+        XCTAssertEqual(change, .saved)
+        let status = await accounts.status(.xiaohongshu)
+        XCTAssertEqual(status, .pending)
+        XCTAssertNil(browser.view)
+    }
+
+    func testNetworkFailureDoesNotReportSiteRestrictionOrSave() async throws {
+        let vault = LoginVault()
+        let accounts = SiteAccounts(vault: vault, verify: { _, _ in .unsupported })
+        let browser = try await open(accounts, .xiaohongshu)
+        try await setCookie(browser)
+        let page = try XCTUnwrap(browser.view)
+        browser.webView(page, didFailProvisionalNavigation: nil, withError: URLError(.notConnectedToInternet))
+        XCTAssertEqual(browser.state, .loadFailed)
+        let result = await browser.confirm()
+        XCTAssertEqual(result, .stale)
+        XCTAssertNil(try vault.read(site: "xiaohongshu"))
+        await browser.cancel()
+    }
+
+    func testDeniedAuxiliaryNavigationsStayBlockedAndHTTPFailureClosesMainPage() async throws {
+        let accounts = SiteAccounts(vault: LoginVault(), verify: { _, _ in .unsupported })
+        let browser = try await open(accounts, .douyin)
+        let site = URL(string: "https://www.douyin.com/")
+        let other = URL(string: "https://douyin.com.example.invalid/")
+        XCTAssertEqual(browser.actionPolicy(site, mainFrame: nil, download: false), .cancel)
+        for url in [URL(string: "about:blank"), URL(string: "http://www.douyin.com/"), other] {
+            XCTAssertEqual(browser.actionPolicy(url, mainFrame: false, download: false), .cancel)
+        }
+        XCTAssertEqual(browser.actionPolicy(site, mainFrame: false, download: true), .cancel)
+        XCTAssertEqual(browser.actionPolicy(site, mainFrame: false, download: false), .allow)
+        XCTAssertEqual(browser.responsePolicy(other, mainFrame: false, displayable: true, status: 200), .cancel)
+        XCTAssertEqual(browser.responsePolicy(site, mainFrame: false, displayable: true, status: 403), .cancel)
+        XCTAssertEqual(browser.state, .ready)
+        XCTAssertEqual(browser.responsePolicy(site, mainFrame: true, displayable: true, status: 403), .cancel)
+        XCTAssertEqual(browser.state, .httpError(403))
+        let change = await browser.confirm()
+        XCTAssertEqual(change, .stale)
+        await browser.cancel()
+    }
+}
