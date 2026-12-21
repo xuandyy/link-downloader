@@ -159,6 +159,12 @@ def _choices(info):
 
 
 def _read(task, label, track):
+    # This label is also returned on network and conversion failures.
+    if task.network.access:
+        try:
+            task.network.access.guard(label)
+        except MediaError:
+            return dict(status='failed', code='invalid_subtitle'), None
     try:
         if 'data' in track:
             raw = track['data'].encode()

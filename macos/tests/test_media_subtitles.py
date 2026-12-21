@@ -142,6 +142,22 @@ MediaCore.retain = tracks
             self.assertIsNone(data)
             self.assertEqual(result['status'], 'failed')
 
+    def test_failed_subtitle_does_not_echo_a_private_language_tag(self):
+        from types import SimpleNamespace
+        from macos.engine.media_access import AccessStore
+        from macos.engine.media_subtitles import prepare
+        store = AccessStore(loopback_only=True)
+        revision = str(uuid4())
+        label = 'abc-test123'
+        store.install('loopback', revision, [dict(name='id', value=label, domain='localhost',
+                      secure=False, hostOnly=True, path='/')])
+        network = SimpleNamespace(access=store.for_identity('loopback', revision))
+        video = SimpleNamespace(info=dict(subtitles={label: [dict(data='bad')]}))
+        (result, data), = prepare(SimpleNamespace(video=video, network=network, _stop=None))
+        self.assertIsNone(data)
+        self.assertNotIn(label, str(result))
+        self.assertEqual(result['status'], 'failed')
+
     def test_automatic_translation_aliases_and_original_unknown(self):
         from types import SimpleNamespace
         from macos.engine.media_subtitles import prepare
