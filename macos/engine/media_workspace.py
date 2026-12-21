@@ -104,6 +104,25 @@ def discard(root, manifest):
         return False
 
 
+def discard_unchanged_retry(root, previous, retry, copied):
+    """Only retire an untouched duplicate if the registered checkpoint still exists."""
+    try:
+        with ExitStack() as stack:
+            attempt = _SavedStorage(root, retry, stack)
+            if not attempt.files:
+                return attempt.cleanup()
+            if copied is None or list(attempt.saved.values()) != [_stamp(copied)]:
+                return False
+            source = _SavedStorage(root, previous, stack)
+            if not source.files or os.path.samestat(os.fstat(source.work), os.fstat(attempt.work)):
+                return False
+            for name in source.files:
+                source.check(source.folder / name)
+            return attempt.cleanup()
+    except _INVALID:
+        return False
+
+
 def copy_part(root, manifest, name, storage, tmp, *, hashed=False):
     """The caller verifies received region hashes on this independent copy."""
     try:

@@ -1224,6 +1224,8 @@ media_workspace.snapshot = once
             self.assertEqual(event['code'], code)
             self.assertEqual(part.read_bytes(), before)
         self.stop(third)
+        # Refused attempts must not each leave another full copy of the same partial.
+        self.assertEqual(list(self.library.rglob('*.part')), [part])
         sample.range_error = None
         limited, channel = open_session('''
 from macos.engine.media_core import MediaCore

@@ -33,6 +33,7 @@ MAC_REQUIRED = {
         "TrafficTest.test_revoked_attachment_does_not_follow_or_return_late_bytes",
     ),
     "test_media_subtitles": (
+        "SubtitleTest.test_last_track_verification_cannot_mask_a_changed_earlier_file",
         "SubtitleTest.test_opt_in_real_files_and_name_conflicts",
         "SubtitleTest.test_bilibili_current_episode_cc_deferred_until_opt_in",
         "SubtitleTest.test_inlined_and_decoded_login_echo_never_reaches_publication",
@@ -143,6 +144,8 @@ MAC_REQUIRED = {
         "CheckpointTest.test_sparse_file_requires_actual_disjoint_receipts",
     ),
     "test_media_workspace": (
+        "WorkspaceTest.test_rejected_retry_keeps_the_only_copy_and_unrecognized_files",
+        "WorkspaceTest.test_rejected_retry_does_not_discard_new_progress_or_replacements",
         "WorkspaceTest.test_swap_during_copy_keeps_foreign_file",
         "WorkspaceTest.test_work_directory_symlink_cannot_redirect_cleanup",
         "WorkspaceTest.test_sync_failure_or_swap_cannot_make_a_manifest",

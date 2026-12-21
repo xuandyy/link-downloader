@@ -52,12 +52,18 @@ class _OwnedFiles(TaskFiles):
         self.merged = False
         self.cleaned = False
         self.resume = self.checkpoint = None
-        self.previous = self.local = None
+        self.previous = self.local = self.copied_part = None
 
     def open_resume(self, tmp):
         from macos.engine.media_workspace import copy_part
-        return copy_part(self.storage.folder.parent.parent, self.previous, self.resume['name'],
-                         self.storage, tmp)
+        stream = copy_part(self.storage.folder.parent.parent, self.previous, self.resume['name'],
+                           self.storage, tmp)
+        try:
+            self.copied_part = os.fstat(stream.fileno())
+            return stream
+        except OSError:
+            stream.close()
+            raise
 
     def watch(self, ydl, task):
         # Keep the original naming policy. Only the final basename crosses
@@ -566,9 +572,16 @@ class Downloads:
         else:
             event.update(status='failed', code=task.files.failure or task.network.failure or 'download_failed')
         if task.jobs and event['status'] in ('paused', 'failed') and not storage.attempted:
-            from macos.engine.media_workspace import snapshot
+            from macos.engine.media_workspace import discard_unchanged_retry, snapshot
             try:
-                task.job['workspace'] = snapshot(storage)
+                manifest = snapshot(storage)
+                # A Range denial can arrive after copying the old partial. Never
+                # accumulate a full extra copy per retry, or remove new progress.
+                denied = (event['status'] == 'failed' and task.job.get('priorCheckpoint')
+                          and event['code'] in ('access_expired', 'access_denied'))
+                if not denied or not discard_unchanged_retry(
+                        task.jobs.library.root, task.files.previous, manifest, task.files.copied_part):
+                    task.job['workspace'] = manifest
                 checkpoint = task.files.local or task.files.checkpoint
                 if checkpoint and event['status'] == 'paused':
                     task.job['checkpoint'] = checkpoint

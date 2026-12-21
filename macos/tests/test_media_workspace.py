@@ -47,6 +47,36 @@ class WorkspaceTest(unittest.TestCase):
         self.assertFalse(self.old.folder.exists())
         self.assertEqual(self.target.read_bytes(), b'prefix-new')
 
+    def test_rejected_retry_keeps_the_only_copy_and_unrecognized_files(self):
+        saved = self.pause()
+        with self.copy(saved) as stream:
+            copied = os.fstat(stream.fileno())
+        retry = ws.snapshot(self.new)
+        self.assertFalse(ws.discard_unchanged_retry(self.root, retry, retry, copied))
+        moved = self.part.rename(self.root / 'moved')
+        self.part.write_bytes(b'edited')
+        self.assertFalse(ws.discard_unchanged_retry(self.root, saved, retry, copied))
+        self.assertEqual(self.target.read_bytes(), b'prefix')
+        self.assertEqual(self.part.read_bytes(), b'edited')
+        self.assertEqual(moved.read_bytes(), b'prefix')
+
+    def test_rejected_retry_does_not_discard_new_progress_or_replacements(self):
+        saved = self.pause()
+        with self.copy(saved) as stream:
+            copied = os.fstat(stream.fileno())
+            stream.seek(0, os.SEEK_END)
+            stream.write(b'-new')
+        retry = ws.snapshot(self.new)
+        self.assertFalse(ws.discard_unchanged_retry(self.root, saved, retry, copied))
+        self.assertEqual(self.target.read_bytes(), b'prefix-new')
+        copy = self.target.stat()
+        moved = self.target.rename(self.root / 'moved')
+        self.target.write_bytes(b'neighbor')
+        self.assertFalse(ws.discard_unchanged_retry(self.root, saved, retry, copy))
+        self.assertEqual(self.target.read_bytes(), b'neighbor')
+        self.assertEqual(moved.read_bytes(), b'prefix-new')
+        self.assertEqual(self.part.read_bytes(), b'prefix')
+
     def test_same_size_edit_blocks_reuse_and_cleanup(self):
         saved = self.pause()
         before = self.part.stat()
