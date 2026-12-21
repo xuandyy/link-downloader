@@ -87,7 +87,7 @@ def same_bilibili_stream(before, after, cid, fid, *, pin_common=False):
     if not cid or not re.fullmatch('[1-9][0-9]*', cid) or not re.fullmatch('[0-9]+', fid):
         return False
     resource = re.compile(r'https://([a-z0-9-]+\.bilivideo\.com)(/upgcxcode/[0-9]{2}/[0-9]{2}/'
-                          rf'{cid}/{cid}(?:_da[0-9]+)?-[0-9]+-{fid}\.m4s)')
+                          rf'{cid}/{cid}(?:_(?:da|nb)[0-9]+)?-[0-9]+-{fid}\.m4s)')
 
     def key(url):
         if not isinstance(url, str) or '#' in url:

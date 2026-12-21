@@ -64,6 +64,18 @@ class AccessTest(unittest.TestCase):
         for change in ([], [new], list(reversed(track(new)['url_candidates'])), [new, new + '&other=1']):
             self.assertFalse(same_bilibili_stream(track(old), dict(track(new), url_candidates=change), '102', '32'))
 
+        def variant(url, tag):
+            return track(url.replace('102-1-', f'102{tag}-1-'))
+
+        # Some anthologies use an _nb variant for both audio and video.
+        for suffix in ('_da3', '_nb1'):
+            with self.subTest(suffix=suffix):
+                self.assertTrue(same_bilibili_stream(variant(old, suffix), variant(new, suffix), '102', '32'))
+                for other in ('_nb2', '_other1', ''):
+                    self.assertFalse(same_bilibili_stream(variant(old, suffix), variant(new, other), '102', '32',
+                                                         pin_common=True))
+        self.assertFalse(same_bilibili_stream(variant(old, '_other1'), variant(new, '_other1'), '102', '32'))
+
         # Speed ranking can promote even an unchanged backup to primary.
         other = old.replace('102-1-32', '999-1-32')
         self.assertFalse(same_bilibili_stream(dict(url=old, url_candidates=[old, other]),
