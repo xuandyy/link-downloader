@@ -142,6 +142,8 @@ open -R "$app"
 
 ### Phase 4 复验
 
+[阶段验收记录](specs/04-login-subtitles.md#阶段验收与回退)区分本人亲验版本与最终修订。复测登录隔离另跑 `./macos/check test_mac_browser test_mac_auth` 和下方 Swift 用例。仅使用生成的临时配置与虚构值，核对取消与重复打开、锁定、无法持久暂停刷新、主登录项变化、手动导入后退出、跨浏览器残留、Finder 元数据及归属不明的目录。浏览器自有资料独立于口令库，换包探针只验证应用账号库。
+
 按[公开样本授权](../AGENTS.md#交付)先完成实下载，再安排亲验。B 站至少对同一公开作品连续解析两次，核实分集、官方档位、帧率和音视频轨，检查下载节点变化时的重新选档，实际下载并解码。验证已保存字幕的正文和时间轴，缺轨、受限或失败如实记录。受控样本另测登录后画质、撤销、降档和断点。抖音、小红书分别核对分享、选轨、实际文件与不可用原因。主动记录真实站点验证覆盖不到的场景。验收前核对登录入口是否能正常显示，避免把代替真实接口的模拟结果当成已出码。
 
 1. 从已初始化的候选树运行 `swift test -j 3 --package-path macos/Swift --disable-swift-testing --filter 'WindowIntegrationTests|LoginCodeTests|SiteLoginTests|CookieImportTests|CredentialVaultTests|SiteAccountTests'`。用例在临时目录内模拟认证和站点，核对分集、降档、撤销、重启、成品和字幕。旧会话与断连还须保留完整套件覆盖。
