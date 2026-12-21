@@ -145,7 +145,9 @@ open -R "$app"
 1. 从已初始化的候选树运行 `swift test -j 3 --package-path macos/Swift --disable-swift-testing --filter 'WindowIntegrationTests|LoginCodeTests|SiteLoginTests|CookieImportTests|CredentialVaultTests|SiteAccountTests'`。用例在临时目录内模拟认证和站点，核对分集、降档、撤销、重启、成品和字幕。旧会话与断连还须保留完整套件覆盖。
 2. 运行 `./macos/check test_media_access test_media_library test_media_workspace test_site_shares test_media_subtitles` 核对提取、权限、签名轮换、断点和换入物。受控响应不会证明真实站点一定提供这些格式。选定候选后按完整触发条件运行一次 `GOMAXPROCS=3 nice -n 10 ./macos/check full`。
 3. 运行 `.venv-macos/bin/python -I -B macos/tests/vault_probe.py`。该探针生成两个同标识、不同版本的临时签名小应用，验证专用口令跨更新读写、错口令、篡改、争用和清除。再构建并移包，分别记录系统启动、窗口会话联验和 Finder 实操。
-4. 启动 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`，在独立应用用它输出的 `captions.html` 验证关闭与开启字幕、重名、历史定位、清历史保留文件。真实体验安排见[当前交接](README.md#维护者下一步)。需本人操作时暂停观察认证界面，不在截图、工单或归档中保存二维码、登录资料或完整分享文本。
+4. 启动 `.venv-macos/bin/python -I -B macos/tests/window_samples.py`，在独立应用用它输出的 `captions.html` 验证关闭与开启字幕、重名、历史定位、清历史保留文件。本阶段由维护者按[亲验清单](README.md#phase-4-亲验清单)操作界面，领队负责准备、技术复核和排障。认证由维护者独立完成，不在截图、工单或归档中保存二维码、登录资料或完整分享文本。
+
+单独复验字幕中断时，运行 `./macos/check test_check test_media_subtitles test_media_storage test_media_workspace`。在[字幕用例](tests/test_media_subtitles.py)中，B 站双轨用回环服务提供分集 CC。对第二轨注入读取超时，通用用例另保留真实套接字超时。取消用例等待请求到达，取消后再放行有效字幕并核对正文。强制中断只作用于临时引擎，重开核对视频和首轨的文件身份、内容、历史及未写的第二轨。内联 SRT 另走同一中断点。无需真实登录。
 
 ## Apple 移植案例
 
