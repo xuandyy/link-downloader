@@ -171,6 +171,12 @@ open -R "$app"
 
 单独复验字幕中断时，运行 `./macos/check test_check test_media_subtitles test_media_storage test_media_workspace`。在[字幕用例](tests/test_media_subtitles.py)中，B 站双轨用回环服务提供分集 CC。对第二轨注入读取超时，通用用例另保留真实套接字超时。取消用例等待请求到达，取消后再放行有效字幕并核对正文。强制中断只作用于临时引擎，重开核对视频和首轨的文件身份、内容、历史及未写的第二轨。内联 SRT 另走同一中断点。无需真实登录。
 
+## B 站列表复验
+
+按 [#86](https://github.com/xuandyy/link-downloader/issues/86) 的 T1–T3 和 [#93](https://github.com/xuandyy/link-downloader/issues/93) 的未验项选择范围。用 `./macos/check test_media_bili test_video_lists test_window_protocol` 检查来源、错误分类、游标确认、停止与协议。窗口用 `swift test -j 3 --package-path macos/Swift --disable-swift-testing --filter 'WindowIntegrationTests|WindowSessionTests'`。[列表联验](Swift/Tests/LiveSessionTests/BiliIntegrationTests.swift)复用受控 HTTP 和真实引擎，覆盖 300 选 10、跨源去重、同名、字幕、换号与短链迟到。[批次故障](Swift/Tests/LiveSessionTests/VideoBatchTests.swift)检查容量、停止和受理防重。
+
+用[隔离副本](#独立应用联验)从 Finder 打开公开列表。核对首屏、滚动、停止、返回和跨页选择，再仅对可下载样本验证重解析、手选档、成品与历史。明确受限时停止该来源并单列缺口。指定分集、受控收藏夹和匿名实站列表分开记录，禁止用私人资料补验。
+
 ## Apple 移植案例
 
 遇到相关问题再查 [KlaraGraff 的 Mac 移植](UPSTREAM.md#klaragraff-的-mac-移植)。下表提供测试思路，区分对方发布版、后续 PR 和本项目实测，验收按本项目规格。
