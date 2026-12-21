@@ -82,6 +82,12 @@ class BiliPageTest(unittest.TestCase):
         self.assertEqual([e['id'] for e in rows], [str(i) for i in range(1, total + 1)])
         return state
 
+    def test_existing_watchlater_load_is_a_single_request(self):
+        with patch.object(bili_lists, '_get', return_value={'list': [{'bvid': 'a'}]}) as fetch:
+            rows = bili_lists.load({'kind': '稍后再看'}, s=object(), should_stop=lambda: True)
+        self.assertEqual([row['id'] for row in rows], ['a'])
+        fetch.assert_called_once()
+
     def test_single_page_and_existing_load_use_the_same_request(self):
         source = dict(kind='收藏夹', fid='47')
         first = dict(medias=[dict(type=2, bvid='first'), dict(type=12, bvid='audio')], has_more=True)

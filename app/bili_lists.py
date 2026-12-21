@@ -387,13 +387,13 @@ def load(source, s=None, should_stop=None, limit=MAX_ENTRIES):
             source['count'] = posts['total']
             if not posts['next']:
                 break
-    elif kind in ('合集', '系列', '收藏夹', '稍后再看'):
+    elif kind == '稍后再看':
+        out, _, _ = video_page(source, 1, partial(_get, s))
+    elif kind in ('合集', '系列', '收藏夹'):
         pn, get = 1, partial(_get, s)
         while len(out) < limit and not stop():
             rows, data, _ = video_page(source, pn, get)
             out.extend(rows)
-            if kind == '稍后再看':
-                break
             if kind == '收藏夹':
                 if pn == 1 and data.get('info'):
                     source.setdefault('title', data['info'].get('title') or '')
