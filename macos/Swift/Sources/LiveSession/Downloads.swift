@@ -210,7 +210,9 @@ extension WindowSession {
     }
 
     func latest(_ card: ResultCard) -> DownloadTask? {
-        tasks.first { $0.cardID == card.id && $0.formatID == card.formatID }
+        if let same = tasks.first(where: { $0.cardID == card.id && $0.formatID == card.formatID }) { return same }
+        guard let url = videoURL(card.source) else { return nil }
+        return tasks.first { $0.cardID != card.id && $0.videoURL == url && ($0.active || $0.status == .unknown) }
     }
 
     public func canDownload(_ card: ResultCard) -> Bool {
@@ -276,11 +278,15 @@ extension WindowSession {
         if card.revision != nil {
             task.accessSite = URL(string: card.source)?.host.flatMap(AccountSite.forHost)?.rawValue ?? ""
         }
+        if !cards.contains(where: { $0.parseID == card.parseID && $0.id != card.id }) {
+            task.videoURL = videoURL(card.source)
+        }
         task.subtitles = supportsSubtitles && saveSubtitles && format.kind == "video"
         task.size = format.size
         task.basename = customName ?? (includesQuality ? format.basenameQuality : format.basenameTitle)
         tasks.insert(task, at: 0)
         requestIDToTask[id] = task.id
+        submittedVideo(card, request: id)
         reportDownload(task)
         return id
     }
@@ -317,6 +323,7 @@ extension WindowSession {
                 tasks[i].attemptID = taskID
             }
             tasks[i].status = .accepted
+            receivedVideo(id, task: tasks[i])
         case let .rejected(id, code):
             rejected(id, code)
         case let .missingTool(id, _):
@@ -411,6 +418,7 @@ extension WindowSession {
             if code == "stale_version" { refreshJobs() }
             return
         }
+        defer { receivedVideo(id, task: tasks[i], code: code) }
         if library != nil && code == "stale_version" {
             // A duplicate operation may already have a durable job. Do not
             // generate a fresh operation identifier through ordinary retry.
@@ -430,6 +438,7 @@ extension WindowSession {
         let code = task.reconciling || detail == "unknown" ? "unknown_outcome" : code
         task.reconciling = false
         task.status = code == "unknown_outcome" || code == "ownership_changed" ? .unknown : .failed
+        if rejected && task.status == .failed { task.videoURL = nil }
         task.requireRecovery(code)
         task.message = (rejected ? "未受理。" : "") + advice(code, detail: detail)
         // A failure may arrive after the original selection was cleared or expired.

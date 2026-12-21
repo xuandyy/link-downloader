@@ -1,6 +1,7 @@
 """Process-local adapter for the headless upstream media core."""
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 import tempfile
 import threading
 from uuid import uuid4
@@ -159,7 +160,6 @@ class MediaCore:
             from app.login_check import key_of
             reason = network.failure
             if not reason and key_of(url) == 'xiaohongshu.com':
-                from urllib.parse import parse_qs, urlsplit
                 if core.needs_login(str(exc)):
                     reason = 'site_restricted'
                 elif network.xiaohongshu_hint:
@@ -187,6 +187,10 @@ class MediaCore:
             result_id = uuid4().hex
             formats = {uuid4().hex: option for option in choices}
             display = _display(video, result_id, formats)
+            address = urlsplit(url)
+            if (address.hostname == 'www.bilibili.com' and address.path.startswith('/video/')
+                    and not parse_qs(address.query).get('p')):
+                display['needsEpisode'] = address.path.strip('/').split('/')[-1] != network.single_episode
             if self.library:
                 from macos.engine.media_selection import previews
                 for item in display['formats']:

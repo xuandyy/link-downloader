@@ -30,6 +30,9 @@ def install(work):
         url = urlsplit(request.url)
         query = parse_qs(url.query)
         if url.hostname == 'api.bilibili.com' and url.path == '/x/v3/fav/resource/list':
+            if query.get('media_id') == ['91']:
+                rows = [dict(type=2, bvid='BV1' + n * 9, title='同名' if n != '7' else '多分集') for n in '567']
+                return payload(dict(info=dict(title='批次', media_count=3), medias=rows, has_more=False))
             if query.get('media_id') == ['300']:
                 # The second page repeats a work from page one.
                 ids = list(range(1, 301))
@@ -53,13 +56,17 @@ def install(work):
             info = dict(id=123, title='示例收藏夹', media_count=len(rows))
             return payload(dict(info=info, medias=rows, has_more=False))
 
+        webpage = url.hostname == 'www.bilibili.com' and url.path.startswith('/video/')
+        bvid = url.path.strip('/').split('/')[-1] if webpage else query.get('bvid', [''])[0]
         pages = [dict(cid=101, page=1, part='示例')]
-        if url.hostname == 'www.bilibili.com' and url.path.startswith('/video/'):
-            bvid = url.path.strip('/').split('/')[-1]
+        if bvid == 'BV1777777777':
+            pages.append(dict(cid=102, page=2, part='第二集'))
+        if webpage:
             trace(bvid)
             if (work / ('reject-' + bvid)).exists():
                 return 404, {}, b''
-            state = dict(videoData=dict(bvid=bvid, title='视频 ' + bvid, pages=pages, cid=101))
+            title = '同名' if bvid in ('BV1555555555', 'BV1666666666') else '视频 ' + bvid
+            state = dict(videoData=dict(bvid=bvid, title=title, pages=pages, cid=101))
             body = f'<html><script>window.__INITIAL_STATE__={json.dumps(state)}</script></html>'
             return 200, {'Content-Type': 'text/html'}, body.encode()
         if url.hostname == 'api.bilibili.com':
@@ -86,7 +93,15 @@ def install(work):
                               width=320, height=180, codecs='avc1.64000c'),
                          dict(id=32, baseUrl='https://video.invalid/high.mp4', mimeType='video/mp4',
                               width=640, height=360, codecs='avc1.64001e')]
+                if bvid == 'BV1666666666':
+                    video.pop()
                 return payload(dict(dash=dict(video=video), timelength=2000))
+            if url.path == '/x/player/wbi/v2':
+                tracks = [dict(lan='zh', subtitle_url='/cc')] if bvid == 'BV1555555555' else []
+                return payload(dict(cid=101, subtitle=dict(subtitles=tracks)))
+            if url.path == '/cc':
+                body = json.dumps({'body': [{'from': .1, 'to': 1.5, 'content': '第一项'}]})
+                return 200, {'Content-Type': 'application/json'}, body.encode()
         if url.hostname == 'video.invalid' and url.path in ('/clip.mp4', '/high.mp4'):
             path = high if url.path == '/high.mp4' else samples / 'clip.mp4'
             return 200, {'Content-Type': 'video/mp4'}, path.read_bytes()

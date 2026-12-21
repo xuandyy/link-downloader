@@ -45,6 +45,7 @@ def _loopback(host):
 class Network:
     loopback_only = False
     probe_hash = None
+    single_episode = None
 
     def __init__(self, *, access=None):
         self.access = access
@@ -135,7 +136,21 @@ def install(runtime):
                 # Success headers can precede a dropped stream. Attribute it
                 # to the final hop rather than a previous URL's expired token.
                 try:
-                    return read(*args, **kwargs)
+                    data = read(*args, **kwargs)
+                    # Reuse the extractor's own episode query. An unavailable
+                    # or incomplete response cannot authorize automatic P1.
+                    if response.url.startswith('https://api.bilibili.com/x/player/pagelist?'):
+                        from urllib.parse import parse_qs
+                        import json
+                        try:
+                            payload = json.loads(data)
+                            pages = payload.get('data')
+                            if (payload.get('code') == 0 and isinstance(pages, list)
+                                    and len(pages) == 1 and pages[0].get('page') == 1):
+                                network.single_episode = parse_qs(urlsplit(response.url).query)['bvid'][0]
+                        except (AttributeError, KeyError, ValueError, RecursionError):
+                            pass
+                    return data
                 except TransportError:
                     try:
                         proxies = network.proxies(response.url)

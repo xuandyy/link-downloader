@@ -35,6 +35,7 @@ public struct DownloadTask: Identifiable {
     public internal(set) var jobID, attemptID, basename: String?
     var version = 0
     var accessSite: String?
+    var videoURL: String?
     public var loginRequired: Bool { accessSite != nil }
     public let cardID: UUID
     public let title: String
@@ -382,6 +383,10 @@ public final class WindowSession: ObservableObject {
             focusCard = first.id
             return
         }
+        guard videoBatch == nil || resultSlots > 0 else {
+            notice = parseError("list_capacity")
+            return
+        }
         source = url
         inserted = 0
         parsing = true
@@ -389,7 +394,7 @@ public final class WindowSession: ObservableObject {
         discarded = false
         parseRevision = revision
         var fields: [String: Any] = ["url": url]
-        if videoBatch?.running == true { fields["listLimit"] = resultSlots }
+        if videoBatch != nil { fields["listLimit"] = resultSlots }
         fields["accessRevision"] = revision?.uuidString
         parseID = request("parse", fields)
         if parseID == nil { finishParsing(code: "invalid_request") }
@@ -689,6 +694,7 @@ public final class WindowSession: ObservableObject {
 
     func parseError(_ code: String) -> String {
         switch code {
+        case "list_capacity": return "可用解析位置不足，请先释放已处理结果再试。"
         case "no_link": return "未找到链接，请粘贴一个网址或单独的 BV 号。"
         case "unsupported_url": return "不支持此类型，请使用 HTTP 或 HTTPS 网址。"
         case "multiple_links": return "发现多个链接，请一次只提交一个。"

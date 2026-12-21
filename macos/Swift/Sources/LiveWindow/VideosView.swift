@@ -5,11 +5,13 @@ struct VideosView: View {
     @ObservedObject var session: WindowSession
 
     @State private var query = ""
+    @State private var download = true
 
     var body: some View {
         if let list = session.videoList {
             let joined = session.joinedVideoURLs
             let shown = list.filtered(query)
+            let count = list.selected.subtracting(joined).count
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("选择视频").font(.title2.bold())
@@ -55,13 +57,22 @@ struct VideosView: View {
                             .lineLimit(2)
                     }.disabled(entry.invalid || joined.contains(entry.url))
                 }
+                Toggle("解析后下载 · 仅本批选中项", isOn: $download)
+                if download {
+                    Text("推荐档 · 字幕\(session.saveSubtitles ? "开启" : "关闭") · \(session.directory.path)")
+                        .lineLimit(1).truncationMode(.middle).help(session.directory.path)
+                    Text("分集不明确时请在卡片上确认。取消勾选可逐条选档。").foregroundColor(.secondary)
+                }
                 HStack {
                     if list.source == nil && !list.loading { Button("重新读取") { session.readVideos() } }
                     Button("清空全部选择", action: session.clearSelection).disabled(list.selected.isEmpty)
                     Spacer()
-                    Button("仅加入解析 \(list.selected.count) 项") { session.joinVideos(download: false) }
-                        .disabled(list.selected.isEmpty || session.parsing || session.videoBatch?.canResume == true)
-                        .keyboardShortcut(.defaultAction)
+                    Button(download ? "加入解析并下载 \(count) 项" : "仅加入解析 \(count) 项") {
+                        session.joinVideos(download: download)
+                    }
+                    .buttonStyle(DownloadButtonStyle())
+                    .disabled(count == 0 || session.parsing || session.videoBatch?.running == true
+                              || session.videoBatch?.canResume == true || (download && session.savingSettings))
                 }
             }
             .buttonStyle(.automatic)

@@ -22,6 +22,7 @@ public struct MediaItem: Decodable {
     public let author: String?
     public let duration: Double?
     public let hasCover: Bool?
+    public let needsEpisode: Bool?
     public let formats: [Format]
 
     public func select(formatId: String) -> MediaSelection? {

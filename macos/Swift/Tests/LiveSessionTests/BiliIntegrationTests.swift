@@ -184,4 +184,58 @@ extension WindowIntegrationTests {
         XCTAssertEqual(session.cards.count, 3)
         XCTAssertTrue(session.tasks.isEmpty)
     }
+
+    @MainActor
+    func testAutoDownloadProtectsUnrelatedCardsEpisodesAndSameNameFiles() async throws {
+        let session = try await launchFavorites()
+        session.useQualityInName(false)
+        try await waitFor { !session.savingSettings }
+        session.saveSubtitles = true
+        try FileManager.default.createDirectory(at: session.directory, withIntermediateDirectories: true)
+        let original = session.directory.appendingPathComponent("同名.mp4")
+        let untouched = Data("原件".utf8)
+        try untouched.write(to: original, options: .withoutOverwriting)
+
+        session.input = "BV1444444444"
+        session.parse()
+        try await waitFor { !session.parsing }
+        let unrelated = try XCTUnwrap(session.cards.first, session.notice)
+        session.input = "https://www.bilibili.com/list/ml91"
+        session.parse()
+        try await waitFor { !session.parsing && session.videoList?.loading != true }
+        let list = try XCTUnwrap(session.videoList, session.notice)
+        XCTAssertEqual(list.entries.count, 3)
+        session.selectVideos(.all, matching: "")
+        XCTAssertTrue(session.tasks.isEmpty)
+        session.joinVideos(download: true)
+        session.joinVideos(download: true)
+        try await waitFor { session.videoBatch?.running == false && session.activeCount == 0 }
+
+        XCTAssertEqual(session.tasks.map(\.status), [.delivered, .delivered])
+        XCTAssertFalse(session.tasks.contains { $0.cardID == unrelated.id })
+        let multi = try XCTUnwrap(session.cards.first { $0.source == list.entries.last?.url })
+        XCTAssertEqual(multi.item.needsEpisode, true)
+        XCTAssertFalse(session.tasks.contains { $0.cardID == multi.id })
+        XCTAssertTrue(session.videoBatch?.rows.last?.status.contains("确认") == true)
+        XCTAssertEqual(try Data(contentsOf: original), untouched)
+        let paths = session.tasks.compactMap(\.path)
+        XCTAssertEqual(Set(paths.map { URL(fileURLWithPath: $0).lastPathComponent }), ["同名 (2).mp4", "同名 (3).mp4"])
+        for (index, entry) in list.entries.prefix(2).enumerated() {
+            let card = try XCTUnwrap(session.cards.first { $0.source == entry.url })
+            let job = try XCTUnwrap(session.tasks.first { $0.cardID == card.id })
+            let saved = URL(fileURLWithPath: try XCTUnwrap(job.path))
+            let reference = index == 0 ? work.appendingPathComponent("high.mp4") : samples.appendingPathComponent("clip.mp4")
+            XCTAssertEqual(try Data(contentsOf: saved), try Data(contentsOf: reference))
+            let track = try XCTUnwrap(job.subtitleResults.first)
+            XCTAssertEqual(track.status, index == 0 ? "delivered" : "missing", track.summary)
+            if index == 0 {
+                let srt = saved.deletingPathExtension().appendingPathExtension("zh.srt")
+                XCTAssertEqual(track.path, srt.path)
+                XCTAssertTrue(try String(contentsOf: srt, encoding: .utf8).contains("第一项"))
+            }
+        }
+        session.refreshHistory()
+        try await waitFor { !session.historyBusy }
+        XCTAssertEqual(Set(session.history.compactMap(\.path)), Set(paths))
+    }
 }
