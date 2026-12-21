@@ -82,3 +82,25 @@ extension WindowSessionTests {
         XCTAssertTrue(s.notice.contains("账号"))
     }
 }
+
+extension WindowIntegrationTests {
+    @MainActor
+    func testShutdownRetiresPendingLoginWithoutClearingExistingSite() async throws {
+        let first = try await launch(persistent: true)
+        let phrase = UUID().uuidString
+        try await first.accounts.create(passphrase: phrase, confirmation: phrase)
+        let old = await first.accounts.begin(.douyin)
+        let earlier = fixtureCookie("old", name: "sessionid", domain: "douyin.com")
+        let result = await first.accounts.complete(try XCTUnwrap(old), cookies: [earlier])
+        XCTAssertEqual(result, .saved)
+        let attempt = await first.accounts.begin(.douyin)
+        await withCheckedContinuation { done in first.shutdown { done.resume() } }
+        let late = fixtureCookie("late", name: "sessionid", domain: "douyin.com")
+        let status = await first.accounts.complete(try XCTUnwrap(attempt), cookies: [late])
+        XCTAssertEqual(status, .stale)
+        let next = try await connect(persistent: true)
+        try await next.accounts.unlock(passphrase: phrase)
+        let recovered = await next.accounts.authorization(.douyin)
+        XCTAssertTrue(recovered?.cookies == [earlier])
+    }
+}

@@ -76,9 +76,13 @@ public actor SiteAccounts {
         try local.unlock(passphrase: passphrase)
     }
 
-    public func lock() {
+    func cancelPendingLogins() {
         pendingImport = nil
         operations.removeAll()
+    }
+
+    public func lock() {
+        cancelPendingLogins()
         checked.removeAll()
         for site in AccountSite.allCases { revoke(site) }
         (vault as? PassphraseVault)?.lock()

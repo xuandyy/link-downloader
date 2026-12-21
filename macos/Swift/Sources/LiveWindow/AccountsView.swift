@@ -60,6 +60,15 @@ struct AccountsView: View {
         }
         .padding(24).frame(width: 520)
         .task { await refresh() }
+        .onChange(of: session.ready) { ready in
+            if !ready {
+                code?.cancel()
+                code = nil
+                website = nil
+                preview = nil
+                dismiss()
+            }
+        }
         .onDisappear {
             code?.cancel()
             phrase = ""

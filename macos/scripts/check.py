@@ -251,6 +251,7 @@ SWIFT_REQUIRED = {
 } | {
     "LiveSessionTests.WindowIntegrationTests testLibraryRestoresDestinationAndRejectsSecondWriter",
     "LiveSessionTests.WindowIntegrationTests testPrivateChannelSelectsAuthorizedMediaThenRevokes",
+    "LiveSessionTests.WindowIntegrationTests testShutdownRetiresPendingLoginWithoutClearingExistingSite",
     "LiveSessionTests.WindowIntegrationTests testAccountsReopenLockedAndAnonymousWindowRemainsUsable",
     "LiveSessionTests.WindowIntegrationTests testBilibiliCCAfterScanMatchesAccountAndEpisode",
     "LiveSessionTests.WindowIntegrationTests testSiteSharesReopenImportedAndWebAccountsInWindow",

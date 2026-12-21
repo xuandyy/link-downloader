@@ -180,14 +180,26 @@ public final class WindowSession: ObservableObject {
     public func shutdown(_ completion: @escaping () -> Void) {
         for check in checkingFiles.values { check.cancel() }
         checkingFiles.removeAll()
-        guard let connection else { completion(); return }
+        guard let connection else {
+            Task {
+                await accounts.cancelPendingLogins()
+                completion()
+            }
+            return
+        }
         ready = false
         closing.append(completion)
         if closing.count == 1 {
             shutdownIssue = nil
             // Keep the pipe open so a rejected save can be retried without
             // dropping the writer lock or replaying any download.
-            connection.write(Data(#"{"id":23,"method":"shutdown","params":{}}"#.utf8))
+            // Retire login attempts before waiting for the job queue. Existing
+            // grants must remain usable until active downloads finish pausing.
+            Task {
+                await accounts.cancelPendingLogins()
+                guard self.connection === connection, !closing.isEmpty else { return }
+                connection.write(Data(#"{"id":23,"method":"shutdown","params":{}}"#.utf8))
+            }
         }
     }
 
