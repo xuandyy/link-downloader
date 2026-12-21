@@ -32,6 +32,32 @@ class ListTests(unittest.TestCase):
         (data / 'config.json').write_text('{}')
         cls.enterClassContext(patch.dict(os.environ, HOME=home, APPDATA=home, NO_PROXY='*'))
 
+    def test_read_uses_shared_page_and_does_not_keep_prior_throttle_details(self):
+        from app import bili_lists
+        reader = bili.Reader(None, FAV, None)
+        self.answers = [(200, {}, dict(code=-412)), (503, {}, b'')]
+        with patch.object(self.stop, 'wait'), patch.object(
+                bili_lists, 'video_page', wraps=bili_lists.video_page) as page:
+            with self.assertRaisesRegex(MediaError, 'network_failed') as caught:
+                reader.read('', 1, set(), stop=self.stop)
+            page.assert_called_once()
+            self.assertEqual(caught.exception.details, dict(stage='favorites', httpStatus=503))
+
+    def test_product_identity_and_non_sensitive_diagnostics(self):
+        from app import APP_VERSION
+        core, revision = self.account()
+        self.answers = [(200, {}, dict(code=0, data=dict(isLogin=True, mid=321))),
+                        (200, {}, dict(code=-352, message='private link and title'))]
+        with self.assertRaisesRegex(MediaError, 'site_restricted') as caught:
+            bili.Reader(core, 'mine', revision).read('', 1, set(), stop=self.stop)
+        self.assertEqual(caught.exception.details, dict(stage='folders', httpStatus=200, siteCode=-352))
+        for _, headers, _ in self.calls:
+            self.assertEqual(headers['User-Agent'], f'LinkDownloader/{APP_VERSION} (macOS)')
+        self.answers = [(412, {}, b'<html>private</html>')]
+        with self.assertRaisesRegex(MediaError, 'site_restricted') as caught:
+            bili.Reader(None, FAV, None).read('', 1, set(), stop=self.stop)
+        self.assertEqual(caught.exception.details, dict(stage='favorites', httpStatus=412))
+
     def test_supported_routes_only(self):
         for url, expected in [
             (SPACE, dict(type='space', mid='123')),

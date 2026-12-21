@@ -250,20 +250,47 @@ def fetch_cover(url, access=None):
     return fetch_bytes(url, Network(access=access), 512 * 1024, ('image/jpeg', 'image/png', 'image/webp', 'image/gif'))
 
 
-def fetch_bytes(url, network, limit, mimes=None, *, user_agent=None, report_access=False):
+def single_hop_session():
     import requests
 
-    class ArtworkSession(requests.Session):
-        # Even with allow_redirects=False, requests preloads a redirect body
-        # while preparing Response.next. Follow Location explicitly instead.
+    class SingleHop(requests.Session):
+        # Even with allow_redirects=False requests otherwise preloads the
+        # redirect body. The caller decides whether to follow each hop.
         def resolve_redirects(self, *args, **kwargs):
             return iter(())
 
+    session = SingleHop()
+    session.trust_env = False
+    session.headers['Accept-Encoding'] = 'identity'
+    return session
+
+
+def read_bounded(response, network, limit, deadline, stop=None):
+    if (response.headers.get('Content-Encoding', 'identity') != 'identity'
+            or parse_content_length(response.headers.get('Content-Length', '0')) > limit):
+        raise ValueError
+    data = bytearray()
+    while len(data) <= limit:
+        if stop is not None and stop.is_set():
+            raise MediaError('cancelled')
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        chunk = response.raw.read1(min(65536, limit + 1 - len(data)))
+        if not chunk:
+            result = bytes(data)
+            if network.access:
+                network.access.guard(result)
+            return result
+        data.extend(chunk)
+    raise ValueError
+
+
+def fetch_bytes(url, network, limit, mimes=None, *, user_agent=None, report_access=False):
+    import requests
+
     deadline = time.monotonic() + 6
     try:
-        with ArtworkSession() as session:
-            session.trust_env = False
-            session.headers['Accept-Encoding'] = 'identity'
+        with single_hop_session() as session:
             for hop in range(6):
                 if not public_http(url) or time.monotonic() >= deadline:
                     return None
@@ -285,20 +312,9 @@ def fetch_bytes(url, network, limit, mimes=None, *, user_agent=None, report_acce
                     if authorized and response.status_code in (401, 403):
                         raise MediaError('access_expired' if response.status_code == 401 else 'access_denied')
                     mime = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
-                    if (response.status_code != 200 or (mimes and mime not in mimes)
-                            or response.headers.get('Content-Encoding', 'identity') != 'identity'
-                            or parse_content_length(response.headers.get('Content-Length', '0')) > limit):
+                    if response.status_code != 200 or (mimes and mime not in mimes):
                         return None
-                    image = bytearray()
-                    while len(image) <= limit and time.monotonic() < deadline:
-                        chunk = response.raw.read1(min(65536, limit + 1 - len(image)))
-                        if not chunk:
-                            data = bytes(image)
-                            if network.access:
-                                network.access.guard(data)
-                            return data or None
-                        image.extend(chunk)
-                    return None
+                    return read_bounded(response, network, limit, deadline) or None
     except MediaError:
         if report_access:
             raise

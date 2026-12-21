@@ -28,7 +28,7 @@ class VideoLists:
                 self.cursors[key] = cursor
             self.pending = None
 
-    def stop(self, *, release=False, token=None, code='cancelled'):
+    def stop(self, *, release=False, token=None, code='cancelled', details=None):
         with self.lock:
             if token is not None and (not self.active or token is not self.active[1]):
                 return
@@ -36,7 +36,9 @@ class VideoLists:
                 current, stop = self.active
                 stop.set()
                 self.active = None
-                self.events.update(dict(id=current, event='list_end', code=code))
+                info = {key: value for key, value in (details or {}).items()
+                        if key in ('stage', 'siteCode', 'httpStatus')}
+                self.events.update(dict(id=current, event='list_end', code=code, **info))
             self.pending = None
             if release:
                 self.reader = self.handle = None
@@ -97,7 +99,7 @@ class VideoLists:
                     self.events.update(frame)
                 self.active = None
         except MediaError as exc:
-            self.stop(token=stop, code=exc.code)
+            self.stop(token=stop, code=exc.code, details=exc.details)
         except Exception:
             self.stop(token=stop, code='list_failed')
         finally:
