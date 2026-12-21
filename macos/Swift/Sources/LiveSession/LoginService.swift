@@ -53,12 +53,19 @@ enum LoginService {
 
     static func generate() async throws -> LoginChallenge {
         let (data, _) = try await get(URL(string: passport + "generate?source=main-fe-header")!)
+        return try challenge(from: data)
+    }
+
+    static func challenge(from data: Data) throws -> LoginChallenge {
         let body = try payload(data)
+        // The phone opens this page. Generation and polling stay on passport.
+        let scanPage = "https://account.bilibili.com/h5/account-h5/auth/scan-web?"
         guard let key = body["qrcode_key"] as? String, key.range(of: "^[a-zA-Z0-9_-]{8,128}$", options: .regularExpression) != nil,
               let text = body["url"] as? String, text.utf8.count <= 2048, let url = URLComponents(string: text),
-              url.scheme == "https", url.host == "passport.bilibili.com", url.port == nil,
+              url.scheme == "https", url.port == nil, url.fragment == nil,
               url.user == nil, url.password == nil,
-              url.queryItems?.contains(URLQueryItem(name: "qrcode_key", value: key)) == true
+              url.host == "passport.bilibili.com" || text.hasPrefix(scanPage),
+              url.queryItems?.filter({ $0.name == "qrcode_key" }) == [URLQueryItem(name: "qrcode_key", value: key)]
         else { throw URLError(.badServerResponse) }
         return LoginChallenge(key: key, payload: text)
     }

@@ -12,7 +12,7 @@ enum LoginPoll {
 
 @MainActor
 public final class LoginCode: ObservableObject {
-    public enum Phase { case requesting, waiting, scanned, expired, saved, failed, cancelled }
+    public enum Phase { case requesting, requestFailed, waiting, scanned, expired, saved, failed, cancelled }
     @Published public private(set) var phase = Phase.requesting
     @Published public private(set) var image: CGImage?
     private let accounts: SiteAccounts
@@ -79,7 +79,7 @@ public final class LoginCode: ObservableObject {
             guard let filter = CIFilter(name: "CIQRCodeGenerator", parameters: [
                 "inputMessage": Data(challenge.payload.utf8), "inputCorrectionLevel": "M"
             ]), let code = filter.outputImage,
-                  let qr = CIContext().createCGImage(code, from: code.extent) else { return .failed }
+                  let qr = CIContext().createCGImage(code, from: code.extent) else { return .requestFailed }
             image = qr
             phase = .waiting
             while !Task.isCancelled {
@@ -98,7 +98,9 @@ public final class LoginCode: ObservableObject {
                     return await accounts.complete(op, cookies: cookies) == .saved ? .saved : .failed
                 }
             }
-        } catch {}
+        } catch {
+            return phase == .requesting ? .requestFailed : .failed
+        }
         return .failed
     }
 }

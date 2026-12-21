@@ -302,6 +302,7 @@ private struct CodeView: View {
             }
             switch code.phase {
             case .requesting: ProgressView("正在获取二维码…")
+            case .requestFailed: Text("未能获取或显示二维码。请检查网络，再点「换一张」重试。")
             case .waiting: Text("请用哔哩哔哩 App 扫码")
             case .scanned: Text("已扫码，请在手机上确认")
             case .expired: Text("二维码已过期，请换一张。")
