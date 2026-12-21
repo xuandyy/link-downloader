@@ -70,7 +70,7 @@ struct WindowView: View {
                 Spacer()
                 if navigation.downloads {
                     Button("返回解析结果") { navigation.downloads = false }.foregroundColor(.detail)
-                } else if !home {
+                } else if !home && session.videoList?.presented != true {
                     Button { session.clear() } label: {
                         Image(systemName: "trash").frame(width: 30, height: 30).contentShape(Rectangle())
                     }
@@ -298,7 +298,7 @@ struct WindowView: View {
                 LinkInput(text: $session.input, navigation: navigation, submit: submit)
                     .overlay(alignment: .topLeading) {
                         if session.input.isEmpty {
-                            Text("粘贴一个视频链接、分享文案或 BV 号…")
+                            Text("粘贴视频链接、B 站列表、分享文案或 BV 号…")
                                 .foregroundColor(.hint).font(.system(size: 15)).allowsHitTesting(false)
                         }
                     }

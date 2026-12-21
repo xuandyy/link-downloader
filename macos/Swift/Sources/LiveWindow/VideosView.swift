@@ -6,6 +6,8 @@ struct VideosView: View {
 
     @State private var query = ""
     @State private var download = true
+    @State private var cursor: String?
+    @FocusState private var listFocused: Bool
 
     var body: some View {
         if let list = session.videoList {
@@ -32,7 +34,16 @@ struct VideosView: View {
                     }
                 }
                 HStack {
-                    Text("已读 \(list.entries.count)" + (list.total.map { " / \($0)" } ?? ""))
+                    Text("已读 \(list.entries.count) 条视频" + (list.total.map { " · 来源共 \($0) 项" } ?? ""))
+                    if listFocused, let entry = shown.first(where: { $0.id == cursor }) {
+                        Button("切换勾选 ⌘↩") {
+                            if let current = session.videoList?.filtered(query).first(where: { $0.id == cursor }) {
+                                session.toggleVideo(current)
+                            }
+                        }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(entry.invalid || joined.contains(entry.url))
+                    }
                     Spacer()
                     if list.loading {
                         ProgressView().controlSize(.small)
@@ -50,13 +61,16 @@ struct VideosView: View {
                     Button("反选") { session.selectVideos(.invert, matching: query) }
                     Button("全不选") { session.selectVideos(.none, matching: query) }
                 }
-                List(shown) { entry in
+                List(shown, selection: $cursor) { entry in
                     Toggle(isOn: Binding(get: { list.selected.contains(entry.url) },
                                          set: { _ in session.toggleVideo(entry) })) {
                         Text(entry.title + (entry.invalid ? "（已失效）" : joined.contains(entry.url) ? "（已加入）" : ""))
                             .lineLimit(2)
                     }.disabled(entry.invalid || joined.contains(entry.url))
+                        .tag(entry.id)
                 }
+                .focused($listFocused)
+                .help("用上下键定位，按 ⌘↩ 切换勾选。")
                 Toggle("解析后下载 · 仅本批选中项", isOn: $download)
                 if download {
                     Text("推荐档 · 字幕\(session.saveSubtitles ? "开启" : "关闭") · \(session.directory.path)")
