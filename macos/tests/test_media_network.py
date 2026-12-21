@@ -285,6 +285,33 @@ class NetworkTest(unittest.TestCase):
         self.assertFalse(self.seen)
         self.assertFalse(list((self.client.home / 'out').iterdir()))
 
+    def test_redirected_download_keeps_the_first_complete_response(self):
+        samples = self.client.samples()
+        samples.url('slow.mp4')
+        movie = (samples.root / 'slow.mp4').read_bytes()
+        item, = self.client.parse(self.url('movie.mp4'))
+        self.seen.clear()
+
+        def relocate(h):
+            target = 'other.mp4' if h.headers.get('Range') else 'first.mp4'
+            h.respond(b'', 'text/plain', 302, Location=self.url(target))
+
+        def serve(h):
+            headers = {'ETag': '"source"', 'Accept-Ranges': 'bytes'}
+            if span := h.headers.get('Range'):
+                lo, hi = map(int, span.removeprefix('bytes=').split('-'))
+                headers['Content-Range'] = f'bytes {lo}-{hi}/{len(movie)}'
+                h.respond(movie[lo:hi+1], 'video/mp4', 206, **headers)
+            else:
+                h.respond(movie, 'video/mp4', **headers)
+
+        self.routes.update({'/movie.mp4': relocate, '/first.mp4': serve, '/other.mp4': serve})
+        event = self.transfer(item)
+        self.assertEqual(event['status'], 'delivered', event)
+        self.assertEqual(Path(event['path']).read_bytes(), movie)
+        self.assertEqual([(path, span) for _, path, span in self.seen],
+                         [('/movie.mp4', None), ('/first.mp4', None)])
+
     def test_download_snapshot(self):
         samples = self.client.samples()
         samples.url('slow.mp4')

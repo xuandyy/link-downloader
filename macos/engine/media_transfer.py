@@ -149,7 +149,11 @@ def install(current):
                               urlHash=_fingerprint(first.url), tagHash=_fingerprint(tag))
             if saved is not None and (not entity or any(saved.get(k) != v for k, v in entity.items())):
                 raise MediaError('restart_required')
-            parallel = (resumable and first.headers.get('Accept-Ranges') == 'bytes'
+            # A redirect can choose a different CDN URL on each request.
+            # Finish the original response instead of splitting it into
+            # speculative ranges. Real gaps still require the same entity.
+            parallel = (resumable and first.url == info['url']
+                        and first.headers.get('Accept-Ranges') == 'bytes'
                         and total >= 1024 * 1024 and connections > 1)
             regions = []
 

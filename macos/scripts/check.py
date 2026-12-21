@@ -74,6 +74,7 @@ MAC_REQUIRED = {
         "NetworkTest.test_redirect", "NetworkTest.test_reject", "NetworkTest.test_tunnel",
         "NetworkTest.test_changed_selection", "NetworkTest.test_numeric_loopback",
         "NetworkTest.test_latest_failure", "NetworkTest.test_proxy_disconnect",
+        "NetworkTest.test_redirected_download_keeps_the_first_complete_response",
         "NetworkTest.test_download_snapshot", "NetworkTest.test_fragments", "NetworkTest.test_expired",
     ),
     "test_media_cli": (
