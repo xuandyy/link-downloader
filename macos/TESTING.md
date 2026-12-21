@@ -142,6 +142,8 @@ open -R "$app"
 
 ### Phase 4 复验
 
+按[公开样本授权](../AGENTS.md#交付)先完成实下载，再安排亲验。B 站至少对同一公开作品连续解析两次，核实分集、官方档位、帧率和音视频轨，检查下载节点变化时的重新选档，实际下载并解码。验证已保存字幕的正文和时间轴，缺轨、受限或失败如实记录。受控样本另测登录后画质、撤销、降档和断点。抖音、小红书分别核对分享、选轨、实际文件与不可用原因。主动记录真实站点验证覆盖不到的场景。验收前核对登录入口是否能正常显示，避免把代替真实接口的模拟结果当成已出码。
+
 1. 从已初始化的候选树运行 `swift test -j 3 --package-path macos/Swift --disable-swift-testing --filter 'WindowIntegrationTests|LoginCodeTests|SiteLoginTests|CookieImportTests|CredentialVaultTests|SiteAccountTests'`。用例在临时目录内模拟认证和站点，核对分集、降档、撤销、重启、成品和字幕。旧会话与断连还须保留完整套件覆盖。
 2. 运行 `./macos/check test_media_access test_media_library test_media_workspace test_site_shares test_media_subtitles` 核对提取、权限、签名轮换、断点和换入物。受控响应不会证明真实站点一定提供这些格式。选定候选后按完整触发条件运行一次 `GOMAXPROCS=3 nice -n 10 ./macos/check full`。
 3. 运行 `.venv-macos/bin/python -I -B macos/tests/vault_probe.py`。该探针生成两个同标识、不同版本的临时签名小应用，验证专用口令跨更新读写、错口令、篡改、争用和清除。再构建并移包，分别记录系统启动、窗口会话联验和 Finder 实操。
