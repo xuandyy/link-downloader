@@ -235,11 +235,14 @@ class ListTests(unittest.TestCase):
             self.assertEqual((result['total'], result['more'], result['alt']), (total, page < 21, False))
             seen.update(e['url'] for e in result['entries'])
         self.assertEqual(len(seen), 1001)
+        from app import bili_lists
         numbers = []
         for url, _, _ in self.calls[1:]:
             self.assertEqual(urlsplit(url).path, '/x/space/wbi/arc/search')
             query = parse_qs(urlsplit(url).query)
-            self.assertEqual(set(query), {'mid', 'ps', 'pn', 'order', 'platform', 'wts', 'w_rid'})
+            self.assertEqual(set(query), {'mid', 'ps', 'pn', 'order', 'platform', 'wts', 'w_rid', *bili_lists._DM})
+            for key, value in bili_lists._DM.items():
+                self.assertEqual(query[key], [value])
             numbers.append(int(query['pn'][0]))
         self.assertEqual(numbers, [*range(1, 22), 21])
 

@@ -260,7 +260,7 @@ def _text(value, limit=512):
 def _posts(get, mid, page, seen, alt):
     from app import bili_lists
     try:
-        rows, state = bili_lists.post_page(dict(mid=mid), dict(next=page, alt=alt), seen, get=get, client_info={})
+        rows, state = bili_lists.post_page(dict(mid=mid), dict(next=page, alt=alt), seen, get=get)
     except bili_lists.ListError:
         raise MediaError('list_failed') from None
     entries = _entries(rows, seen)

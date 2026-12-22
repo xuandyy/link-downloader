@@ -26,7 +26,7 @@
 
 ### B 站列表单页与来源
 
-按 [#86 更新后的 I4](https://github.com/xuandyy/link-downloader/issues/86) 在 [bili_lists.py](../app/bili_lists.py) 提取单页读取、来源转换与站点响应检查。原桌面和 Android 调用仍默认用原会话、参数与整表加载方式。Mac 传入限于本站的读取函数，在本机授权下按页确认和取消。投稿使用相同的分页与签名函数，客户端环境由调用方如实提供。保持桌面凭据读取关闭。
+按 [#86 更新后的 I4](https://github.com/xuandyy/link-downloader/issues/86) 在 [bili_lists.py](../app/bili_lists.py) 提取单页读取、来源转换与站点响应检查。原桌面和 Android 调用仍默认用原会话、参数与整表加载方式。Mac 传入限于本站的读取函数，在本机授权下按页确认和取消。投稿使用相同的分页、签名与固定浏览器环境参数。保持桌面凭据读取关闭。
 
 调整时重点核对来源键、分页参数、失效标记、错误分类和登录检查。运行 [BiliPageTest](../tools/offline/boundaries.py) 和 [Mac 列表复验](TESTING.md#b-站列表复验)。回退先恢复调用方，再撤共享改动。
 
