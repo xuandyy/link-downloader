@@ -5,7 +5,7 @@ import time
 import threading
 from uuid import uuid4
 
-from macos.engine.media_core import ACCESS_FAILURES, MediaError
+from macos.engine.media_core import RETRY_WITH_CHECKPOINT, MediaError
 from macos.engine.media_library import destination
 from macos.engine.media_selection import fingerprint, selection, visible
 
@@ -146,18 +146,15 @@ class Jobs:
         # rejection. It never supersedes earlier bytes without a new proof.
         supersedes = event['status'] == 'paused' and bool(ref.get('checkpoint'))
         preserve = event['status'] not in ('delivered', 'cancelled') and not supersedes
-        retained = [m for m in unused if preserve or not discard(self.library.root, m)]
-        if retained and not preserve:
-            event.setdefault('code', 'ownership_changed')
         with self.library.transaction() as db:
             job = fetch(db, ref, attempt=True)
-            job['unused'] = retained
+            job['unused'] = list(unused) if preserve else []
             if 'workspace' in ref:
                 job['workspace'] = ref['workspace']
                 if 'checkpoint' in ref:
                     job['checkpoint'] = ref['checkpoint']
             if (preserve and not job.get('intent') and
-                    (event['status'] == 'paused' or event.get('code') in (*ACCESS_FAILURES, 'selection_changed'))):
+                    (event['status'] == 'paused' or event.get('code') in (*RETRY_WITH_CHECKPOINT, 'selection_changed'))):
                 restore_checkpoint(job)
             else:
                 job.pop('priorCheckpoint', None)
@@ -183,6 +180,11 @@ class Jobs:
             save(db, job)
             if job['status'] == 'cancelled':
                 db.execute('UPDATE jobs SET data=NULL WHERE id=?', (job['jobId'],))
+        # The last usable checkpoint must survive failure to commit its replacement.
+        if not preserve:
+            for manifest in unused:
+                if not discard(self.library.root, manifest):
+                    event.setdefault('code', 'ownership_changed')
         event.update(jobId=job['jobId'], version=job['version'])
 
     def intent(self, ref, intent, *, subtitle_index=None):

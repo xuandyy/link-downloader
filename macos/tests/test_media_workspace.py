@@ -1,4 +1,5 @@
 """Paused tasks reopen by manifest and never write old workspaces."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -35,7 +36,8 @@ class WorkspaceTest(unittest.TestCase):
         return json.loads(data)
 
     def copy(self, saved):
-        return ws.copy_part(self.root, saved, self.part.name, self.new, str(self.target))
+        return ws.copy_part(self.root, saved, ws.part_key(self.part.name), self.new, str(self.target),
+                            expected=sha256(b'prefix').hexdigest())
 
     def test_resume_is_independent_and_cancel_removes_only_registered_files(self):
         saved = self.pause()
@@ -46,6 +48,20 @@ class WorkspaceTest(unittest.TestCase):
         self.assertTrue(ws.discard(self.root, saved))
         self.assertFalse(self.old.folder.exists())
         self.assertEqual(self.target.read_bytes(), b'prefix-new')
+
+    def test_sparse_resume_copies_only_completed_bytes(self):
+        end = 8 * 1024 * 1024
+        with self.part.open('r+b') as stream:
+            stream.seek(end)
+            stream.write(b'tail')
+        saved = self.pause()
+        regions = [[0, 6, sha256(b'prefix').hexdigest()], [end, end + 4, sha256(b'tail').hexdigest()]]
+        with patch.object(os, 'write', wraps=os.write) as write:
+            with ws.copy_part(self.root, saved, self.part.name, self.new, self.target, regions=regions) as copy:
+                self.assertEqual(copy.read(6), b'prefix')
+                copy.seek(end)
+                self.assertEqual(copy.read(), b'tail')
+            self.assertEqual(sum(len(c.args[1]) for c in write.call_args_list), 10)
 
     def test_rejected_retry_keeps_the_only_copy_and_unrecognized_files(self):
         saved = self.pause()

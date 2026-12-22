@@ -273,6 +273,19 @@ media_engine.main()
         self.assertEqual(list(folder.iterdir()), [target])
         self.assertEqual(list(self.staging.iterdir()), [])
 
+    def test_mux_rejects_truncated_audio_even_when_http_length_matches(self):
+        sample = self.samples()
+        item, = self.parse(sample.dash())
+        audio, = sample.root.glob('chunk-stream1-*.m4s')
+        audio.write_bytes(audio.read_bytes()[:-1])
+        folder = self.home / 'truncated'
+        folder.mkdir()
+        task = self.download(item, folder)
+        while (event := self.receive())['status'] == 'progress':
+            self.assertEqual(event['taskId'], task)
+        self.assertEqual(event['status'], 'failed')
+        self.assertFalse(list(folder.iterdir()))
+
     def isolated_tools(self):
         import shutil
         self.cli.communicate(timeout=5)

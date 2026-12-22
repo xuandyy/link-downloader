@@ -26,7 +26,11 @@ class CheckpointTest(unittest.TestCase):
         calls = []
 
         def open_resume(tmp):
-            path.write_bytes(self.partial)
+            from macos.engine.media_workspace import copy_verified
+            source = work / 'prior'
+            source.write_bytes(self.partial)
+            with source.open('rb') as old, path.open('x+b') as new:
+                copy_verified(old.fileno(), new.fileno(), resume['regions'])
             return path.open('r+b')
 
         files = SimpleNamespace(extended=True, resume=resume, checkpoint=None, failure=None,
@@ -104,7 +108,9 @@ class CheckpointTest(unittest.TestCase):
                     run()
                 self.assertEqual(files.failure, 'restart_required')
                 self.assertIsNone(files.checkpoint)
-                if path.exists():
+                if (work / 'prior').exists():
+                    self.assertEqual((work / 'prior').read_bytes(), self.partial)
+                if path.exists() and fault not in ('changed', 'unrecorded_size'):
                     self.assertEqual(path.read_bytes(), self.partial)
             else:
                 run()

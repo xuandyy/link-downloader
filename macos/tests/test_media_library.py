@@ -644,6 +644,52 @@ Jobs.finish = fault
             with self.assertRaisesRegex(MediaError, 'unsafe_destination'):
                 library.settings(params)
 
+    def test_resume_survives_interrupted_second_checkpoint_commit(self):
+        from macos.tests.resume_samples import ResumeSamples
+        from uuid import uuid4
+
+        def pause(engine, ref):
+            deadline = time.monotonic() + 8
+            while self.read(engine, deadline=deadline).get('downloaded', 0) < 256 * 1024:
+                pass
+            self.assertTrue(self.call(engine, 'pause', **ref)['result']['accepted'])
+
+        with ResumeSamples(parallel=False, seconds=2) as sample:
+            first = self.engine()
+            self.call(first, 'openLibrary')
+            item = self.parse(first, sample.url)
+            job = self.call(first, 'download', **self.directory(), resultId=item['resultId'],
+                            formatId=item['formats'][0]['formatId'], operationId=uuid4().hex)['result']
+            pause(first, job)
+            paused = self.finish(first, job['taskId'])[-1]
+            self.stop(first)
+            original, = self.library.rglob('*.part')
+            before = original.read_bytes()
+            second = self.engine(injection="""
+from macos.engine import media_jobs
+save = media_jobs.save
+def interrupt(db, job):
+    if job['status'] == 'paused' and job.get('checkpoint'):
+        os._exit(78)
+    save(db, job)
+media_jobs.save = interrupt
+""")
+            self.call(second, 'openLibrary')
+            resumed = self.call(second, 'continue', jobId=job['jobId'], version=paused['version'])['result']
+            pause(second, resumed)
+            self.assertEqual(second.wait(timeout=8), 78)
+            self.assertEqual(original.read_bytes(), before)
+            third = self.engine()
+            self.call(third, 'openLibrary')
+            row, = self.call(third, 'jobs')['result']['items']
+            marker = len(sample.requests)
+            retried = self.call(third, 'retry', jobId=row['jobId'], version=row['version'])['result']
+            result = self.finish(third, retried['taskId'])[-1]
+            self.assertEqual(result['status'], 'delivered', result.get('code'))
+            self.assertEqual(Path(result['path']).read_bytes(), sample.payload)
+            self.assertEqual([r['start'] for r in sample.requests[marker:] if r['method'] == 'GET'], [len(before)])
+            self.stop(third)
+
     def test_direct_resume_requests_only_missing_bytes(self):
         from macos.tests.resume_samples import ResumeSamples
         from uuid import uuid4
@@ -1258,6 +1304,14 @@ media_workspace.snapshot = once
         self.stop(second)
         sample.member = 'fixture=syntheticMember'
         third, channel = open_session()
+        for status, expected in ((503, 'network_failed'), (412, 'site_restricted'), (429, 'site_restricted')):
+            sample.head_error = status
+            ref.update(version=event['version'], accessRevision=install(identity))
+            retry = self.call(third, 'retry', **ref)['result']
+            event = self.finish(third, retry['taskId'])[-1]
+            self.assertEqual(event['code'], expected)
+            self.assertEqual(part.read_bytes(), before)
+        sample.head_error = None
         for status, code in ((401, 'access_expired'), (403, 'access_denied'),
                              (412, 'site_restricted'), (429, 'site_restricted')):
             sample.range_error = status

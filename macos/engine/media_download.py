@@ -11,7 +11,7 @@ from uuid import uuid4
 from app import core
 from app.task_files import TaskFiles
 from macos.engine import media_fragments, media_subtitles, media_transfer, media_workspace
-from macos.engine.media_core import ACCESS_FAILURES, MediaError, TOOLS
+from macos.engine.media_core import RETRY_WITH_CHECKPOINT, MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
 from macos.engine.media_selection import (
@@ -49,7 +49,7 @@ class _OwnedFiles(TaskFiles):
 
     def open_resume(self, tmp):
         stream = media_workspace.copy_part(self.storage.folder.parent.parent, self.previous,
-                                           self.resume['name'], self.storage, tmp)
+                                           self.resume['name'], self.storage, tmp, regions=self.resume['regions'])
         try:
             self.copied_part = os.fstat(stream.fileno())
             return stream
@@ -136,11 +136,8 @@ class _OwnedFiles(TaskFiles):
                 raise core.yt().DownloadCancelled()
             path = self.storage.folder / (uuid4().hex + recipe['ext'])
             with media_workspace.copy_part(self.storage.folder.parent.parent, self.previous,
-                                           part['key'], self.storage, path, hashed=True) as stream:
-                digest = media_transfer.digest(stream.fileno())
-                if digest.hex() != part['digest']:
-                    raise MediaError('restart_required')
-                self.record(path, digest)
+                                           part['key'], self.storage, path, expected=part['digest']):
+                self.record(path, bytes.fromhex(part['digest']))
             inputs.append(path)
         if recipe['maps']:
             path = self.storage.folder / (uuid4().hex + recipe['ext'])
@@ -161,6 +158,10 @@ class _OwnedFiles(TaskFiles):
                 return fd
             handles = []
             args = [TOOLS / 'ffmpeg', '-nostdin', '-v', 'error']
+            # An acknowledged gap can produce a transport discontinuity.
+            # These files always carry an incomplete receipt.
+            if not media_fragments.summary(task):
+                args.append('-xerror')
             for path in inputs:
                 fd = own(self.storage.open(path))
                 args.extend(['-protocol_whitelist', 'fd', '-fd', str(fd), '-i', 'fd:'])
@@ -184,7 +185,7 @@ class _OwnedFiles(TaskFiles):
             for path, fd in zip(inputs, handles):
                 self.storage.check(path, fd)
             self.storage.check(target, output)
-            self.record(target, media_transfer.digest(output))
+            self.record(target, media_workspace.digest(output))
 
     def publish(self, task, original, notify=None):
         path = Path(task.filepath)
@@ -231,7 +232,6 @@ class _OwnedFiles(TaskFiles):
             result = self.storage.publish(source, name, validate, prepare if task.jobs else None,
                                           digest=self.digests[str(source)])
             task.filepath = task._expected_name = str(result)
-            self.storage.confirm()
             self.cleanup()
             if subtitles:
                 task.subtitle_files = [media_subtitles.deliver(task, result, index, *track)
@@ -594,9 +594,9 @@ class Downloads:
                 manifest = media_workspace.snapshot(storage)
                 # A Range denial can arrive after copying the old partial. Never
                 # accumulate a full extra copy per retry, or remove new progress.
-                denied = (event['status'] == 'failed' and task.job.get('priorCheckpoint')
-                          and event['code'] in ACCESS_FAILURES)
-                if not denied or not media_workspace.discard_unchanged_retry(
+                retryable = (event['status'] == 'failed' and task.job.get('priorCheckpoint')
+                          and event['code'] in RETRY_WITH_CHECKPOINT)
+                if not retryable or not media_workspace.discard_unchanged_retry(
                         task.jobs.library.root, task.files.previous, manifest, task.files.copied_part):
                     task.job['workspace'] = manifest
                 checkpoint = task.files.local or task.files.checkpoint

@@ -49,14 +49,6 @@ def _same(path, fd):
         return False
 
 
-def _copy(src, dst):
-    # Resume works on a new copy until the prior checkpoint can be retired.
-    while block := os.read(src, 1024 * 1024):
-        if os.write(dst, block) != len(block):
-            raise MediaError('short_write')
-    os.lseek(dst, 0, os.SEEK_SET)
-
-
 def _destination_error(exc):
     if isinstance(exc, OSError) and exc.errno == errno.EXDEV:
         return 'cross_device'

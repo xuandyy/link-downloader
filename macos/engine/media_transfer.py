@@ -5,9 +5,10 @@ import re
 import time
 
 from app import fastdl, fastfd
-from macos.engine.media_core import ACCESS_FAILURES, MediaError
+from macos.engine.media_core import ACCESS_FAILURES, RETRY_WITH_CHECKPOINT, MediaError
 from macos.engine.media_requests import ambiguous_headers, download_length, range_identity, strong_tag
 from macos.engine.media_validation import failure_detail
+from macos.engine.media_workspace import digest
 
 
 BLOCK = 64 * 1024
@@ -16,19 +17,6 @@ _MAX_REGIONS = 256
 
 def _fingerprint(value):
     return hashlib.sha256(value.encode()).hexdigest()
-
-
-def digest(fd, start=0, end=None):
-    """One read for a finished file, or the saved bytes of a paused transfer."""
-    end = os.fstat(fd).st_size if end is None else end
-    checksum = hashlib.sha256()
-    while start < end:
-        data = os.pread(fd, min(end - start, 1024 * 1024), start)
-        if not data:
-            raise MediaError('short_read')
-        checksum.update(data)
-        start += len(data)
-    return checksum.digest()
 
 
 def _checkpoint(handle, total, gaps):
@@ -41,7 +29,7 @@ def _checkpoint(handle, total, gaps):
     return regions if 0 < len(regions) <= _MAX_REGIONS else None
 
 
-def _restore(handle, saved, total):
+def _missing(saved, total):
     rows = saved.get('regions')
     if not isinstance(rows, list) or not 1 <= len(rows) <= _MAX_REGIONS:
         raise MediaError('restart_required')
@@ -52,15 +40,13 @@ def _restore(handle, saved, total):
             raise MediaError('restart_required')
         lo, end, expected = row
         if (type(lo) is not int or type(end) is not int or not cursor <= lo < end <= total
-                or not isinstance(expected, str) or digest(handle, lo, end).hex() != expected):
+                or not isinstance(expected, str) or len(expected) != 64):
             raise MediaError('restart_required')
         if lo > cursor:
             missing.append((cursor, lo))
         cursor = end
     if cursor < total:
         missing.append((cursor, total))
-    if os.fstat(handle).st_size != cursor:
-        raise MediaError('restart_required')
     return missing
 
 
@@ -82,7 +68,7 @@ def install(current):
             if saved is not None and not task._stop:
                 # A successful HEAD does not prove that the range itself is authorized.
                 code = task.files.failure or task.network.failure
-                task.files.failure = code if code in ACCESS_FAILURES else 'restart_required'
+                task.files.failure = code if code in RETRY_WITH_CHECKPOINT else 'restart_required'
                 raise MediaError(task.files.failure) from None
             # Preserve the existing protocol code across upstream error handling.
             if isinstance(exc, MediaError) and (detail := failure_detail(exc)):
@@ -171,18 +157,19 @@ def install(current):
                 [info['url']], {}, tmp, open_range, total_hint=total, bind_part=True,
                 connections=connections if parallel else 1, min_split=256 * 1024,
                 is_cancelled=lambda: bool(task._stop), on_progress=report)
+            missing = _missing(saved, total) if saved is not None else []
             with (task.files.open_resume(tmp) if saved is not None else task.files.open_part(tmp, 'wb')) as out:
                 handle = out.fileno()
                 filling = False
                 try:
                     if saved is not None:
-                        missing = _restore(handle, saved, total)
                         transfer.done = total - sum(hi - lo for lo, hi in missing)
                     else:
                         try:
                             transfer.write_response(out, first, first.read(BLOCK), limit=4 * BLOCK if parallel else None)
-                        except RequestError:
-                            if not resumable or not transfer.done:
+                        except (RequestError, OSError) as exc:
+                            task.files.verify_part(tmp, handle)
+                            if not isinstance(exc, RequestError) or not resumable or not transfer.done:
                                 raise
                         missing = [(transfer.done, total)] if transfer.done < total else []
                     if missing:

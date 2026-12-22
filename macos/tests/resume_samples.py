@@ -38,6 +38,9 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def do_HEAD(self):
+        if self.server.sample.head_error:
+            self.send_error(self.server.sample.head_error)
+            return
         self.do_GET()
 
     def do_GET(self):
@@ -110,6 +113,7 @@ class ResumeSamples:
         self.gate_bytes = gate_bytes
         self.member = None
         self.range_error = None
+        self.head_error = None
         self.requests = []
         self.payload = _movie()
         self.tag = '"' + hashlib.sha256(self.payload).hexdigest() + '"'

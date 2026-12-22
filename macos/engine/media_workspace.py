@@ -7,7 +7,7 @@ import re
 
 from macos.engine.media_core import MediaError
 from macos.engine.media_library import identity, private
-from macos.engine.media_storage import Storage, _copy, _DIRECTORY, _identity
+from macos.engine.media_storage import Storage, _DIRECTORY, _identity
 
 
 def part_key(name):
@@ -124,12 +124,39 @@ def discard_unchanged_retry(root, previous, retry, copied):
         return False
 
 
-def copy_part(root, manifest, name, storage, tmp, *, hashed=False):
-    """The caller verifies received region hashes on this independent copy."""
+def digest(fd, start=0, end=None, *, copy_to=None):
+    """One read for a finished file, or the saved bytes of a paused transfer."""
+    end = os.fstat(fd).st_size if end is None else end
+    checksum = hashlib.sha256()
+    while start < end:
+        data = os.pread(fd, min(end - start, 1024 * 1024), start)
+        if not data:
+            raise MediaError('short_read')
+        if copy_to is not None and os.write(copy_to, data) != len(data):
+            raise MediaError('short_write')
+        checksum.update(data)
+        start += len(data)
+    return checksum.digest()
+
+
+def copy_verified(src, dst, regions):
+    """Keep holes sparse and verify the saved bytes during the only read."""
+    if os.fstat(src).st_size != regions[-1][1]:
+        raise MediaError('restart_required')
+    for lo, end, expected in regions:
+        os.lseek(dst, lo, os.SEEK_SET)
+        actual = digest(src, lo, end, copy_to=dst).hex()
+        if actual != expected:
+            raise MediaError('restart_required')
+    os.lseek(dst, 0, os.SEEK_SET)
+
+
+def copy_part(root, manifest, name, storage, tmp, *, regions=None, expected=None):
+    """The prior workspace remains intact until a new checkpoint is committed."""
     try:
         with ExitStack() as stack:
             old = _SavedStorage(root, manifest, stack)
-            if hashed:
+            if regions is None:
                 name = next((entry for entry in old.files if part_key(entry) == name), None)
             if name not in old.files or os.path.samestat(os.fstat(old.work), os.fstat(storage.work)):
                 raise MediaError('ownership_changed')
@@ -137,7 +164,9 @@ def copy_part(root, manifest, name, storage, tmp, *, hashed=False):
             src = stack.enter_context(os.fdopen(old.open(path), 'rb'))
             with ExitStack() as output:
                 stream = output.enter_context(os.fdopen(storage.create(tmp), 'w+b'))
-                _copy(src.fileno(), stream.fileno())
+                if regions is None:
+                    regions = [(0, os.fstat(src.fileno()).st_size, expected)]
+                copy_verified(src.fileno(), stream.fileno(), regions)
                 old.check(path, src.fileno())
                 storage.check(tmp, stream.fileno())
                 output.pop_all()

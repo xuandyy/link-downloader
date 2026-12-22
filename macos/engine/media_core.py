@@ -8,6 +8,7 @@ from uuid import uuid4
 
 
 ACCESS_FAILURES = ('access_expired', 'access_denied', 'site_restricted')
+RETRY_WITH_CHECKPOINT = (*ACCESS_FAILURES, 'network_failed', 'proxy_failed', 'proxy_unsupported')
 TOOLS = Path(__file__).resolve().parents[2] / 'ffmpeg'
 
 

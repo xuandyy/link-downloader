@@ -8,7 +8,7 @@ from macos.tests import offline_http
 from macos.tests.media_samples import FFMPEG
 
 
-def install(work, *, expire_second=False, lower_on_retry=False):
+def install(work, *, second_status=None, lower_on_retry=False):
     # A distinct A/V reference for the authorized selection. Checking the
     # published bytes also catches an accidental swap with the adjacent parts.
     high = work / 'high.mp4'
@@ -83,8 +83,8 @@ def install(work, *, expire_second=False, lower_on_retry=False):
                 return 200, {'Content-Type': 'application/json'}, body.encode()
             return 503, {}, b''
         if url.hostname.endswith('.bilivideo.com') and url.path == high_path:
-            if expire_second and refresh == 2:
-                return 403, {}, b''
+            if second_status and refresh == 2:
+                return second_status, {}, b''
             version = signature_version()
             if refresh < 2 or query != dict(deadline=[str(2000000000 + version)], platform=['pc'], mid=['873410265'],
                                            upsig=[f'{version:032x}']):

@@ -215,6 +215,8 @@ def install(runtime):
                     raise RequestError('Proxy authentication required')
                 if response.status_code in (502, 503, 504):
                     self.network.failure = 'proxy_failed' if kwargs.get('proxies') else 'network_failed'
+                elif response.status_code in (412, 429):
+                    self.network.failure = 'site_restricted'
                 elif response.status_code in (401, 403):
                     if self.network.access and 'Cookie' in response.request.headers:
                         self.network.failure = 'access_expired' if response.status_code == 401 else 'access_denied'

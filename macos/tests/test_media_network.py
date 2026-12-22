@@ -382,6 +382,14 @@ class NetworkTest(unittest.TestCase):
         self.assertIn('/sample.m3u8', [p for _, p, _ in self.seen])
         self.assertGreaterEqual(sum(p == '/sample2.ts' for _, p, _ in self.seen), 2)
 
+    def test_access_denied_does_not_reparse(self):
+        self.routes['/page.html'] = lambda h: h.respond(b'<video src="/movie.mp4"></video>', 'text/html')
+        item, = self.client.parse(self.url('page.html'))
+        self.seen.clear()
+        self.routes['/movie.mp4'] = lambda h: h.send_error(403)
+        self.assertEqual(self.transfer(item)['code'], 'site_restricted')
+        self.assertEqual([path for _, path, _ in self.seen], ['/movie.mp4'])
+
     def test_expired(self):
         self.routes['/page.html'] = lambda h: h.respond(
             b'<video src="/movie.mp4"></video>', 'text/html')
@@ -393,7 +401,7 @@ class NetworkTest(unittest.TestCase):
         def expired(h):
             self.configure(HTTPEnable=1, HTTPProxy='127.0.0.1', HTTPPort=self.second)
             self.routes['/movie.mp4'] = lambda h: h.respond(movie, 'video/mp4')
-            h.send_error(403)
+            h.send_error(410)
 
         self.routes['/movie.mp4'] = expired
         event = self.transfer(item)
@@ -428,7 +436,7 @@ class NetworkTest(unittest.TestCase):
             b'<title>One</title><video src="/one.mp4"></video>', 'text/html')
         self.routes['/one.mp4'] = lambda h: h.respond(movie, 'video/mp4')
         item, = self.client.parse(self.url('page.html'))
-        self.routes['/one.mp4'] = lambda h: h.send_error(403)
+        self.routes['/one.mp4'] = lambda h: h.send_error(410)
         self.routes['/two.mp4'] = lambda h: h.respond(other, 'video/mp4')
         self.routes['/other.html'] = lambda h: h.respond(
             b'<title>Two</title><video src="/two.mp4"></video>', 'text/html')
@@ -455,7 +463,7 @@ class NetworkTest(unittest.TestCase):
         self.routes['/page.html'] = lambda h: h.respond(
             b'<video src="/movie.mp4"></video>', 'text/html')
         item, = self.client.parse(self.url('page.html'))
-        self.routes['/movie.mp4'] = lambda h: h.send_error(403)
+        self.routes['/movie.mp4'] = lambda h: h.send_error(410)
         self.routes['/page.html'] = lambda h: h.connection.close()
         self.assertEqual(self.transfer(item)['code'], 'proxy_failed')
         self.assertFalse(list((self.client.home / 'out').iterdir()))

@@ -212,13 +212,14 @@ finally:
             self.assertEqual(result.stderr, b'')
 
     def test_bilibili_expiry_during_transfer_requires_confirmation(self):
-        # Exercise upstream's second _reparse after a CDN 403. A third pair
-        # would be usable, but only the pre-transfer refresh may rotate it.
-        for lower_on_retry in (False, True):
-            with self.subTest(lower_on_retry=lower_on_retry):
-                self.check_transfer_retry(lower_on_retry)
+        # Explicit denial stops. Gone URLs can trigger a fresh extraction,
+        # but a different resource or quality still needs confirmation.
+        for status in (403, 410):
+            for lower_on_retry in (False, True):
+                with self.subTest(status=status, lower_on_retry=lower_on_retry):
+                    self.check_transfer_retry(status, lower_on_retry)
 
-    def check_transfer_retry(self, lower_on_retry):
+    def check_transfer_retry(self, status, lower_on_retry):
         with tempfile.TemporaryDirectory() as tmp:
             probe = f"""
 import sys
@@ -228,7 +229,7 @@ from uuid import uuid4
 sys.path.insert(0, {str(ROOT)!r})
 from macos.engine.media_core import MediaCore
 from macos.tests.bilibili_samples import install
-extractions = install(Path.cwd(), expire_second=True, lower_on_retry={lower_on_retry!r})
+extractions = install(Path.cwd(), second_status={status}, lower_on_retry={lower_on_retry!r})
 engine = MediaCore()
 try:
     grant = {cookie(path='/', value='synthetic-session')!r}
@@ -255,7 +256,9 @@ finally:
             result = subprocess.run([sys.executable, '-I', '-B', '-c', probe], cwd=tmp,
                                     env=dict(HOME=tmp, APPDATA=tmp, TMPDIR=tmp, NO_PROXY='*'),
                                     capture_output=True, check=True, timeout=20)
-            self.assertEqual(result.stdout.splitlines(), [b'3 failed selection_changed', b'4 failed selection_changed'])
+            expected = ([b'2 failed site_restricted', b'3 failed selection_changed'] if status == 403 else
+                        [b'3 failed selection_changed', b'4 failed selection_changed'])
+            self.assertEqual(result.stdout.splitlines(), expected)
             self.assertEqual(result.stderr, b'')
 
     def test_revocation_during_request_preparation(self):
