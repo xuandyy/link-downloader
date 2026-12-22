@@ -36,16 +36,20 @@ def _check_cancelled(cancelled):
         raise MediaError('cancelled')
 
 
-def _probe(fd, duration, cancelled):
+def _probe(fd, duration, cancelled, only=None):
     # Read a bounded packet sample, not every decoded frame. For seekable
     # indexed media, sample the final keyframe group to catch a missing tail.
     intervals = '%+#512'
-    if isinstance(duration, (float, int)) and math.isfinite(duration) and duration > 0:
+    if only:
+        intervals = '%+#1'
+    elif isinstance(duration, (float, int)) and math.isfinite(duration) and duration > 0:
         intervals += f',{duration:f}%+#512'
     args = [TOOLS / 'ffprobe', '-v', 'error', *_INPUT, '-count_packets',
             '-read_intervals', intervals, '-show_entries',
             'format=format_name:stream=codec_type,codec_name,nb_read_packets'
             ':stream_disposition=attached_pic', '-of', 'json']
+    if only:
+        args += ['-select_streams', 'a' if only == 'audio' else 'V']
     _check_cancelled(cancelled)
     os.lseek(fd, 0, os.SEEK_SET)
     try:
@@ -99,9 +103,9 @@ def _streams(metadata, container, tracks):
     required = {track for track in tracks if not track.endswith('?')}
     allowed = {track.removesuffix('?') for track in tracks}
     if (not present or not required <= present <= allowed
-            or any(not stream.get('codec_name') for stream in streams)
-            or not any(int(stream.get('nb_read_packets', 0)) for stream in streams)):
+            or any(not stream.get('codec_name') for stream in streams)):
         raise MediaError('invalid_media', reason='tracks')
+    return required - {s['codec_type'] for s in streams if int(s.get('nb_read_packets', 0)) > 0}
 
 
 def _stamp(info):
@@ -117,7 +121,10 @@ def validate_media(fd, *, container, tracks, duration=None, size=None,
     offset = os.lseek(fd, 0, os.SEEK_CUR)
     try:
         metadata = _probe(fd, duration, cancelled)
-        _streams(metadata, container, tracks)
+        for kind in _streams(metadata, container, tracks):
+            # A late track may be outside both samples. Look for its first packet.
+            if _streams(_probe(fd, None, cancelled, only=kind), container, (kind,)):
+                raise MediaError('invalid_media', reason='tracks')
         _check_cancelled(cancelled)
         if _stamp(os.fstat(fd)) != _stamp(candidate):
             raise MediaError('invalid_media', reason='changed')

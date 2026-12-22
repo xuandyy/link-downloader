@@ -118,7 +118,7 @@ def _append(fd, ctx, fragments, info, *, pack_func=None, finish_func=None, **kwa
             index = expected - init
             key = (stream, index)
             if data is None:
-                if not total or ctx.get('ad_frags'):
+                if not total or not 1 < index < total or ctx.get('ad_frags'):
                     raise MediaError('required_fragment')
                 # Recheck the last successful segment, not just the connection.
                 if state.net(stream, lambda *last: fragfix.probe(fd.ydl, *last)) != 'ok':

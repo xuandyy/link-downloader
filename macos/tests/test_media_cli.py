@@ -757,13 +757,15 @@ exec {shlex.quote(str(ROOT / 'ffmpeg/ffmpeg'))} "$@"
         samples, _, folder, task = self.slow_download()
         part, = self.staging.rglob('*.part')
         with part.open('r+b') as handle:
+            identity = os.fstat(handle.fileno())
             handle.write(b'changed!')
         samples.release.set()
         while (result := self.receive())['status'] == 'progress':
             self.assertEqual(result['taskId'], task)
         self.assertEqual(result['status'], 'failed')
         self.assertFalse(list(folder.iterdir()))
-        self.assertTrue(part.read_bytes().startswith(b'changed!'))
+        retained, = [p for p in self.staging.rglob('*') if os.path.samestat(identity, p.stat())]
+        self.assertTrue(retained.read_bytes().startswith(b'changed!'))
 
     def test_ambiguous_optional_shutdown_fields(self):
         for future in (b'1e400', br'"\ud800"', b'[' * 530 + b']' * 530):

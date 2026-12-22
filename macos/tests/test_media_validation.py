@@ -62,6 +62,12 @@ class MediaValidationTest(unittest.TestCase):
         validate_media(video, container='mp4', tracks=('video', 'audio?'))
         validate_media(av, container='mp4', tracks=('video', 'audio?'))
 
+    def test_required_audio_can_start_late_but_cannot_be_empty(self):
+        empty = self.media('-af', 'aselect=0', container='matroska')
+        self.rejected(empty, container='mkv')
+        late = self.media('-vf', 'fps=300', '-af', 'asetpts=PTS+2/TB', container='matroska')
+        validate_media(late, container='mkv', tracks=('video', 'audio'))
+
     def test_strict_decode_includes_second_audio(self):
         fd = self.media('-map', '0:v', '-map', '1:a', '-map', '1:a')
         validate_media(fd, container='mp4', tracks=('video', 'audio'))
