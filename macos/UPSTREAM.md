@@ -18,7 +18,7 @@
 
 ### 直链传输
 
-[FastDownloader](../app/fastdl.py) 把已打开响应的顺序写入、已绑定文件的缺口下载与剩余区间查询分开。原有调用方继续使用 `run()`，Mac 可沿用已授权的首个响应和自有任务库，共用读写、动态分段、重试和取消。用 [FastDownloadTest](../tools/offline/fast.py) 对照普通调用和无进度旁文件的调用。
+[FastDownloader](../app/fastdl.py) 把已打开响应的顺序写入、已绑定文件的缺口下载与剩余区间查询分开。原有调用方继续使用 `run()`，Mac 可沿用已授权的首个响应和自有任务库，共用读写、动态分段、重试和取消。用 [FastDownloadTest 和 FastFDTest](../tools/offline/fast.py) 对照独立调用、多连接、暂停和服务器拒绝分段。
 
 ### 分片缺失统计
 
@@ -45,8 +45,9 @@ v2.9.2 的 [Go 兜底实现](../pan/internal/fsutil/rename_other.go) 在 Mac 拒
 涉及改动时跟踪 [Mac 调用](README.md#架构与源码入口)，尤其是运行时替换、回调顺序、登录授权、传输与保存。用旧样本确认替换后能删除对应适配。
 
 - 媒体解析复用原作者解析结果和字幕选语。仅在 Mac 侧处理可用格式、标题隐私、字幕真实标签与交付。按站授权、系统代理、撤销及账号隔离不能因复用而丢失。
-- 跟踪 Windows [FastHttpFD](../app/fastfd.py)、Android [FastDownloader](../android/app/src/main/python/bridge_download.py)、[FragState](../app/fragfix.py) 与 [TaskFiles](../app/task_files.py)。按实际内容一致性和文件归属验证断流、恢复、取消、重名及失败。原地持续干预私有临时文件的极端样本不再单独否决复用。
-- 复用系统排他操作和已有工具。临时副本、区间摘要、地址指纹、ACL 冻结等均按实际需要取舍。不同卷按真实文件系统能力验证，不从模拟推断实盘可用。
+- 对照 Windows [FastHttpFD](../app/fastfd.py)、Android [FastDownloader](../android/app/src/main/python/bridge_download.py)、[FragState](../app/fragfix.py) 与 [TaskFiles](../app/task_files.py)。桌面入口还管理临时文件名、进度文件和回退删除，Mac 由任务库管理断点和归属，直接调用底层下载器。分片共用缺片预算与邻片探测，平台端按本次清单保护首尾。网络明确拒绝时停止，地址过期后按原选择核对。
+- [同卷交付](engine/media_storage.py)使用系统排他改名，将下载文件本身或合并输出交付给用户。沿用交付前记录意图、失败后核对的任务语义。续传只复制已登记的有效区间并核对摘要，保存新断点后才回收旧材料。跨卷按实际文件系统能力验证。
+- [核验](engine/media_validation.py)使用 FFmpeg 工具链，来源时长仅辅助抽样，不设统一尾差门槛。合并遇错误终止，已有确认缺片的流允许时间戳不连续并保留不完整提示。[完整解码](TESTING.md#测试要求的依据)留在回归与验收。
 
 ## KlaraGraff 的 Mac 移植
 
