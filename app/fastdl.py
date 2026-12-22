@@ -737,7 +737,7 @@ class FastDownloader:
         for start, end in gaps:
             if not (0 <= start < end <= self.total) or (segs and start < segs[-1].end):
                 raise ValueError('分段位置不正确')
-            segs.append(_Seg(start, end))
+            segs.extend(self._split(start, end))
         self._run_segments(segs)
         self.check_part(f)
 
@@ -760,12 +760,17 @@ class FastDownloader:
                 self.check_part(f, create=True)
                 sparse = _set_sparse(f)
                 f.truncate(total)
-            n = max(1, min(self.connections, total // self.min_split or 1))
-            part = total // n
-            if not sparse and part > FRONT_CHUNK:       # 往后面写之前系统要把中间全填上零：从前往后一小段一小段地下，就不用填
-                n, part = total // FRONT_CHUNK, FRONT_CHUNK
-            segs = [_Seg(i * part, total if i == n - 1 else (i + 1) * part) for i in range(n)]
+            segs = self._split(0, total, sparse)
         self._run_segments(segs)
+
+    def _split(self, start, end, sparse=True):
+        """先分配互不重叠的区间，让空闲连接只在收尾时接手慢段。"""
+        size = end - start
+        n = max(1, min(self.connections, size // self.min_split))
+        part = size // n
+        if not sparse and part > FRONT_CHUNK:  # 按顺序写小段，避免文件系统大量填零
+            n, part = size // FRONT_CHUNK, FRONT_CHUNK
+        return [_Seg(start + i * part, end if i == n - 1 else start + (i + 1) * part) for i in range(n)]
 
     def _run_segments(self, segs):
         total = self.total
@@ -1026,6 +1031,9 @@ class FastDownloader:
                 seg.want = bs
                 t_read = time.monotonic()
                 block = resp.read(bs)
+                # 暂停可能发生在阻塞读取期间。不要把迟到的数据写进停稳进度。
+                if self._stopping():
+                    return
                 if not block:
                     break
                 dt = time.monotonic() - t_read
