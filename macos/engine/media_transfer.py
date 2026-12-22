@@ -5,7 +5,7 @@ import re
 import time
 
 from app import fastdl, fastfd
-from macos.engine.media_core import MediaError
+from macos.engine.media_core import ACCESS_FAILURES, MediaError
 from macos.engine.media_requests import ambiguous_headers, download_length, range_identity, strong_tag
 from macos.engine.media_validation import failure_detail
 
@@ -67,7 +67,7 @@ def _restore(handle, saved, total):
 def install(current):
     from yt_dlp.downloader.http import HttpFD
     from yt_dlp.networking.common import Request
-    from yt_dlp.networking.exceptions import RequestError
+    from yt_dlp.networking.exceptions import HTTPError, RequestError
 
     original = HttpFD.real_download
 
@@ -81,8 +81,8 @@ def install(current):
         except (MediaError, RequestError, OSError) as exc:
             if saved is not None and not task._stop:
                 # A successful HEAD does not prove that the range itself is authorized.
-                code = task.network.failure
-                task.files.failure = code if code in ('access_expired', 'access_denied') else 'restart_required'
+                code = task.files.failure or task.network.failure
+                task.files.failure = code if code in ACCESS_FAILURES else 'restart_required'
                 raise MediaError(task.files.failure) from None
             # Preserve the existing protocol code across upstream error handling.
             if isinstance(exc, MediaError) and (detail := failure_detail(exc)):
@@ -110,7 +110,17 @@ def install(current):
             raise MediaError('restart_required')
 
         def request(method='GET', **extra):
-            return fd.ydl.urlopen(Request(info['url'], method=method, headers={**headers, **extra}))
+            try:
+                return fd.ydl.urlopen(Request(info['url'], method=method, headers={**headers, **extra}))
+            except HTTPError as exc:
+                if exc.status not in (401, 403, 412, 429):
+                    raise
+                exc.close()
+                code = task.network.failure
+                if exc.status in (412, 429) or code not in ACCESS_FAILURES:
+                    code = 'site_restricted'
+                task.files.failure = code
+                raise MediaError(code) from None
 
         def report(done, total, speed, status='downloading'):
             fd._hook_progress(dict(status=status, filename=filename, tmpfilename=tmp,
@@ -138,10 +148,14 @@ def install(current):
             parallel = (resumable and first.url == info['url']
                         and first.headers.get('Accept-Ranges') == 'bytes'
                         and total >= 1024 * 1024 and connections > 1)
+
             def open_range(url, headers):
-                # The engine authorizes every hop. Never follow a backup URL
-                # without verifying that it still represents the selected bytes.
-                response = request(**headers, **{'If-Range': tag})
+                try:
+                    response = request(**headers, **{'If-Range': tag})
+                except (MediaError, RequestError) as exc:
+                    if isinstance(exc, MediaError) or task.network.failure in ACCESS_FAILURES:
+                        raise fastdl.ChangedStream() from exc
+                    raise
                 try:
                     lo, last = map(int, headers['Range'][6:].split('-'))
                     length = download_length(response.headers, task.network, 'entity_changed')
@@ -167,7 +181,7 @@ def install(current):
                     else:
                         try:
                             transfer.write_response(out, first, first.read(BLOCK), limit=4 * BLOCK if parallel else None)
-                        except (RequestError, OSError):
+                        except RequestError:
                             if not resumable or not transfer.done:
                                 raise
                         missing = [(transfer.done, total)] if transfer.done < total else []

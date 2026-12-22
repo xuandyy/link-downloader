@@ -665,7 +665,9 @@ def setup(self):
 MediaCore.__init__ = setup
 """
         for parallel in (False, True):
-            gate = 512 * 1024 if parallel else 1024 * 1024
+            # Stop each lane well before it completes. The reported threshold
+            # then proves that more than one distinct range has been written.
+            gate = 256 * 1024 if parallel else 1024 * 1024
             with self.subTest(parallel=parallel), ResumeSamples(parallel=parallel, seconds=0) as sample:
                 p = self.engine(injection=progress_clock)
                 self.call(p, 'openLibrary')
@@ -1256,14 +1258,16 @@ media_workspace.snapshot = once
         self.stop(second)
         sample.member = 'fixture=syntheticMember'
         third, channel = open_session()
-        for status, code in ((401, 'access_expired'), (403, 'access_denied')):
+        for status, code in ((401, 'access_expired'), (403, 'access_denied'),
+                             (412, 'site_restricted'), (429, 'site_restricted')):
             sample.range_error = status
             mark = len(sample.requests)
             ref.update(version=event['version'], accessRevision=install(identity))
             retry = self.call(third, 'retry', **ref)['result']
             event = self.finish(third, retry['taskId'])[-1]
             self.assertTrue(any(r['method'] == 'HEAD' and r['status'] == 200 for r in sample.requests[mark:]))
-            self.assertIn(dict(method='GET', status=status, ifRange=True), sample.requests[mark:])
+            self.assertEqual([r for r in sample.requests[mark:] if r['method'] == 'GET'],
+                             [dict(method='GET', status=status, ifRange=True)])
             self.assertEqual(event['code'], code)
             self.assertEqual(part.read_bytes(), before)
         self.stop(third)

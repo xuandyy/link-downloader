@@ -11,7 +11,7 @@ from uuid import uuid4
 from app import core
 from app.task_files import TaskFiles
 from macos.engine import media_fragments, media_subtitles, media_transfer, media_workspace
-from macos.engine.media_core import MediaError, TOOLS
+from macos.engine.media_core import ACCESS_FAILURES, MediaError, TOOLS
 from macos.engine.media_process import ManagedTool
 from macos.engine.media_requests import Network
 from macos.engine.media_selection import (
@@ -595,7 +595,7 @@ class Downloads:
                 # A Range denial can arrive after copying the old partial. Never
                 # accumulate a full extra copy per retry, or remove new progress.
                 denied = (event['status'] == 'failed' and task.job.get('priorCheckpoint')
-                          and event['code'] in ('access_expired', 'access_denied'))
+                          and event['code'] in ACCESS_FAILURES)
                 if not denied or not media_workspace.discard_unchanged_retry(
                         task.jobs.library.root, task.files.previous, manifest, task.files.copied_part):
                     task.job['workspace'] = manifest

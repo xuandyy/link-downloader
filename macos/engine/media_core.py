@@ -7,6 +7,7 @@ import threading
 from uuid import uuid4
 
 
+ACCESS_FAILURES = ('access_expired', 'access_denied', 'site_restricted')
 TOOLS = Path(__file__).resolve().parents[2] / 'ffmpeg'
 
 

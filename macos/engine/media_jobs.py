@@ -5,7 +5,7 @@ import time
 import threading
 from uuid import uuid4
 
-from macos.engine.media_core import MediaError
+from macos.engine.media_core import ACCESS_FAILURES, MediaError
 from macos.engine.media_library import destination
 from macos.engine.media_selection import fingerprint, selection, visible
 
@@ -157,7 +157,7 @@ class Jobs:
                 if 'checkpoint' in ref:
                     job['checkpoint'] = ref['checkpoint']
             if (preserve and not job.get('intent') and
-                    (event['status'] == 'paused' or event.get('code') in ('access_expired', 'access_denied', 'selection_changed'))):
+                    (event['status'] == 'paused' or event.get('code') in (*ACCESS_FAILURES, 'selection_changed'))):
                 restore_checkpoint(job)
             else:
                 job.pop('priorCheckpoint', None)
@@ -320,7 +320,7 @@ class Jobs:
                 job.setdefault('unused', []).append(previous)
             checkpoint = job.pop('checkpoint', None) if not fresh else None
             job.pop('checkpoint', None)
-            if access and previous and checkpoint:
+            if previous and checkpoint:
                 job['priorCheckpoint'] = checkpoint
             job.pop('detail', None)
             job.pop('code', None)
