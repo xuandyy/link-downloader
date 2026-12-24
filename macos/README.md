@@ -5,7 +5,7 @@
 - **本机日用包**　从 Finder 打开仓库的 `build/macos/链接解析下载器.app`。保留版本 `41dfded`，仅供本机使用。更新源码不会自动换包。当前原作者基线为 v2.9.2（`3347acc`）。
 - **源码进度**　下载与交付精简版 `3d19a60` 已在本机独立标识的验收包验证。保留 Swift 原生窗口、任务库和专用口令。止于本轮维护，不自动换包、同步上游、发布或进入 Phase 5。下一批由维护者决定。
 - **B 站列表**　[公开收藏夹](https://github.com/xuandyy/link-downloader/issues/87#issuecomment-7916240455)已验证到成品，[本人收藏夹](https://github.com/xuandyy/link-downloader/issues/92#issuecomment-7916361667)已由维护者确认目录和条目。主页匿名账号检查返回 `-101`，登录后投稿请求返回 HTTP 412。领队待访问条件变化再补验 [#88](https://github.com/xuandyy/link-downloader/issues/88) 和 [#93](https://github.com/xuandyy/link-downloader/issues/93)，无需本人反复尝试。X 待 M2 实站复验。
-- **接手**　先查[架构与源码入口](#架构与源码入口)，按[测试规范](TESTING.md)验证受影响路径。工作状态、依赖和实测结论查[个人工单](https://github.com/xuandyy/link-downloader/issues)。[旧手册与验收证据](https://github.com/xuandyy/link-downloader/blob/2a45a9c287bdb6b2f858282d6cadce6997ce50cd/macos/README.md#当前验证基线)和[各阶段规格](https://github.com/xuandyy/link-downloader/tree/2a45a9c287bdb6b2f858282d6cadce6997ce50cd/macos/specs)仅供追溯，阶段授权和旧实现限制不自动延续。
+- **接手**　先查[架构与源码入口](#架构与源码入口)，按[测试规范](TESTING.md)验证受影响路径。工作状态、依赖和实测结论查[个人工单](https://github.com/xuandyy/link-downloader/issues)。[历史阶段规格](https://github.com/xuandyy/link-downloader/tree/2a45a9c287bdb6b2f858282d6cadce6997ce50cd/macos/specs)仅供追溯，历史授权和实现限制不自动延续。本机历史验收报告与日志归档于 `~/Documents/开发归档/link-downloader-acceptance/`。
 
 **本轮验证**　两条 B 站公开视频和一条抖音视频经发布构建的窗口会话连接隔离包，完成双解析、选档、下载、完整音视频解码和历史重开。字幕分别为无轨或需登录，受控样本另验 SRT 与同名保留。实包冷启、重开、断点恢复及模拟第二次暂停时提交中断已验。未操作私人账号，未重验小红书和 X 实站、外置盘或手动点击全流程。证据保留在本机 `build/macos/lighter-MWvuJb/`，必要时可用 `2a45a9c` 在隔离目录回退，保留原资料与成品。
 
